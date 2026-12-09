@@ -9,7 +9,7 @@
 		<version>1.0.0-SNAPSHOT</version>
 	</parent>
 
-	<groupId>org.athena.api.docs</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-api-docs</artifactId>
 
 	<dependencies>

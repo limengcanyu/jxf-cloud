@@ -9,7 +9,7 @@
 		<version>1.0.0-SNAPSHOT</version>
 	</parent>
 
-	<groupId>org.athena.common.kafka</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-common-kafka</artifactId>
 
 	<dependencies>

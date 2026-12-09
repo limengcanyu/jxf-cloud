@@ -9,7 +9,7 @@
         <relativePath>../../pom.xml</relativePath>
     </parent>
 
-	<groupId>org.athena.ddd.service</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-ddd-service</artifactId>
 
 	<dependencies>

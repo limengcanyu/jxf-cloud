@@ -3,7 +3,7 @@
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
-    <groupId>org.athena.bom</groupId>
+    <groupId>org.athena</groupId>
     <artifactId>athena-bom</artifactId>
     <version>1.0.0-SNAPSHOT</version>
     <packaging>pom</packaging>
@@ -17,6 +17,7 @@
         <skywalking.version>9.8.0</skywalking.version>
         <springdoc.version>3.0.3</springdoc.version>
         <fastjson2.version>2.0.66</fastjson2.version>
+        <seata.version>2.5.0</seata.version>
     </properties>
 
     <dependencyManagement>
@@ -43,6 +44,12 @@
                 <groupId>com.alibaba.fastjson2</groupId>
                 <artifactId>fastjson2</artifactId>
                 <version>${fastjson2.version}</version>
+            </dependency>
+
+            <dependency>
+                <groupId>org.apache.seata</groupId>
+                <artifactId>seata-spring-boot-starter</artifactId>
+                <version>${seata.version}</version>
             </dependency>
 
             <!-- https://mvnrepository.com/artifact/com.alibaba/transmittable-thread-local -->

@@ -9,7 +9,7 @@
 		<version>1.0.0-SNAPSHOT</version>
 	</parent>
 
-	<groupId>org.athena.admin.server</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-admin-server</artifactId>
 
     <properties>
@@ -23,7 +23,7 @@
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.common.register.client</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-common-register-client</artifactId>
 			<version>1.0.0-SNAPSHOT</version>
 		</dependency>

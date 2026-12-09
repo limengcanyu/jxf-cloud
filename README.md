@@ -1,5 +1,7 @@
 # rock-cloud
 
+![build](https://github.com/limengcanyu/jxf-cloud/actions/workflows/maven.yml/badge.svg?branch=2025.1.x)
+
 ## 版本基线
 
 | 组件 | 版本 |
@@ -11,7 +13,7 @@
 | MyBatis-Plus | 3.5.19 |
 | Springdoc OpenAPI | 3.0.3 |
 
-依赖版本统一在 `athena-bom` 中管理，业务模块不要重复声明版本号。
+依赖版本统一在 `athena-bom` 中管理，业务模块不要重复声明版本号。所有模块 `groupId` 统一为 `org.athena`，以 `artifactId` 区分。
 
 ## 工程结构
 

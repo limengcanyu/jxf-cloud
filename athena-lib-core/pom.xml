@@ -9,7 +9,7 @@
         <version>1.0.0-SNAPSHOT</version>
     </parent>
 
-    <groupId>org.athena.lib</groupId>
+    <groupId>org.athena</groupId>
     <artifactId>athena-lib-core</artifactId>
     <name>athena-lib-core</name>
     <description>与 Web 无关的基础能力：常量、响应体、异常、通用工具</description>

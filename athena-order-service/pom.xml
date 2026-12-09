@@ -9,11 +9,10 @@
         <relativePath>../athena-service-parent/pom.xml</relativePath>
     </parent>
 
-	<groupId>org.athena.order.service</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-order-service</artifactId>
 
 	<dependencies>
-
 		<dependency>
 			<groupId>org.apache.skywalking</groupId>
 			<artifactId>apm-toolkit-logback-1.x</artifactId>
@@ -24,20 +23,16 @@
 			<artifactId>jolokia-core</artifactId>
 		</dependency>
 
-		<dependency>
-			<groupId>org.athena.common.prometheus</groupId>
-			<artifactId>athena-common-prometheus</artifactId>
-			<version>${project.version}</version>
-		</dependency>
+		
 
 		<dependency>
-			<groupId>org.athena.common.mybatis.plus</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-common-mybatis-plus</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.common.seata</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-common-seata</artifactId>
 			<version>${project.version}</version>
 		</dependency>
@@ -45,6 +40,11 @@
 		<dependency>
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+		</dependency>
+			<dependency>
+			<groupId>io.micrometer</groupId>
+			<artifactId>micrometer-registry-prometheus</artifactId>
+			<scope>runtime</scope>
 		</dependency>
 	</dependencies>
 

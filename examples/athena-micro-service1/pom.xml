@@ -9,7 +9,7 @@
         <relativePath>../../athena-service-parent/pom.xml</relativePath>
     </parent>
 
-	<groupId>org.athena.micro.service1</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-micro-service1</artifactId>
 
     <dependencies>

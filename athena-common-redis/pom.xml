@@ -9,7 +9,7 @@
 		<version>1.0.0-SNAPSHOT</version>
 	</parent>
 
-	<groupId>org.athena.common.redis</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-common-redis</artifactId>
 
 	<dependencies>
@@ -29,7 +29,7 @@
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.lib</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-lib-core</artifactId>
 			<version>${project.version}</version>
 		</dependency>

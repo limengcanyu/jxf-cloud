@@ -9,13 +9,12 @@
         <relativePath>../athena-service-parent/pom.xml</relativePath>
     </parent>
 
-    <groupId>org.athena.user.service</groupId>
+    <groupId>org.athena</groupId>
     <artifactId>athena-user-service</artifactId>
 
     <dependencies>
-
         <dependency>
-            <groupId>org.athena.lib</groupId>
+            <groupId>org.athena</groupId>
             <artifactId>athena-lib-security</artifactId>
             <version>${project.version}</version>
         </dependency>
@@ -30,11 +29,7 @@
             <artifactId>jolokia-core</artifactId>
         </dependency>
 
-        <dependency>
-            <groupId>org.athena.common.prometheus</groupId>
-            <artifactId>athena-common-prometheus</artifactId>
-            <version>${project.version}</version>
-        </dependency>
+        
 
         <dependency>
             <groupId>org.springdoc</groupId>
@@ -42,7 +37,7 @@
         </dependency>
 
         <dependency>
-            <groupId>org.athena.common.mybatis.plus</groupId>
+            <groupId>org.athena</groupId>
             <artifactId>athena-common-mybatis-plus</artifactId>
             <version>${project.version}</version>
         </dependency>
@@ -57,6 +52,11 @@
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-crypto</artifactId>
         </dependency>
-    </dependencies>
+    		<dependency>
+			<groupId>io.micrometer</groupId>
+			<artifactId>micrometer-registry-prometheus</artifactId>
+			<scope>runtime</scope>
+		</dependency>
+	</dependencies>
 
 </project>

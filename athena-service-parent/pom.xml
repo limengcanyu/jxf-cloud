@@ -20,13 +20,13 @@
 
     <dependencies>
         <dependency>
-            <groupId>org.athena.lib</groupId>
+            <groupId>org.athena</groupId>
             <artifactId>athena-lib-web</artifactId>
             <version>${project.version}</version>
         </dependency>
 
         <dependency>
-            <groupId>org.athena.common.register.client</groupId>
+            <groupId>org.athena</groupId>
             <artifactId>athena-common-register-client</artifactId>
             <version>${project.version}</version>
         </dependency>

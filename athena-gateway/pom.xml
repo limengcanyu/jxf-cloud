@@ -9,7 +9,7 @@
 		<version>1.0.0-SNAPSHOT</version>
 	</parent>
 
-	<groupId>org.athena.gateway</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-gateway</artifactId>
 
 	<dependencies>
@@ -19,13 +19,13 @@
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.common.register.client</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-common-register-client</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.lib</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-lib-security</artifactId>
 			<version>${project.version}</version>
 			<exclusions>

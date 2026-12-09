@@ -28,10 +28,8 @@
         <module>athena-common-circuitbreaker-sentinel</module>
         <module>athena-common-elasticsearch</module>
         <module>athena-common-kafka</module>
-        <module>athena-common-minio</module>
         <module>athena-common-mongodb</module>
         <module>athena-common-mybatis-plus</module>
-        <module>athena-common-prometheus</module>
         <module>athena-common-rabbitmq</module>
         <module>athena-common-redis</module>
         <module>athena-common-register-client</module>
@@ -56,7 +54,7 @@
     <dependencyManagement>
         <dependencies>
             <dependency>
-                <groupId>org.athena.bom</groupId>
+                <groupId>org.athena</groupId>
                 <artifactId>athena-bom</artifactId>
                 <version>1.0.0-SNAPSHOT</version>
                 <type>pom</type>

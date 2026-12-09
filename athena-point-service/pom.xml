@@ -9,19 +9,19 @@
         <relativePath>../athena-service-parent/pom.xml</relativePath>
     </parent>
 
-	<groupId>org.athena.point.service</groupId>
+	<groupId>org.athena</groupId>
 	<artifactId>athena-point-service</artifactId>
 
 	<dependencies>
 
 		<dependency>
-			<groupId>org.athena.common.mybatis.plus</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-common-mybatis-plus</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.common.seata</groupId>
+			<groupId>org.athena</groupId>
 			<artifactId>athena-common-seata</artifactId>
 			<version>${project.version}</version>
 		</dependency>
