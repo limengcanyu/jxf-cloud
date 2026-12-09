@@ -1,6 +1,6 @@
 package com.spring.cloud.common.config;
 
-import com.spring.cloud.common.interceptor.FeignAuthInterceptor;
+import com.spring.cloud.common.interceptor.SecurityInterceptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -11,11 +11,15 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 @Configuration(proxyBeanMethods = false)
 public class WebMvcConfig implements WebMvcConfigurer {
 
-//    @Autowired
-//    private SecurityInterceptor securityInterceptor;
+    /**
+     * 登录、健康检查与文档路径不依赖网关下发的身份头，直接放行。
+     */
+    private static final String[] EXCLUDE_PATH_PATTERNS = {
+            "/login", "/actuator/**", "/error", "/v3/api-docs/**", "/swagger-ui/**", "/doc.html"
+    };
 
     @Autowired
-    private FeignAuthInterceptor feignAuthInterceptor;
+    private SecurityInterceptor securityInterceptor;
 
     @Bean
     public WebMvcConfigurer corsConfigurer() {
@@ -29,7 +33,8 @@ public class WebMvcConfig implements WebMvcConfigurer {
 
     @Override
     public void addInterceptors(InterceptorRegistry registry) {
-//        registry.addInterceptor(securityInterceptor);
-        registry.addInterceptor(feignAuthInterceptor);
+        registry.addInterceptor(securityInterceptor)
+                .addPathPatterns("/**")
+                .excludePathPatterns(EXCLUDE_PATH_PATTERNS);
     }
 }

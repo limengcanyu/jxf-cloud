@@ -31,7 +31,7 @@ public class JwtRsaUtil {
      */
     public static String creatToken(TokenEntity tokenEntity) {
         try {
-            return creatToken(tokenEntity, getRSAPrivateKey(JwtConst.PRIVATE_KEY));
+            return creatToken(tokenEntity, getRSAPrivateKey(JwtConst.privateKey()));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("JWT 私钥未配置或格式错误，请设置 JWT_PRIVATE_KEY", e);
         }
@@ -60,7 +60,7 @@ public class JwtRsaUtil {
      */
     public static Claims parseToken(String jwsString) {
         try {
-            return parseToken(jwsString, getRSAPublicKey(JwtConst.PUBLIC_KEY));
+            return parseToken(jwsString, getRSAPublicKey(JwtConst.publicKey()));
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("JWT 公钥未配置或格式错误，请设置 JWT_PUBLIC_KEY", e);
         }

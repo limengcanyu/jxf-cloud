@@ -15,11 +15,17 @@ public class JwtConst {
     public static final String ISSUER = "rock"; //签发人
 
     /**
-     * RSA 密钥不再写入代码库，启动前通过环境变量注入：
-     * JWT_PRIVATE_KEY / JWT_PUBLIC_KEY（Base64 编码的 PKCS#8 / X.509）。
+     * RSA 密钥不写入代码库，读取时机延迟到实际签发/校验时：
+     * 优先环境变量 JWT_PRIVATE_KEY / JWT_PUBLIC_KEY（Base64 编码的 PKCS#8 / X.509），
+     * 取不到再读同名系统属性 jwt.private-key / jwt.public-key（便于测试注入）。
      */
-    public static final String PRIVATE_KEY = resolve("JWT_PRIVATE_KEY", "jwt.private-key");
-    public static final String PUBLIC_KEY = resolve("JWT_PUBLIC_KEY", "jwt.public-key");
+    public static String privateKey() {
+        return resolve("JWT_PRIVATE_KEY", "jwt.private-key");
+    }
+
+    public static String publicKey() {
+        return resolve("JWT_PUBLIC_KEY", "jwt.public-key");
+    }
 
     private static String resolve(String envName, String propertyName) {
         String value = System.getenv(envName);

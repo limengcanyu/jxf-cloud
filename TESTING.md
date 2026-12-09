@@ -33,6 +33,13 @@ mvn -pl athena-order-service test
 
 Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使用 `-Dmaven.test.skip=true`。
 
+### 集成测试
+
+`LoginIntegrationTest`（user-service）用 Testcontainers 启动 MySQL 8.4 容器，跑通「查账号 → 校验口令 → 签发 token」，建表脚本直接读取 `docs/sql/user.sql`，不另维护一份 DDL。
+
+- 需要本机或 CI 提供 Docker，未启动 Docker 时该测试会直接失败，可用 `-DskipTests` 跳过整个测试阶段。
+- 首次运行需拉取 `mysql:8.4` 镜像，耗时约 1 分钟。
+
 ## 代码规范检查
 
 Checkstyle 与 Spotless 都已绑定到 `validate` 阶段，`mvn test` / `mvn package` 会先检查主源码和测试源码，违规直接失败。
