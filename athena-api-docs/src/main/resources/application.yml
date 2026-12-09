@@ -5,7 +5,7 @@ logging:
   level:
     com.spring.cloud: DEBUG
   file:
-    name: /var/log/athena-api-docs.log
+    name: "${LOG_PATH:/var/log}/athena-api-docs.log"
 
 server:
   port: 8061

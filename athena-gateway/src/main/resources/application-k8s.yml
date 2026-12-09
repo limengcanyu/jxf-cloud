@@ -36,37 +36,22 @@ spring:
         port: 8719
         dashboard: localhost:8720
     gateway:
-      routes:
-        - id: micro-service1
-          uri: lb://spring-cloud-micro-service1
-          predicates:
-            - Path=/service1/**
-          filters:
-            - StripPrefix=1
-              #        - id: micro-service2
-              #          uri: lb://spring-cloud-micro-service2
-              #          predicates:
-              #            - Path=/service2/**
-              #          filters:
-              #            - StripPrefix=1
-              #        - id: micro-service3
-              #          uri: lb://spring-cloud-micro-service3
-              #          predicates:
-              #            - Path=/service3/**
-              #          filters:
-              #            - StripPrefix=1
-            # Add your routes here.
-        - id: aliyun_route
-          uri: https://www.aliyun.com/
-          predicates:
-            - Path=/product/**
-        - id: httpbin_route
-          uri: https://httpbin.org
-          predicates:
-            - Path=/httpbin/**
-          filters:
-            - RewritePath=/httpbin/(?<segment>.*), /$\{segment}
-        - id: order-service
+      server:
+        webflux:
+          routes:
+            - id: order-service
+#              uri: lb://spring-cloud-order-service # k8s中这种方式无效
+              uri: http://order-service.default:8083 # k8s中这种方式有效
+              predicates:
+                - Path=/order/**
+              filters:
+                - StripPrefix=1
+            - id: user-service
+              uri: http://user-service.default:8083
+              predicates:
+                - Path=/user/**
+              filters:
+                - StripPrefix=1
 #          uri: lb://spring-cloud-order-service # k8s中这种方式无效
           uri: http://order-service.default:8083 # k8s中这种方式有效
           predicates:

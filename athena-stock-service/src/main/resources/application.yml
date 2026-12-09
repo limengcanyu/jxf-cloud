@@ -11,7 +11,7 @@ spring:
 
 logging:
   file:
-    name: /var/log/spring-cloud-stock-service
+    name: "${LOG_PATH:/var/log}/spring-cloud-stock-service.log"
   level:
     io.seata: debug
 

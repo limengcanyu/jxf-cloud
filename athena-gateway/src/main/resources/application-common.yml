@@ -24,9 +24,11 @@ spring:
           response-status: 429 # Spring Cloud Gateway 响应模式为 'response' 模式对应的响应码 默认 429
           content-type: "application/json" # Spring Cloud Gateway 响应模式为 'response' 模式对应的 content-type
     gateway:
-      discovery:
-        locator:
-          lower-case-service-id: true
+      server:
+        webflux:
+          discovery:
+            locator:
+              lower-case-service-id: true
 
 management:
   endpoints:

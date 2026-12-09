@@ -40,6 +40,7 @@
 - JWT 密钥通过环境变量注入：`JWT_PRIVATE_KEY`、`JWT_PUBLIC_KEY`（或同名系统属性），缺失时签发/校验会直接报错。
 - Seata 依赖 Nacos（默认 `127.0.0.1:8848`），未启动时事务相关服务无法完整运行。
 - 用户数据表初始化脚本：`docs/sql/user.sql`（初始账号 `admin / 123456`，上线前务必修改）。
+- 服务日志路径由环境变量 `LOG_PATH` 控制（默认 `/var/log`），各服务写入 `${LOG_PATH}/<服务名>.log`。
 - 测试规范见 `TESTING.md`。
 
 ## 登录与鉴权
@@ -53,6 +54,8 @@
 返回 `data.token`，后续请求把 token 放入请求头 `token`（不加 Bearer 前缀）。网关 `AuthGlobalFilter` 校验签名后，用 token 中的 `tenantId/companyId/userId` 覆盖同名请求头，并写入 `verifySignature=succed`；校验失败返回 401 与 `{"code":"401","message":"..."}`。
 
 免鉴权路径通过 `gateway.auth.whitelist` 配置，默认包含 `/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`。
+
+网关路由写在 `application-dev.yml` / `application-k8s.yml`，Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。
 
 生成 RSA 密钥（Base64 后写入环境变量，注意去掉换行）：
 
@@ -73,7 +76,7 @@ http://localhost:8762
 
 ## log
 
-日志默认配置在 spring-boot.jar 中
+日志由 `logging.file.name` 输出到文件，路径取 `${LOG_PATH:/var/log}/<服务名>.log`，容器或 k8s 部署时挂载 `LOG_PATH` 即可；不设 `LOG_PATH` 时落在 `/var/log` 下。
 
 
 ## Spring Boot Admin

@@ -1,7 +1,9 @@
 package com.spring.cloud.gateway.filter;
 
+import com.alibaba.fastjson2.JSON;
 import com.spring.cloud.common.constant.RequestConst;
 import com.spring.cloud.common.constant.TokenConst;
+import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.gateway.config.AuthProperties;
 import io.jsonwebtoken.Claims;
 import org.junit.jupiter.api.DisplayName;
@@ -54,7 +56,9 @@ class AuthGlobalFilterTest {
         filter.filter(exchange, chain()).block();
 
         assertEquals(HttpStatus.UNAUTHORIZED, exchange.getResponse().getStatusCode());
-        assertTrue(exchange.getResponse().getBodyAsString().block().contains("401"));
+        Result body = JSON.parseObject(exchange.getResponse().getBodyAsString().block(), Result.class);
+        assertEquals("401", body.getCode());
+        assertEquals("未登录或登录已过期", body.getMessage());
         assertTrue(passed.isEmpty());
     }
 

@@ -1,6 +1,7 @@
 package com.spring.cloud.gateway.util;
 
 import com.alibaba.fastjson2.JSON;
+import com.spring.cloud.common.dto.Result;
 import org.springframework.core.io.buffer.DataBuffer;
 import org.springframework.http.MediaType;
 import org.springframework.http.server.reactive.ServerHttpResponse;
@@ -9,14 +10,20 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Map;
 
+/**
+ * 直接写响应体，保持与服务端统一的 Result 结构。
+ */
 public class ServerHttpUtil {
 
-    public static Mono<Void> writeResponse(ServerWebExchange exchange, Map<String, String> error) {
+    private ServerHttpUtil() {
+    }
+
+    public static Mono<Void> writeResponse(ServerWebExchange exchange, Result result) {
         ServerHttpResponse response = exchange.getResponse();
         response.getHeaders().setContentType(MediaType.APPLICATION_JSON);
-        DataBuffer dataBuffer = response.bufferFactory().wrap(JSON.toJSONString(error).getBytes(StandardCharsets.UTF_8));
+        byte[] bytes = JSON.toJSONString(result).getBytes(StandardCharsets.UTF_8);
+        DataBuffer dataBuffer = response.bufferFactory().wrap(bytes);
         return exchange.getResponse().writeWith(Flux.just(dataBuffer));
     }
 

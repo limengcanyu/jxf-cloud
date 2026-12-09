@@ -5,7 +5,7 @@ logging:
   level:
     com.spring.cloud: DEBUG
   file:
-    name: /var/log/spring-cloud-micro-service1
+    name: "${LOG_PATH:/var/log}/spring-cloud-micro-service1.log"
 
 server:
   port: 8081

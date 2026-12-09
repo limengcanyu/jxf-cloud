@@ -28,12 +28,6 @@
 			<groupId>org.athena</groupId>
 			<artifactId>athena-lib-security</artifactId>
 			<version>${project.version}</version>
-			<exclusions>
-				<exclusion>
-					<groupId>org.springframework.boot</groupId>
-					<artifactId>spring-boot-starter-web</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 
 		<!-- 使用 Spring Cloud Alibaba Sentinel 时配置 start -->

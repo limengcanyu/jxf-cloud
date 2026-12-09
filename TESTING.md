@@ -40,6 +40,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 - 需要本机或 CI 提供 Docker，未启动 Docker 时该测试会直接失败，可用 `-DskipTests` 跳过整个测试阶段。
 - 首次运行需拉取 `mysql:8.4` 镜像，耗时约 1 分钟。
 
+`GatewayRoutingIntegrationTest`（gateway）不依赖 Docker：用 JDK 自带 `HttpServer` 起一个下游桩服务，`@DynamicPropertySource` 注入两条测试路由，跑通「白名单直通 / 缺 token 返回 401 / token 无效返回 401 / token 有效时用 claims 覆盖客户端伪造的身份头」四类链路，断言的是网关真实经 Netty 转发后的下游请求头，因此能覆盖 `AuthGlobalFilter` 与路由配置本身。
+
+断言原则：集成测试跑真实 HTTP，单元测试用 `WebTestClient`/MockMvc 直连；两者都不能用「只要不抛异常」当通过标准。
+
 ## 代码规范检查
 
 Checkstyle 与 Spotless 都已绑定到 `validate` 阶段，`mvn test` / `mvn package` 会先检查主源码和测试源码，违规直接失败。

@@ -2,6 +2,7 @@ package com.spring.cloud.gateway.filter;
 
 import com.spring.cloud.common.constant.RequestConst;
 import com.spring.cloud.common.constant.TokenConst;
+import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.gateway.config.AuthProperties;
 import com.spring.cloud.gateway.support.TokenVerifier;
 import com.spring.cloud.gateway.util.ServerHttpUtil;
@@ -20,9 +21,6 @@ import org.springframework.util.AntPathMatcher;
 import org.springframework.util.StringUtils;
 import org.springframework.web.server.ServerWebExchange;
 import reactor.core.publisher.Mono;
-
-import java.util.HashMap;
-import java.util.Map;
 
 /**
  * 网关统一鉴权：校验 token，并用 claims 覆盖身份请求头，避免客户端伪造。
@@ -100,9 +98,10 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
     private Mono<Void> reject(ServerWebExchange exchange, HttpStatus status, String message) {
         exchange.getResponse().setStatusCode(status);
 
-        Map<String, String> body = new HashMap<>();
-        body.put("code", String.valueOf(status.value()));
-        body.put("message", message);
+        Result body = Result.builder()
+                .code(String.valueOf(status.value()))
+                .message(message)
+                .build();
         return ServerHttpUtil.writeResponse(exchange, body);
     }
 
