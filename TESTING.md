@@ -27,7 +27,7 @@
 mvn test
 
 # 单模块
-mvn -pl athena-common test
+mvn -pl athena-lib-web test
 mvn -pl athena-order-service test
 ```
 

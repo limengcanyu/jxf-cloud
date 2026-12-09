@@ -1,8 +1,0 @@
-spring:
-  profiles:
-    active: rocketmq
-
-logging:
-  level:
-    com.spring.cloud: DEBUG
-

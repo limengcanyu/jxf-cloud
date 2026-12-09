@@ -12,6 +12,10 @@
 	<groupId>org.athena.admin.server</groupId>
 	<artifactId>athena-admin-server</artifactId>
 
+    <properties>
+        <spring-boot.repackage.skip>false</spring-boot.repackage.skip>
+    </properties>
+
 	<dependencies>
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

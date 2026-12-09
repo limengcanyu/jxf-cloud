@@ -29,8 +29,8 @@
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.common</groupId>
-			<artifactId>athena-common</artifactId>
+			<groupId>org.athena.lib</groupId>
+			<artifactId>athena-lib-core</artifactId>
 			<version>${project.version}</version>
 		</dependency>
 	</dependencies>

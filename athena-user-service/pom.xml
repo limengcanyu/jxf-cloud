@@ -12,10 +12,20 @@
     <groupId>org.athena.user.service</groupId>
     <artifactId>athena-user-service</artifactId>
 
+    <properties>
+        <spring-boot.repackage.skip>false</spring-boot.repackage.skip>
+    </properties>
+
     <dependencies>
         <dependency>
-            <groupId>org.athena.common</groupId>
-            <artifactId>athena-common</artifactId>
+            <groupId>org.athena.lib</groupId>
+            <artifactId>athena-lib-web</artifactId>
+            <version>${project.version}</version>
+        </dependency>
+
+        <dependency>
+            <groupId>org.athena.lib</groupId>
+            <artifactId>athena-lib-security</artifactId>
             <version>${project.version}</version>
         </dependency>
 

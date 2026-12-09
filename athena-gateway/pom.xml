@@ -22,17 +22,11 @@
 			<groupId>org.athena.common.register.client</groupId>
 			<artifactId>athena-common-register-client</artifactId>
 			<version>${project.version}</version>
-			<exclusions>
-				<exclusion>
-					<groupId>org.springframework.boot</groupId>
-					<artifactId>spring-boot-starter-web</artifactId>
-				</exclusion>
-			</exclusions>
 		</dependency>
 
 		<dependency>
-			<groupId>org.athena.common</groupId>
-			<artifactId>athena-common</artifactId>
+			<groupId>org.athena.lib</groupId>
+			<artifactId>athena-lib-security</artifactId>
 			<version>${project.version}</version>
 			<exclusions>
 				<exclusion>

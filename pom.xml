@@ -20,7 +20,9 @@
         <module>athena-bom</module>
         <module>athena-admin-server</module>
         <module>athena-alert-service</module>
-        <module>athena-common</module>
+        <module>athena-lib-core</module>
+        <module>athena-lib-security</module>
+        <module>athena-lib-web</module>
         <module>athena-common-circuitbreaker-resilience4j</module>
         <module>athena-common-circuitbreaker-sentinel</module>
         <module>athena-common-elasticsearch</module>
@@ -48,6 +50,8 @@
     </modules>
 
     <properties>
+        <!-- 库模块默认可执行 jar 打包关闭，可运行服务在自身 pom 中覆盖为 false -->
+        <spring-boot.repackage.skip>true</spring-boot.repackage.skip>
         <checkstyle.failOnViolation>true</checkstyle.failOnViolation>
         <java.version>25</java.version>
     </properties>
