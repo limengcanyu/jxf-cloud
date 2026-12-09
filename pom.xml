@@ -23,6 +23,7 @@
         <module>athena-lib-core</module>
         <module>athena-lib-security</module>
         <module>athena-lib-web</module>
+        <module>athena-service-parent</module>
         <module>athena-common-circuitbreaker-resilience4j</module>
         <module>athena-common-circuitbreaker-sentinel</module>
         <module>athena-common-elasticsearch</module>
@@ -36,13 +37,9 @@
         <module>athena-common-register-client</module>
         <module>athena-common-rocketmq</module>
         <module>athena-common-seata</module>
-        <module>athena-ddd-service</module>
         <module>athena-eureka-server</module>
         <module>athena-gateway</module>
-        <module>athena-knife4j-aggregation</module>
-        <module>athena-micro-service1</module>
-        <module>athena-micro-service2</module>
-        <module>athena-micro-service3</module>
+        <module>athena-api-docs</module>
         <module>athena-order-service</module>
         <module>athena-point-service</module>
         <module>athena-stock-service</module>
@@ -68,51 +65,30 @@
         </dependencies>
     </dependencyManagement>
 
+    <!-- 仅声明所有模块都需要的依赖；服务相关的依赖由 athena-service-parent 提供 -->
     <dependencies>
-        <!-- https://mvnrepository.com/artifact/org.projectlombok/lombok -->
         <dependency>
             <groupId>org.projectlombok</groupId>
             <artifactId>lombok</artifactId>
             <scope>provided</scope>
         </dependency>
 
-        <!-- https://mvnrepository.com/artifact/com.alibaba.fastjson2/fastjson2 -->
-        <dependency>
-            <groupId>com.alibaba.fastjson2</groupId>
-            <artifactId>fastjson2</artifactId>
-            <version>2.0.66</version>
-        </dependency>
-
-        <!-- spring boot common start -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
             <scope>test</scope>
         </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-actuator</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-devtools</artifactId>
-            <scope>runtime</scope>
-            <optional>true</optional>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.boot</groupId>
-            <artifactId>spring-boot-starter-aspectj</artifactId>
-        </dependency>
-
-        <dependency>
-            <groupId>org.springframework.cloud</groupId>
-            <artifactId>spring-cloud-starter-openfeign</artifactId>
-        </dependency>
-        <!-- spring boot common end -->
     </dependencies>
+
+    <profiles>
+        <!-- 示例工程默认不参与构建：mvn -Pexamples ... -->
+        <profile>
+            <id>examples</id>
+            <modules>
+                <module>examples</module>
+            </modules>
+        </profile>
+    </profiles>
 
     <build>
         <plugins>

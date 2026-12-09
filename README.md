@@ -13,6 +13,25 @@
 
 依赖版本统一在 `athena-bom` 中管理，业务模块不要重复声明版本号。
 
+## 工程结构
+
+| 目录 | 说明 |
+| --- | --- |
+| `athena-bom` | 版本 BOM，`dependencyManagement` 的唯一来源 |
+| `athena-lib-core` | 与 Web 无关的基础能力：常量、`Result`、异常、工具类 |
+| `athena-lib-security` | JWT 签发与验签，Servlet 与 Reactive 通用 |
+| `athena-lib-web` | Servlet 公共 Web 能力：全局异常、过滤器、拦截器、线程池、`application-common.yml` |
+| `athena-service-parent` | Servlet 业务服务基线：lib-web、注册中心客户端、Feign、actuator、devtools |
+| `athena-common-*` | 按中间件拆分的 starter（redis、mybatis-plus、seata、kafka 等） |
+| `athena-gateway` / `athena-eureka-server` / `athena-admin-server` | 基础设施与入口 |
+| `athena-api-docs` | Springdoc 文档聚合，`http://localhost:8061/doc.html` |
+| `athena-user-service`、`athena-order-service`、`athena-stock-service`、`athena-point-service`、`athena-alert-service` | 业务服务 |
+| `examples/` | 示例工程，默认不参与构建，需 `-Pexamples` 启用 |
+
+业务服务统一继承 `athena-service-parent`，只需声明自己特有的依赖（如 `athena-common-mybatis-plus`、`athena-common-seata`）。
+
+库模块默认关闭 `spring-boot-maven-plugin` 的 `repackage`，只有可运行服务显式设置 `spring-boot.repackage.skip=false`。
+
 ## 运行前置条件
 
 - 数据库连接通过环境变量注入：`DB_HOST`、`DB_PORT`、`DB_USERNAME`、`DB_PASSWORD`。
@@ -66,7 +85,7 @@ logging.pattern.file=%clr(%d{yyyy-MM-dd HH:mm:ss.SSS}){faint} %clr(%5p) %clr(${P
 
 ## api-docs 聚合（springdoc）
 
-原 knife4j 模块已迁移到 Springdoc OpenAPI（knife4j 无 Spring Boot 4 版本）。
+`athena-api-docs` 用 Springdoc OpenAPI 聚合各服务文档（knife4j 无 Spring Boot 4 版本）。
 
 http://localhost:8061/doc.html
 
@@ -80,7 +99,7 @@ mvn -Prelease-nacos clean install -U -Dmaven.test.skip=true
 
 ## Prometheus
 
-micro-service1 访问 prometheus endpoint
+示例工程 micro-service1 的 prometheus endpoint（需 `-Pexamples` 构建后启动）
 
 http://localhost:8081/actuator/prometheus
 

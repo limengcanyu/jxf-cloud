@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.jiangxingfeng</groupId>
+        <artifactId>athena-cloud</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+    </parent>
+
+    <artifactId>athena-examples</artifactId>
+    <packaging>pom</packaging>
+    <name>athena-examples</name>
+    <description>示例工程，默认不参与构建，使用 -Pexamples 启用</description>
+
+    <modules>
+        <module>athena-micro-service1</module>
+        <module>athena-micro-service2</module>
+        <module>athena-micro-service3</module>
+        <module>athena-ddd-service</module>
+    </modules>
+</project>

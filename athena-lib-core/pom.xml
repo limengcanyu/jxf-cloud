@@ -32,5 +32,10 @@
             <artifactId>poi-ooxml</artifactId>
             <optional>true</optional>
         </dependency>
+        <!-- 日志门面：POIUtil、UUIDUtil 使用 @Slf4j -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
     </dependencies>
 </project>

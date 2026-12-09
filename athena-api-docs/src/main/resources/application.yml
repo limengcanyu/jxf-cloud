@@ -5,7 +5,7 @@ logging:
   level:
     com.spring.cloud: DEBUG
   file:
-    name: /var/log/spring-cloud-knife4j-aggregation
+    name: /var/log/athena-api-docs.log
 
 server:
   port: 8061
@@ -37,7 +37,7 @@ management:
 
 spring:
   application:
-    name: spring-cloud-knife4j-aggregation # spring cloud gateway 使用此名称查找注册中心服务 Exception: No servers available for service: spring-cloud-micro-service1
+    name: athena-api-docs
 #  rabbitmq:
 #    addresses: "amqp://admin:secret@localhost"
 #    template:
