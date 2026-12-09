@@ -1,11 +1,9 @@
 package com.spring.cloud.common.advice;
 
-import com.spring.cloud.common.dto.MyErrorBody;
 import com.spring.cloud.common.dto.Result;
+import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.common.exception.MyException;
-import com.spring.cloud.common.exception.PermissionException;
-import jakarta.servlet.RequestDispatcher;
-import jakarta.servlet.http.HttpServletRequest;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -13,26 +11,29 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 
 /**
- * Error Handling
+ * 统一异常响应：业务异常使用自身状态码，未知异常统一 500。
  */
+@Slf4j
 @RestControllerAdvice
 public class ResponseControllerAdvice extends ResponseEntityExceptionHandler {
 
+    @ExceptionHandler(ApiException.class)
+    public ResponseEntity<Result> handleApiException(ApiException exception) {
+        log.warn("业务异常，code: {}, message: {}", exception.getCode(), exception.getMessage());
+        Result body = Result.builder()
+                .code(exception.getCode())
+                .message(exception.getMessage())
+                .build();
+        return ResponseEntity.status(exception.getStatus()).body(body);
+    }
+
     @ExceptionHandler(MyException.class)
-    public ResponseEntity<?> handleControllerException(HttpServletRequest request, Throwable ex) {
-        HttpStatus status = getStatus(request);
-        return new ResponseEntity<>(MyErrorBody.builder().value(status.value()).detailMessage(ex.getMessage()).build(), status);
+    public ResponseEntity<Result> handleMyException(MyException exception) {
+        log.error("业务处理失败", exception);
+        Result body = Result.builder()
+                .code(String.valueOf(HttpStatus.INTERNAL_SERVER_ERROR.value()))
+                .message(exception.getMessage())
+                .build();
+        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(body);
     }
-
-    private HttpStatus getStatus(HttpServletRequest request) {
-        Integer code = (Integer) request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE);
-        HttpStatus status = HttpStatus.resolve(code);
-        return (status != null) ? status : HttpStatus.INTERNAL_SERVER_ERROR;
-    }
-
-    @ExceptionHandler(PermissionException.class)
-    public Result handleRolePermissionException(PermissionException exception) {
-        return Result.builder().code("1").message(exception.getMessage()).build();
-    }
-
 }

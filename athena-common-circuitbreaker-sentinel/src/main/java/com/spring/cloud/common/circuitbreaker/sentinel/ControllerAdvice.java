@@ -22,7 +22,7 @@ public class ControllerAdvice {
             return "系统异常，请稍后再试！";
         }
 
-        e.printStackTrace();
+        log.error("系统出现异常", e);
 
         return "系统出现异常";
     }

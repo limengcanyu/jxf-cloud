@@ -1,9 +1,7 @@
 package com.spring.cloud.gateway.filter;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.spring.cloud.common.constant.RequestConst;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
 import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
@@ -21,11 +19,6 @@ import java.util.Objects;
 @Slf4j
 @Component
 public class SecurityGlobalFilter implements GlobalFilter, Ordered {
-//    @Autowired
-//    private RedisService redisService;
-
-    @Autowired
-    private ObjectMapper objectMapper;
 
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {

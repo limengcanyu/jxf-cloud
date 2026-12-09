@@ -1,7 +1,7 @@
 package com.spring.cloud.stock.service.service;
 
 import com.spring.cloud.stock.service.entity.Stock;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 /**
  * <p>

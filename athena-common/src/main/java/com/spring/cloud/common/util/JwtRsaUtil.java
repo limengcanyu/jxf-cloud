@@ -16,50 +16,70 @@ import java.security.interfaces.RSAPublicKey;
 import java.security.spec.PKCS8EncodedKeySpec;
 import java.security.spec.X509EncodedKeySpec;
 import java.util.Base64;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.Map;
 
 @Slf4j
 public class JwtRsaUtil {
 
+    private JwtRsaUtil() {
+    }
+
+    /**
+     * 使用环境变量中配置的私钥创建 token
+     */
+    public static String creatToken(TokenEntity tokenEntity) {
+        try {
+            return creatToken(tokenEntity, getRSAPrivateKey(JwtConst.PRIVATE_KEY));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JWT 私钥未配置或格式错误，请设置 JWT_PRIVATE_KEY", e);
+        }
+    }
+
     /**
      * 创建token
      */
-    public static String creatToken(TokenEntity tokenEntity) {
+    public static String creatToken(TokenEntity tokenEntity, RSAPrivateKey privateKey) {
         Map<String, String> claims = new HashMap<>();
         claims.put(TokenConst.TENANT_ID, tokenEntity.getTenantId());
         claims.put(TokenConst.COMPANY_ID, tokenEntity.getCompanyId());
         claims.put(TokenConst.USER_ID, tokenEntity.getUserId());
         claims.put(TokenConst.LOGIN_UUID, tokenEntity.getLoginUUID());
 
-        try {
-            return Jwts.builder()
-                    .subject("Rock")
-                    .signWith(JwtRsaUtil.getRSAPrivateKey(JwtConst.PRIVATE_KEY))
-                    .claims(claims)
-                    .compact();
-        } catch (NoSuchAlgorithmException e) {
-            log.debug("create token error: ", e);
-        }
+        return Jwts.builder()
+                .subject("Rock")
+                .signWith(privateKey)
+                .expiration(new Date(System.currentTimeMillis() + JwtConst.JWT_TTL))
+                .claims(claims)
+                .compact();
+    }
 
-        return null;
+    /**
+     * 使用环境变量中配置的公钥解析 token
+     */
+    public static Claims parseToken(String jwsString) {
+        try {
+            return parseToken(jwsString, getRSAPublicKey(JwtConst.PUBLIC_KEY));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("JWT 公钥未配置或格式错误，请设置 JWT_PUBLIC_KEY", e);
+        }
     }
 
     /**
      * 解析token
      */
-    public static Claims parseToken(String jwsString) {
+    public static Claims parseToken(String jwsString, RSAPublicKey publicKey) {
         try {
             Jws<Claims> jws = Jwts.parser()
-                    .verifyWith(JwtRsaUtil.getRSAPublicKey(JwtConst.PUBLIC_KEY))
+                    .verifyWith(publicKey)
                     .build()
                     .parseSignedClaims(jwsString);
             return jws.getPayload();
-        } catch (JwtException | NoSuchAlgorithmException e) {
-            log.debug("parse token error: ", e);
+        } catch (JwtException e) {
+            log.debug("parse token error: {}", e.getMessage());
+            return null;
         }
-
-        return null;
     }
 
     /**
@@ -68,15 +88,16 @@ public class JwtRsaUtil {
      * @param pubKey base64加密公钥
      */
     public static RSAPublicKey getRSAPublicKey(String pubKey) throws NoSuchAlgorithmException {
+        if (pubKey == null || pubKey.isBlank()) {
+            throw new IllegalArgumentException("JWT 公钥未配置");
+        }
         X509EncodedKeySpec keySpec = new X509EncodedKeySpec(Base64.getDecoder().decode(pubKey));
-        RSAPublicKey publicKey = null;
         KeyFactory keyFactory = KeyFactory.getInstance("RSA");
         try {
-            publicKey = (RSAPublicKey) keyFactory.generatePublic(keySpec);
+            return (RSAPublicKey) keyFactory.generatePublic(keySpec);
         } catch (Exception e) {
-            log.error("get RSAPublicKey fail ,pubKey:[{}] ,err:[{}]", pubKey, e);
+            throw new IllegalArgumentException("JWT 公钥格式错误", e);
         }
-        return publicKey;
     }
 
     /**
@@ -85,31 +106,16 @@ public class JwtRsaUtil {
      * @param priKey base64加密私钥
      */
     public static RSAPrivateKey getRSAPrivateKey(String priKey) throws NoSuchAlgorithmException {
+        if (priKey == null || priKey.isBlank()) {
+            throw new IllegalArgumentException("JWT 私钥未配置");
+        }
         PKCS8EncodedKeySpec keySpec = new PKCS8EncodedKeySpec(Base64.getDecoder().decode(priKey));
-        RSAPrivateKey privateKey = null;
         KeyFactory keyFactory = KeyFactory.getInstance("RSA");
         try {
-            privateKey = (RSAPrivateKey) keyFactory.generatePrivate(keySpec);
+            return (RSAPrivateKey) keyFactory.generatePrivate(keySpec);
         } catch (Exception e) {
-            log.error("get RSAPrivateKey fail ,priKey:[{}], err:[{}]", priKey, e);
+            throw new IllegalArgumentException("JWT 私钥格式错误", e);
         }
-        return privateKey;
     }
-
-//    /**
-//     * 生成base64加密后的公钥和私钥
-//     */
-//    public static void genRsaKeyPair() {
-//        SecureRandom random = new SecureRandom(JwtConst.SECRET_KEY.getBytes());
-//        KeyPair keyPair = RsaProvider.generateKeyPair(4096, random);
-//
-//        byte[] publicKeyBytes = keyPair.getPublic().getEncoded();
-//        byte[] privateKeyBytes = keyPair.getPrivate().getEncoded();
-//
-//        HashMap<String, String> keyMap = new HashMap<>();
-//        keyMap.put("publicKey", Base64.getEncoder().encodeToString(publicKeyBytes));
-//        keyMap.put("privateKey", Base64.getEncoder().encodeToString(privateKeyBytes));
-//        log.debug("keyMap: {}", JSON.toJSONString(keyMap));
-//    }
 
 }

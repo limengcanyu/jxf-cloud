@@ -1,31 +1,63 @@
 package com.spring.cloud.common;
 
-import com.alibaba.fastjson2.JSON;
 import com.spring.cloud.common.entity.TokenEntity;
 import com.spring.cloud.common.util.JwtRsaUtil;
 import io.jsonwebtoken.Claims;
-import lombok.extern.slf4j.Slf4j;
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.interfaces.RSAPrivateKey;
+import java.security.interfaces.RSAPublicKey;
 import java.util.UUID;
 
-@Slf4j
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
 class JwtRsaUtilTest {
 
-    @Test
-    void creatJWS() {
-        TokenEntity tokenEntity = TokenEntity.builder().tenantId("T000001").companyId("C000001").userId("U000001")
-                .loginUUID(UUID.randomUUID().toString().replaceAll("-", "")).build();
-        String jwsString = JwtRsaUtil.creatToken(tokenEntity);
-        log.debug("jwsString: {}", jwsString);
+    private static KeyPair generateKeyPair() throws Exception {
+        KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+        generator.initialize(2048);
+        return generator.generateKeyPair();
+    }
+
+    private static TokenEntity tokenEntity() {
+        return TokenEntity.builder()
+                .tenantId("T000001")
+                .companyId("C000001")
+                .userId("U000001")
+                .loginUUID(UUID.randomUUID().toString().replace("-", ""))
+                .build();
     }
 
     @Test
-    void readJWS() {
-        String jwsString = "eyJhbGciOiJSUzUxMiJ9.eyJ0ZW5hbnRJZCI6IlQwMDAwMDEiLCJjb21wYW55SWQiOiJDMDAwMDAxIiwidXNlcklkIjoiVTAwMDAwMSIsImxvZ2luVVVJRCI6ImIyNDM5ZmYxYTU4NjQ4NGFhMWRjNjM0NTk2OTE4MDAyIn0.YRecaIrMc8VulzPoJvUhCRQDGRV8_E29MtlbMOJfsko_QNpuOv5ngT6dL75DpRY4-VFjrMw2_zEPcm70I5qOgbTz8Wi_L8uGpL3v0MNw4Y4RYeUxXspe-yYh_zpoYxTVEueBphcY5J6PUExe5uSvf51KIfNC7_cRT5kk_NUo-0IFYbpV3C_o0Q6noCQ3YYbO0k4uOSExR7hYa7L5b4usoxUlzABRY_nkYq2kipGShBofTn-aRdwoANQks16c7QPpoaTe3buOUlDkyNbBbWMbGZie-5Qh77blI7Qc1cFFcrifVeJoRgTBtTeYnqRjhbAY7wEO44MrBKXBUlaVxSFdcyV8iRgtbB4nVnjRkld7LMHgWqU4yPJjNnoNRst3XlyTvQ0nWRMl4AJkGEBExhk12mWxp8IdHeWaY0bLnNyoLq9JbwMXDSqqq3VfVnfrtX_hB4HLcFt5jFhvkc1kQUIy6KN0K6hc8O7N25P1wm3S8b6phULVOpiRaoJMzeI4Ws8cH_ul94ZyiFzWm5tT9uSF7gwvUYVNsYCzEF8nU-6qMsbjPROIgv2B97qgPDGwDuzcIvUC528mLhEi6MTJGg-PWbr4aDABs3jy-UC5WourHphhen5ekla30tw9vJarFB4SxOnt7xFT_x8FtMDfLmvzZ77pH86Vb2NSa3kvqCTx3_Y";
+    @DisplayName("生成的 token 可被同一密钥对解析")
+    void createAndParseToken() throws Exception {
+        KeyPair keyPair = generateKeyPair();
+        TokenEntity entity = tokenEntity();
 
-        Claims claims = JwtRsaUtil.parseToken(jwsString);
-        log.debug("claims: {}", JSON.toJSONString(claims));
+        String jws = JwtRsaUtil.creatToken(entity, (RSAPrivateKey) keyPair.getPrivate());
+        assertNotNull(jws);
+
+        Claims claims = JwtRsaUtil.parseToken(jws, (RSAPublicKey) keyPair.getPublic());
+        assertNotNull(claims);
+        assertEquals(entity.getTenantId(), claims.get("tenantId"));
+        assertEquals(entity.getCompanyId(), claims.get("companyId"));
+        assertEquals(entity.getUserId(), claims.get("userId"));
+        assertEquals(entity.getLoginUUID(), claims.get("loginUUID"));
     }
 
+    @Test
+    @DisplayName("使用不匹配的公钥解析返回 null")
+    void parseTokenWithWrongKeyReturnsNull() throws Exception {
+        KeyPair signingKeyPair = generateKeyPair();
+        KeyPair otherKeyPair = generateKeyPair();
+
+        String jws = JwtRsaUtil.creatToken(tokenEntity(), (RSAPrivateKey) signingKeyPair.getPrivate());
+
+        assertNull(JwtRsaUtil.parseToken(jws, (RSAPublicKey) otherKeyPair.getPublic()));
+    }
 }

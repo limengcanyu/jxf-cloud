@@ -1,7 +1,6 @@
 package com.spring.cloud.common.redis.service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.alibaba.fastjson2.JSON;
 import com.spring.cloud.common.entity.User;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -18,32 +17,17 @@ public class RedisService {
     @Autowired
     private StringRedisTemplate stringRedisTemplate;
 
-    @Autowired
-    private ObjectMapper objectMapper;
-
     public void valueSet(String key, String value) {
-        try {
-            stringRedisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(value));
-        } catch (JsonProcessingException e) {
-            log.error("redis valueSet error: ", e);
-        }
+        stringRedisTemplate.opsForValue().set(key, value);
     }
 
     public void valueSet(String key, String value, long timeout, TimeUnit unit) {
-        try {
-            stringRedisTemplate.opsForValue().set(key, objectMapper.writeValueAsString(value), timeout, unit);
-        } catch (JsonProcessingException e) {
-            log.error("redis valueSet error: ", e);
-        }
+        stringRedisTemplate.opsForValue().set(key, value, timeout, unit);
     }
 
     public <T> T valueGet(String key, Class<T> clz) {
-        try {
-            return objectMapper.readValue(stringRedisTemplate.opsForValue().get(key), clz);
-        } catch (JsonProcessingException e) {
-            log.error("redis valueGet error: ", e);
-        }
-        return null;
+        String value = stringRedisTemplate.opsForValue().get(key);
+        return value == null ? null : JSON.parseObject(value, clz);
     }
 
     public User getUser(String userId) {

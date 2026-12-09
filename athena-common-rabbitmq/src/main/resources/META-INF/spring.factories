@@ -1,3 +1,0 @@
-org.springframework.boot.autoconfigure.EnableAutoConfiguration=\
-com.spring.cloud.common.rabbitmq.ReceiveMessageService,\
-com.spring.cloud.common.rabbitmq.SendMessageService

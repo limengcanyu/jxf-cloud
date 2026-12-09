@@ -1,10 +1,13 @@
 package com.spring.cloud.common.exception;
 
-public class PermissionException extends RuntimeException{
-    private String message;
+import org.springframework.http.HttpStatus;
+
+/**
+ * 权限不足。由全局异常处理返回 403。
+ */
+public class PermissionException extends ApiException {
 
     public PermissionException(String message) {
-        super(message);
-        this.message = message;
+        super(HttpStatus.FORBIDDEN, message);
     }
 }

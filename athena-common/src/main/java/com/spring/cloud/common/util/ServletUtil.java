@@ -1,5 +1,6 @@
 package com.spring.cloud.common.util;
 
+import lombok.extern.slf4j.Slf4j;
 import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 
@@ -7,6 +8,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.PrintWriter;
 
+@Slf4j
 public class ServletUtil {
 
     public static String getPostBody(HttpServletRequest servletRequest) {
@@ -19,7 +21,7 @@ public class ServletUtil {
             }
             return body.toString();
         } catch (IOException e) {
-            e.printStackTrace();
+            log.error("读取请求体失败", e);
         }
 
         return null;

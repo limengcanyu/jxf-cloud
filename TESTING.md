@@ -1,0 +1,59 @@
+# 测试规范
+
+本项目使用 JUnit 5 + Mockito + AssertJ，测试随模块存放于 `src/test/java`，包路径与生产代码保持一致。
+
+## 基本原则
+
+- 单元测试不依赖真实中间件：MySQL、Redis、Kafka、RocketMQ、Nacos、Seata、MinIO 一律 Mock 或使用纯内存实现。
+- 每个测试必须有断言；禁止只写 `contextLoads()` 的空壳测试，也禁止在测试类里写 `main` 方法跑示例。
+- 只测本模块职责：公共 Starter 测自动装配与工具方法，业务服务测业务规则（金额计算、远程调用参数等）。
+- 测试之间互不依赖，不共享可变状态，不写文件到仓库目录。
+
+## 常用写法
+
+- 普通逻辑：`@ExtendWith(MockitoExtension.class)` + `@Mock` + `@InjectMocks`。
+- 自动装配：`ApplicationContextRunner`（普通应用）或 `WebApplicationContextRunner`（Servlet 应用），配合 `AutoConfigurations.of(...)`，断言 Bean 是否存在。
+- 断言优先用 AssertJ（`assertThat`），集合、异常、Bean 断言更直观；简单值可用 JUnit `Assertions`。
+
+## 覆盖要求
+
+- 新增或修改的业务逻辑必须同时覆盖正常路径和至少一个失败/边界路径。
+- 公共模块的自动装配类、工具类必须可被单独测试，不依赖启动整个 Spring Boot 应用。
+
+## 运行方式
+
+```bash
+# 全量
+mvn test
+
+# 单模块
+mvn -pl athena-common test
+mvn -pl athena-order-service test
+```
+
+Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使用 `-Dmaven.test.skip=true`。
+
+## 代码规范检查
+
+Checkstyle 与 Spotless 都已绑定到 `validate` 阶段，`mvn test` / `mvn package` 会先检查主源码和测试源码，违规直接失败。
+
+```bash
+mvn checkstyle:check        # 单独执行
+mvn checkstyle:check -Dcheckstyle.failOnViolation=false   # 只报告不失败
+
+# 自动整理（去无用导入、去行尾空格、补末尾换行）；BOM 模块无 parent，需排除
+mvn -B com.diffplug.spotless:spotless-maven-plugin:2.44.3:apply -pl '!athena-bom'
+```
+
+规则文件 `config/checkstyle/checkstyle.xml`，当前强制项：无制表符、文件末尾换行、行宽 ≤ 200、无未使用/重复/星号导入、`if/else/for` 必须带花括号、字符串比较用 `equals`、重写方法加 `@Override`；命名遵循阿里规约（类 UpperCamel、方法/变量 lowerCamel、常量 UPPER_SNAKE、包全小写）。
+
+Spotless 只做整理类操作，不改缩进和换行风格，避免历史代码被整体重排；格式化范围是 `src/main/java` 与 `src/test/java`。
+
+## 阿里巴巴规约落地方式
+
+官方 `p3c-pmd` 最新版本仍是 2.1.1（2020 年），依赖 PMD 6.15.0、编译目标 Java 8，无法解析本项目使用的 Java 16+ 语法（如 `instanceof` 模式匹配），强行接入会导致大面积解析失败，因此没有引入，改为两条路径落实：
+
+- 机械可判定的规则写进 Checkstyle：命名规约、星号/无用导入、花括号、字符串比较、`@Override`。
+- 语义类规则人工整改：日志统一 SLF4J 占位符、禁止 `printStackTrace`、`InterruptedException` 必须恢复中断标志、线程池明确拒绝策略与优雅关闭、魔法值提常量、日志中不拼接字符串。
+
+未强制项：注释掉的代码清理、Javadoc 完整性与 `@author` 信息、所有魔法值常量化。这些改动面大且容易与业务改动混在一起，需要时单独一轮处理。

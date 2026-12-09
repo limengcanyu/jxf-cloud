@@ -45,18 +45,14 @@ spring:
 #        enabled: true
 #        initial-interval: "2s"
 
-knife4j:
-  enableAggregation: true
-  eureka:
-    enable: true
-    serviceUrl: http://localhost:8761/eureka/
-    routes:
+springdoc:
+  api-docs:
+    enabled: true
+  swagger-ui:
+    path: /doc.html
+    urls:
       - name: 订单服务
-        serviceName: spring-cloud-order-service
-        location: /v2/api-docs?group=default
-        servicePath: /order
+        url: /order/v3/api-docs
       - name: 用户服务
-        serviceName: spring-cloud-user-service
-        location: /aub/v2/api-docs?group=default
-        servicePath: /user
+        url: /user/v3/api-docs
 

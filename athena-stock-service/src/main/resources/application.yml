@@ -2,12 +2,12 @@ spring:
   application:
     name: spring-cloud-stock-service
   profiles:
-    active: common,dev,nacos,seata
+    active: common,dev,eureka-client,seata
   datasource:
-    url: jdbc:mysql://192.168.242.129:3306/seata_stock?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/seata_stock?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
     driver-class-name: com.mysql.cj.jdbc.Driver
-    username: root
-    password: PassW0rd321
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
 
 logging:
   file:

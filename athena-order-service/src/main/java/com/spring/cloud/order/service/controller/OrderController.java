@@ -1,6 +1,6 @@
 package com.spring.cloud.order.service.controller;
 
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.spring.cloud.order.service.service.OrderService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -43,7 +43,8 @@ public class OrderController {
         try {
             TimeUnit.SECONDS.sleep(new Random().nextInt(5));
         } catch (InterruptedException e) {
-            e.printStackTrace();
+            log.warn("获取用户订单被中断", e);
+            Thread.currentThread().interrupt();
         }
 
         return "user orders";

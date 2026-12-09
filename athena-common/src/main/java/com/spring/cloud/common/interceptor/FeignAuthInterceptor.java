@@ -18,10 +18,10 @@ public class FeignAuthInterceptor implements HandlerInterceptor {
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
         String authorization = request.getHeader("Authorization");
-        log.info("============ Authorization:" + authorization);
+        log.info("============ Authorization:{}", authorization);
         if (ObjectUtils.isEmpty(authorization)) {
-            String access_token = request.getParameter("access_token");
-            return !ObjectUtils.isEmpty(access_token);
+            String accessToken = request.getParameter("access_token");
+            return !ObjectUtils.isEmpty(accessToken);
         }
 
         return true;

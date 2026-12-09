@@ -1,7 +1,7 @@
 package com.spring.cloud.point.service.service;
 
 import com.spring.cloud.point.service.entity.Point;
-import com.baomidou.mybatisplus.extension.service.IService;
+import com.baomidou.mybatisplus.spring.service.IService;
 
 /**
  * <p>

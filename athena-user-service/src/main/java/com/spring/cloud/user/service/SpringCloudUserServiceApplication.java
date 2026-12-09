@@ -22,7 +22,7 @@ public class SpringCloudUserServiceApplication {
     public static void main(String[] args) throws InterruptedException {
         ConfigurableApplicationContext context = SpringApplication.run(SpringCloudUserServiceApplication.class, args);
 
-//		context.getEnvironment().getSystemProperties().forEach((s, o) -> System.out.println(s + "   " + o));
+//        context.getEnvironment().getSystemProperties().forEach((s, o) -> System.out.println(s + "   " + o));
 
 //        while (true) {
 //            //当动态配置刷新时，会更新到 Enviroment中，因此这里每隔一秒中从Enviroment中获取配置

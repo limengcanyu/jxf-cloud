@@ -5,6 +5,7 @@ import org.springframework.data.elasticsearch.client.elc.ElasticsearchTemplate;
 import org.springframework.data.elasticsearch.core.SearchHit;
 import org.springframework.data.elasticsearch.core.SearchHits;
 import org.springframework.data.elasticsearch.core.mapping.IndexCoordinates;
+import org.springframework.data.elasticsearch.core.query.DeleteQuery;
 import org.springframework.data.elasticsearch.core.query.Query;
 import org.springframework.data.elasticsearch.core.query.UpdateQuery;
 import org.springframework.data.elasticsearch.core.query.UpdateResponse;
@@ -41,7 +42,7 @@ public class ElasticsearchService {
     }
 
     public long delete(Query query, Class<?> clazz, IndexCoordinates index) {
-        return elasticsearchTemplate.delete(query, clazz, index).getDeleted();
+        return elasticsearchTemplate.delete(DeleteQuery.builder(query).build(), clazz, index).getDeleted();
     }
 
     public String delete(String id, IndexCoordinates index) {

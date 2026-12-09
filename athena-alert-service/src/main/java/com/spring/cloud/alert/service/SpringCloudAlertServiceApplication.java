@@ -6,8 +6,8 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
 @SpringBootApplication
 public class SpringCloudAlertServiceApplication {
 
-	public static void main(String[] args) {
-		SpringApplication.run(SpringCloudAlertServiceApplication.class, args);
-	}
+    public static void main(String[] args) {
+        SpringApplication.run(SpringCloudAlertServiceApplication.class, args);
+    }
 
 }

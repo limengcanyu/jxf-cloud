@@ -1,6 +1,12 @@
 package com.spring.cloud.common.util;
 
-import org.apache.poi.ss.usermodel.*;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.CreationHelper;
+import org.apache.poi.ss.usermodel.Row;
+import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.ss.util.WorkbookUtil;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
@@ -9,6 +15,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.util.Date;
 
+@Slf4j
 public class POIUtil {
     public static Workbook createWorkbook() {
         return new XSSFWorkbook();
@@ -18,7 +25,7 @@ public class POIUtil {
         try (OutputStream fileOut = new FileOutputStream(fileName)) {
             wb.write(fileOut);
         } catch (IOException e) {
-            e.printStackTrace();
+            log.error("写入 Excel 文件失败: {}", fileName, e);
         }
     }
 

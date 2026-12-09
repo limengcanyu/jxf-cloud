@@ -13,7 +13,6 @@ import org.springframework.web.client.HttpServerErrorException;
 import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 
 /**
  * This Service shows how to use the CircuitBreaker annotation.

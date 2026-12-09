@@ -9,8 +9,8 @@ import com.alibaba.csp.sentinel.slots.block.degrade.circuitbreaker.EventObserver
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRule;
 import com.alibaba.csp.sentinel.slots.block.flow.FlowRuleManager;
 import com.alibaba.csp.sentinel.util.TimeUtil;
-import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.TypeReference;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.TypeReference;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.annotation.Configuration;
@@ -22,12 +22,12 @@ import java.util.List;
 @Configuration
 public class NacosRuleConfig {
     // nacos server ip
-    private static final String remoteAddress = "localhost:8848";
+    private static final String REMOTE_ADDRESS = "localhost:8848";
     // nacos group
-    private static final String groupId = "Sentinel_Demo";
+    private static final String GROUP_ID = "Sentinel_Demo";
     // nacos dataId
-    private static final String dataId = "com.alibaba.csp.sentinel.demo.flow.rule";
-    private static final String dataId2 = "com.alibaba.csp.sentinel.demo.degrade.rule";
+    private static final String DATA_ID = "com.alibaba.csp.sentinel.demo.flow.rule";
+    private static final String DATA_ID2 = "com.alibaba.csp.sentinel.demo.degrade.rule";
 
     @PostConstruct
     public void init() {
@@ -54,7 +54,7 @@ public class NacosRuleConfig {
         log.info("从Nacos中加载规则配置 ......");
         // 限流规则
         ReadableDataSource<String, List<FlowRule>> flowRuleDataSource = new NacosDataSource<>(
-                remoteAddress, groupId, dataId,
+                REMOTE_ADDRESS, GROUP_ID, DATA_ID,
                 source -> {
                     log.debug("加载限流规则: {}", source);
                     return JSON.parseObject(source, new TypeReference<List<FlowRule>>() {
@@ -65,7 +65,7 @@ public class NacosRuleConfig {
 
         // 熔断降级规则
         ReadableDataSource<String, List<DegradeRule>> degradeRuleDataSource = new NacosDataSource<>(
-                remoteAddress, groupId, dataId2,
+                REMOTE_ADDRESS, GROUP_ID, DATA_ID2,
                 source -> {
                     log.debug("加载熔断降级规则: {}", source);
                     return JSON.parseObject(source, new TypeReference<List<DegradeRule>>() {

@@ -4,17 +4,17 @@ import com.alibaba.ttl.TransmittableThreadLocal;
 import com.spring.cloud.common.entity.User;
 
 public class ThreadContextUtil {
-    private static final TransmittableThreadLocal<User> context = new TransmittableThreadLocal<>();
+    private static final TransmittableThreadLocal<User> CONTEXT = new TransmittableThreadLocal<>();
 
     public static void setUser(User user) {
-        context.set(user);
+        CONTEXT.set(user);
     }
 
     public static void clearUser(User user) {
-        context.remove();
+        CONTEXT.remove();
     }
 
     public static User getUser(){
-        return context.get();
+        return CONTEXT.get();
     }
 }

@@ -6,9 +6,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 import org.springframework.stereotype.Component;
-import org.springframework.util.concurrent.ListenableFutureCallback;
 
 import java.util.List;
+import java.util.function.BiConsumer;
 
 @Slf4j
 @Component
@@ -17,31 +17,24 @@ public class SendMessageService {
     private KafkaTemplate<String, Object> kafkaTemplate;
 
     public void sendMessage(String topic, Object data) {
-//        ListenableFuture<SendResult<String, Object>> send = kafkaTemplate.send(topic, data);
-//        send.addCallback(callback(topic));
+        kafkaTemplate.send(topic, data).whenComplete(callback(topic));
     }
 
     public void sendMessage(String topic, String key, Object data) {
-//        ListenableFuture<SendResult<String, Object>> send = kafkaTemplate.send(topic, key, data);
-//        send.addCallback(callback(topic));
+        kafkaTemplate.send(topic, key, data).whenComplete(callback(topic));
     }
 
     public void sendMessage(String topic, Integer partition, String key, Object data) {
-//        ListenableFuture<SendResult<String, Object>> send = kafkaTemplate.send(topic, partition, key, data);
-//        send.addCallback(callback(topic));
+        kafkaTemplate.send(topic, partition, key, data).whenComplete(callback(topic));
     }
 
-    public ListenableFutureCallback<SendResult<String, Object>> callback(String topic) {
-        return new ListenableFutureCallback<>() {
-            @Override
-            public void onFailure(Throwable ex) {
-                log.debug("topic: {} send data failed", topic, ex);
+    private BiConsumer<SendResult<String, Object>, Throwable> callback(String topic) {
+        return (result, ex) -> {
+            if (ex != null) {
+                log.error("topic: {} send data failed", topic, ex);
+                return;
             }
-
-            @Override
-            public void onSuccess(SendResult<String, Object> result) {
-                log.debug("topic: {} send data success SendResult: {}", topic, result);
-            }
+            log.debug("topic: {} send data success SendResult: {}", topic, result);
         };
     }
 

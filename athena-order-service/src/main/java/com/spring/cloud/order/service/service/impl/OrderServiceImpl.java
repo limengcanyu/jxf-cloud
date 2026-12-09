@@ -1,8 +1,7 @@
 package com.spring.cloud.order.service.service.impl;
 
-import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
+import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.spring.cloud.order.service.entity.Order;
-import com.spring.cloud.order.service.feign.AccountFeignClient;
 import com.spring.cloud.order.service.feign.PointFeignClient;
 import com.spring.cloud.order.service.feign.StockFeignClient;
 import com.spring.cloud.order.service.mapper.OrderMapper;
@@ -24,9 +23,6 @@ import java.math.BigDecimal;
  */
 @Service
 public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements OrderService {
-
-    @Autowired
-    private AccountFeignClient accountFeignClient;
 
     @Autowired
     private StockFeignClient stockFeignClient;
@@ -55,16 +51,5 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Order order = new Order().setUserId(userId).setCommodityCode(pointCode).setCount(count).setMoney(orderMoney);
         orderMapper.insert(order);
         pointFeignClient.increase(pointCode, count);
-    }
-
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public void create(String userId, String commodityCode, Integer count) {
-        BigDecimal orderMoney = new BigDecimal(count).multiply(new BigDecimal(5));
-
-        Order order = new Order().setUserId(userId).setCommodityCode(commodityCode).setCount(count).setMoney(orderMoney);
-        orderMapper.insert(order);
-
-        accountFeignClient.reduce(userId, orderMoney);
     }
 }
