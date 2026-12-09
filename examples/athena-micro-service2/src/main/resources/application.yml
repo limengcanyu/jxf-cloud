@@ -6,4 +6,4 @@ spring:
 
 logging:
   file:
-    name: "${LOG_PATH:/var/log}/spring-cloud-micro-service2.log"
+    name: "${LOG_PATH:./logs}/spring-cloud-micro-service2.log"

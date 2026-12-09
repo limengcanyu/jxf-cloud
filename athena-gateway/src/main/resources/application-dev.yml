@@ -17,7 +17,7 @@ eureka:
     healthcheck:
       enabled: true
     serviceUrl:
-      defaultZone: http://eureka-server.default:8761/eureka
+      defaultZone: http://localhost:8761/eureka/
 
 # GatewayFilterConfig 中配置 modifyRequestBody 后，这里不用再配置
 spring:

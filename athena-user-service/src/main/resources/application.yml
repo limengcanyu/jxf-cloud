@@ -15,4 +15,4 @@ mybatis-plus:
 
 logging:
   file:
-    name: "${LOG_PATH:/var/log}/spring-cloud-user-service.log"
+    name: "${LOG_PATH:./logs}/spring-cloud-user-service.log"

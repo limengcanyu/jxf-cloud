@@ -21,7 +21,7 @@ logging:
   level:
     com.spring.cloud: DEBUG
   file:
-    name: "${LOG_PATH:/var/log}/spring-cloud-stock-service.log"
+    name: "${LOG_PATH:./logs}/spring-cloud-stock-service.log"
 
 management:
   endpoints:

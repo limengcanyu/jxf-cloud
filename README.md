@@ -40,7 +40,7 @@
 - JWT 密钥通过环境变量注入：`JWT_PRIVATE_KEY`、`JWT_PUBLIC_KEY`（或同名系统属性），缺失时签发/校验会直接报错。
 - Seata 依赖 Nacos（默认 `127.0.0.1:8848`），未启动时事务相关服务无法完整运行。
 - 用户数据表初始化脚本：`docs/sql/user.sql`（初始账号 `admin / 123456`，上线前务必修改）。
-- 服务日志路径由环境变量 `LOG_PATH` 控制（默认 `/var/log`），各服务写入 `${LOG_PATH}/<服务名>.log`。
+- 服务日志路径由环境变量 `LOG_PATH` 控制（默认 `./logs`），各服务写入 `${LOG_PATH}/<服务名>.log`。
 - 测试规范见 `TESTING.md`。
 
 ## 登录与鉴权
@@ -76,7 +76,7 @@ http://localhost:8762
 
 ## log
 
-日志由 `logging.file.name` 输出到文件，路径取 `${LOG_PATH:/var/log}/<服务名>.log`，容器或 k8s 部署时挂载 `LOG_PATH` 即可；不设 `LOG_PATH` 时落在 `/var/log` 下。
+日志由 `logging.file.name` 输出到文件，路径取 `${LOG_PATH:./logs}/<服务名>.log`。默认写在进程工作目录的 `logs/` 下，容器或 k8s 部署时把 `LOG_PATH` 指到挂载卷（如 `/var/log`）即可；不要直接把默认值设成 `/var/log`，非 root 用户运行时会因无写权限启动失败。
 
 
 ## Spring Boot Admin

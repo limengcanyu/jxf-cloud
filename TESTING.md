@@ -44,6 +44,30 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 断言原则：集成测试跑真实 HTTP，单元测试用 `WebTestClient`/MockMvc 直连；两者都不能用「只要不抛异常」当通过标准。
 
+### 本地联调冒烟（可选）
+
+集成测试之外，改网关、鉴权、注册中心相关代码后建议跑一次真实链路：
+
+```bash
+docker run -d --name athena-mysql -p 13306:3306 -e MYSQL_ROOT_PASSWORD=root mysql:8.4
+# 等 MySQL 初始化完成（日志出现 ready for connections）再导入
+docker exec -i athena-mysql mysql -uroot -proot < docs/sql/user.sql
+
+export DB_HOST=127.0.0.1 DB_PORT=13306 DB_USERNAME=root DB_PASSWORD=root
+export JWT_PRIVATE_KEY=... JWT_PUBLIC_KEY=...   # 同上，Base64 单行
+export LOG_PATH=/tmp/athena-logs
+
+java -jar athena-eureka-server/target/*-execute.jar &
+java -jar athena-user-service/target/*-execute.jar &
+java -jar athena-gateway/target/*-execute.jar &
+
+curl -X POST http://localhost:8091/user/login -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"123456","tenantId":"T000001"}'
+```
+
+注意两点：启动顺序是 eureka → 业务服务 → 网关；运行必须用 `-execute.jar`，普通 jar 只有类没有 `Main-Class`。
+
+
 ## 代码规范检查
 
 Checkstyle 与 Spotless 都已绑定到 `validate` 阶段，`mvn test` / `mvn package` 会先检查主源码和测试源码，违规直接失败。
