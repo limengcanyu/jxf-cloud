@@ -25,6 +25,42 @@
 
     <dependencyManagement>
         <dependencies>
+            <!-- 本工程自有模块：版本跟随 BOM，子模块不再写 version -->
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-common-core</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-common-web</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-common-security</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-component-monitoring</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-component-mybatis-plus</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-component-seata</artifactId>
+                <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-component-registry-client</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <!-- Spring Cloud 2025.1.5 (Oakwood) -->
             <dependency>
                 <groupId>org.springframework.cloud</groupId>

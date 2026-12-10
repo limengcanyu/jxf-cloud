@@ -4,7 +4,7 @@
     <modelVersion>4.0.0</modelVersion>
 
     <parent>
-        <groupId>io.github.jiangxingfeng</groupId>
+        <groupId>org.athena</groupId>
         <artifactId>athena-cloud</artifactId>
         <version>1.0.0-SNAPSHOT</version>
         <relativePath>../../pom.xml</relativePath>
@@ -19,8 +19,7 @@
         <dependency>
             <groupId>org.athena</groupId>
             <artifactId>athena-common-core</artifactId>
-            <version>${project.version}</version>
-        </dependency>
+                    </dependency>
 
         <dependency>
             <groupId>io.jsonwebtoken</groupId>

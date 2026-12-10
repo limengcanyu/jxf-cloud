@@ -53,6 +53,7 @@ Dockerfile                   通用运行时镜像，任意服务的 -execute.ja
 
 - `common` 不依赖 `components`，`components` 不依赖 `services`，反向依赖一律不允许。
 - `athena-service-parent` 只做聚合与打包约定，放在根目录，避免公共层去依赖组件层。
+- 自有模块（common 与 components）的版本统一由 `athena-bom` 管理，子模块引用时不写 `<version>`。
 - 服务之间禁止在 pom 里互相依赖，跨服务调用走 OpenFeign 接口（如 order → stock/point）。
 - `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
 
