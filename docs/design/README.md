@@ -14,7 +14,7 @@
 | 订单事件消费（通知示例） | `monitor/athena-alert-service` | `@KafkaListener` + `listener.onMessage(record, handlerName, handler)` | `alert.order-consumer` | Kafka + 关系库（去重表） | 异常 rethrow，重试 3 次后丢弃 | 业务不感知 |
 | 订单事件消费（账务） | `services/athena-point-service` | 同上；入账走 `PointService.creditOnce` | `point.order-consumer` | Kafka + 关系库（去重表 + 积分流水） | 异常 rethrow，靠流水唯一键幂等 | 业务不感知 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)。
 
 ## 执行顺序与叠加关系
 
@@ -39,7 +39,7 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | circuitbreaker（resilience4j） | 10 | 默认策略、配置覆盖、冲突守卫、真实 Feign + HTTP 桩触发熔断 |
 | circuitbreaker（sentinel） | 10 | 规则注册、`BlockException` 映射、冲突守卫 |
 | reliable-message | 50 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重、死信重投与告警指标（含真实 actuator HTTP）、去重表分批归档、`dispatch-enabled=false` 不装投递定时器 |
-| reliable-message-kafka | 16 | 阻塞等 ack、消息头去重、异常 rethrow、装配顺序（顶掉默认日志投递）、真实 Kafka + MySQL 端到端 |
+| reliable-message-kafka | 23 | 阻塞等 ack、消息头去重、异常 rethrow、装配顺序（顶掉默认日志投递）、真实 Kafka + MySQL 端到端、消费侧指标三种结果与 NOOP 退化 |
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 6 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游；下单后 outbox 投递到真实 Kafka |
 | alert-service | 5 | 消费侧模板：坏消息必须抛出、真实 Kafka + MySQL 只处理一次、重复消息被去重表挡下、只消费不发时不起投递定时器 |

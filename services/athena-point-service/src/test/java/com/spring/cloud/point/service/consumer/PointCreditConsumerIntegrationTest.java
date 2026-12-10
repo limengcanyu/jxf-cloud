@@ -1,6 +1,8 @@
 package com.spring.cloud.point.service.consumer;
 
 import com.spring.cloud.point.service.credit.PointCreditRepository;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import com.spring.cloud.point.service.service.PointService;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -92,6 +94,9 @@ class PointCreditConsumerIntegrationTest {
     private PointCreditRepository creditRepository;
 
     @Autowired
+    private MeterRegistry meterRegistry;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     @DynamicPropertySource
@@ -125,6 +130,11 @@ class PointCreditConsumerIntegrationTest {
         assertEquals(10, balance(userId));
         assertEquals(1, creditRepository.countFlow(messageId));
         assertEquals(1, consumedRows());
+
+        // 指标是旁路但不能是死的：真实服务里要能在 /actuator/prometheus 看到这次消费
+        Counter processed = meterRegistry.find("athena.consumer.messages")
+                .tag("consumer", EXPECTED_CONSUMER).tag("result", "processed").counter();
+        assertTrue(processed != null && processed.count() >= 1, "处理成功应记进 athena.consumer.messages");
 
         // 1. 同一 messageId 再投一次：去重表直接挡下，业务不执行
         send(messageId, payload);

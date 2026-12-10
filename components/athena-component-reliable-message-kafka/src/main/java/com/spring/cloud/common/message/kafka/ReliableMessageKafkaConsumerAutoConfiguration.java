@@ -2,13 +2,18 @@ package com.spring.cloud.common.message.kafka;
 
 import com.spring.cloud.common.message.config.ReliableMessageAutoConfiguration;
 import com.spring.cloud.common.message.consumer.ReliableMessageConsumer;
+import com.spring.cloud.common.message.kafka.metrics.ConsumerMetricsRecorder;
+import com.spring.cloud.common.message.kafka.metrics.MicrometerConsumerMetricsRecorder;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.util.StringUtils;
@@ -34,11 +39,28 @@ public class ReliableMessageKafkaConsumerAutoConfiguration {
     @ConditionalOnMissingBean
     public ReliableKafkaListener reliableKafkaListener(ReliableMessageConsumer reliableMessageConsumer,
                                                        ReliableMessageKafkaProperties properties,
-                                                       Environment environment) {
+                                                       Environment environment,
+                                                       ObjectProvider<ConsumerMetricsRecorder> metrics) {
         String consumerId = properties.getConsumerId();
         if (!StringUtils.hasText(consumerId)) {
             consumerId = environment.getProperty("spring.application.name", "athena");
         }
-        return new ReliableKafkaListener(reliableMessageConsumer, consumerId);
+        return new ReliableKafkaListener(reliableMessageConsumer, consumerId,
+                metrics.getIfAvailable(() -> ConsumerMetricsRecorder.NOOP));
+    }
+
+    /**
+     * micrometer 是 optional：装在 classpath 上才装配真实指标，否则监听器用 NOOP，不影响消费。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(MeterRegistry.class)
+    static class MetricsConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        public ConsumerMetricsRecorder consumerMetricsRecorder(ObjectProvider<MeterRegistry> meterRegistry) {
+            MeterRegistry registry = meterRegistry.getIfAvailable();
+            return registry == null ? ConsumerMetricsRecorder.NOOP : new MicrometerConsumerMetricsRecorder(registry);
+        }
     }
 }

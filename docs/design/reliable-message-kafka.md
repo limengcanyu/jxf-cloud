@@ -233,3 +233,59 @@ athena:
 - 新增 `athena.reliable-message.dispatch-enabled`（默认 `true`）。只消费不发消息的服务置 `false`，`OutboxDispatchScheduler` 不装配，避免每 5 秒空扫一遍 outbox 表；`OutboxStore`/`OutboxDispatcher` 仍在，不影响存在发送需求的场景。
 - 消费侧去重要求持久化，所以接入服务必须有数据库。`alert-service` 原本无数据源，这一件给它加了 MySQL，只用于 `athena_consumed_message`。
 - 异常必须 rethrow：重试策略由业务侧声明的 `DefaultErrorHandler` 决定（`alert-service` 用 `FixedBackOff(1s, 3)`），桥接模块不替业务决定重试次数。
+
+## 11. 消费侧指标与告警
+
+### 11.1 为什么要在监听器里打点
+
+在这之前，「重复消息被挡下」和「业务一直失败」只体现在日志行里。线上要看这两个信号得去翻日志，而它们恰好是两种完全不同的病：
+
+- 重复率高 → 上游重复投递，或消费实例反复重启导致 offset 回退；
+- 失败数在涨 → 自己的处理逻辑有问题，重试 3 次后消息被丢弃，等于在丢数据。
+
+所以埋在唯一的收口 `ReliableKafkaListener.onMessage` 里，业务侧不用记得打点。
+
+### 11.2 指标口径
+
+| 指标 | 类型 | 标签 | 说明 |
+| --- | --- | --- | --- |
+| `athena.consumer.messages` | Counter | `consumer`（`consumerId:handlerName`）、`result`=`processed` / `duplicate` / `failed` | 三个结果共用一个 Counter，告警用 `sum by (result)` 一次拿全 |
+| `athena.consumer.duration` | Timer | `consumer` | 只在 `processed` 时记录 |
+
+三点取舍：
+
+1. **`result` 用固定值而不是自由文本**：告警表达式写死了 `result="failed"`，标签值一改告警就静默失效，所以测试里直接把标签值断言死。
+2. **`duration` 只在真正执行时记录**：被去重挡下的那次几乎没有业务耗时，混进去会把平均耗时拉低，掩盖真实的变慢。
+3. **耗时为「一次消费」的耗时**，含去重标记写入与事务提交，不含 Kafka 的排队与重试等待——这是业务方唯一能优化的部分。
+
+### 11.3 micrometer 仍然是 optional
+
+可靠消息组件的原则是「没装 micrometer 也能用」。这里用接口隔离：
+
+- `ConsumerMetricsRecorder`：`processed` / `duplicate` / `failed` 三个方法，带一个 `NOOP` 实现；
+- `MicrometerConsumerMetricsRecorder`：真实实现，字段类型是 `MeterRegistry`；
+- 装配：`ReliableMessageKafkaConsumerAutoConfiguration` 内的嵌套 `@Configuration` 加 `@ConditionalOnClass(MeterRegistry.class)`，再取 `ObjectProvider<MeterRegistry>`，取不到就返回 `NOOP`。
+
+监听器只依赖 `ConsumerMetricsRecorder`，永远不需要判断 micrometer 在不在。`ReliableKafkaListener` 保留两参数构造函数（默认 `NOOP`），已有调用方与测试都不用改。
+
+### 11.4 告警规则
+
+`deploy/monitoring/prometheus/rules/athena-consumer.yml`（`promtool check rules` 通过，3 条）：
+
+| 告警 | 表达式 | 级别 | 判据 |
+| --- | --- | --- | --- |
+| `AthenaConsumerFailed` | `sum by (consumer)(increase(...{result="failed"}[5m])) > 0`，持续 5 分钟 | critical | 失败不是概率问题，出现就该看 |
+| `AthenaConsumerDuplicateSpike` | 重复速率 / 总速率，持续 15 分钟，阈值 0.3 | warning | 少量重复是 at-least-once 的正常代价，超过 30% 才是异常 |
+| `AthenaConsumerSlow` | `sum(rate(duration_sum)) / sum(rate(duration_count)) > 1`，持续 15 分钟 | warning | 平均单条超过 1 秒，配 `for` 避开启动期抖动 |
+
+`duplicate` 的阈值刻意不用 `> 0`：正常重投、实例重启都会产生少量重复，用 0 做阈值只会制造噪音。
+
+### 11.5 验收
+
+| 测试类 | 覆盖点 |
+| --- | --- |
+| `MicrometerConsumerMetricsRecorderTest` | 三种结果落到不同 `result` 标签、耗时只记在执行的那次上、`NOOP` 不产生任何 meter |
+| `ReliableKafkaListenerMetricsTest` | 成功/重复/异常分别记 `processed`/`duplicate`/`failed`、异常仍原样抛出、两参数构造不 NPE |
+
+桥接模块用例 16 → 23；`KafkaReliableMessageIntegrationTest` 与三条已有消费链路（order 生产、alert 通知、point 入账）在装配后仍全绿——指标是旁路，不允许影响消费语义。
+

@@ -26,6 +26,13 @@
             <artifactId>spring-kafka</artifactId>
         </dependency>
 
+        <!-- 消费侧指标：optional，没装 micrometer 时监听器退化成 NOOP -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-core</artifactId>
+            <optional>true</optional>
+        </dependency>
+
         <dependency>
             <groupId>org.testcontainers</groupId>
             <artifactId>testcontainers-kafka</artifactId>
