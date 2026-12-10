@@ -251,17 +251,36 @@ UPDATE athena_outbox_message
 
 `SKIP LOCKED` 那套抢占逻辑不用改，重投只是把记录放回「可扫」集合，下一轮扫描自然接上。
 
-### 10.5 安全边界
+**审计怎么记**
+
+Actuator 端点默认没有业务用户上下文，硬造一个「操作人」字段会变成摆设。只记三样真正可信的东西：触发时间、`replayed` 条数、命中的 `messageId` 列表（超过 50 条只记前 50 条 + 总数）。如果部署侧启用了 actuator 的安全认证，再顺带记 `Principal#getName()`，拿不到就是 `anonymous`。
+
+### 10.5 可观测量
+
+死信最大的问题是「没人知道它出现了」。只靠端点被人打开才可见，等于没有运维价值，所以配套两个 Micrometer Gauge：
+
+| 指标 | 含义 | 建议告警 |
+| --- | --- | --- |
+| `athena.outbox.pending` | 当前待投递条数 | 持续 10 分钟 > 1000：投递可能卡住 |
+| `athena.outbox.dead` | 当前死信条数 | > 0 持续 30 分钟：需要人介入 |
+
+实现方式：`MeterBinder` 里注册两个 `Gauge`，查询走 `countByStatus()`，加 5 秒本地缓存——否则每次 Prometheus 抓取都打一遍 `GROUP BY`。`micrometer-core` 用 `@ConditionalOnClass` 守着，服务没装 micrometer 就不注册，不影响启动。
+
+告警规则加到 `deploy/monitoring/` 的 Prometheus 规则文件里，复用现有告警通道（`athena-alert-service` 接 Grafana webhook）。
+
+### 10.6 安全边界
 
 三道闸，默认全部关着：
 
 1. `athena.reliable-message.admin.enabled` 默认 `false`，不开就没有这个 Bean。
 2. actuator 本身要 `management.endpoints.web.exposure.include` 显式列出 `outbox` 才可访问；现有默认是 `health,info,metrics,prometheus`（见 `athena-common.yml`），不含 `outbox`。
-3. **网关白名单要收窄**。现在 `gateway.auth.whitelist` 里是 `/actuator/**`，意味着管理端点会经网关裸奔。改为只白名单 `/actuator/health`、`/actuator/info`、`/actuator/prometheus`，其余 actuator 路径需要 token。这是对现有行为的一处收紧，列入本轮改动清单。
+3. **网关这条不用改**。核对了网关配置：`AuthGlobalFilter`、`GatewayRateLimitFilter` 都是 `GlobalFilter`，只在命中路由的交换上执行；而路由是按业务前缀显式配的（`/order/**` → order-service、`StripPrefix=1` 等），没有一条覆盖 `/actuator/**`。所以 `/actuator/outbox` 经网关根本匹配不到路由，直接 404，`gateway.auth.whitelist` 里的 `/actuator/**` 是一条从未生效的配置。
 
-生产建议再叠一层：管理端点单独开 `management.server.port`，只在内网可达。
+结论：**不动白名单**。改它没有安全收益，反而会让「哪些 actuator 路径需要 token」变成一个新的、没人验证过的行为。真正的保护靠第 1、2 道闸。
 
-### 10.6 存储层扩展
+生产再叠一层：管理端点单独开 `management.server.port`，只在内网可达。这样管理面和业务面在网络层就分开了，比在鉴权过滤器里打补丁干净。
+
+### 10.7 存储层扩展
 
 `OutboxStore` 增加三个方法（默认实现放在 `JdbcOutboxStore`，`OutboxDispatcher` 的接口不变）：
 
@@ -273,12 +292,13 @@ UPDATE athena_outbox_message
 
 `OutboxStore` 是 SPI。为了不让外部自实现编译不过，这三个方法在接口里声明为 `default`，默认抛 `UnsupportedOperationException`，由 `JdbcOutboxStore` 覆盖提供真实实现。端点捕获该异常后返回 `{"supported": false}`，语义是「你的存储实现还不支持管理端点」，而不是 500。
 
-### 10.7 测试与验收
+### 10.8 测试与验收
 
 | 测试类 | 覆盖点 |
 | --- | --- |
 | `OutboxAdminEndpointTest` | Testcontainers MySQL：造 1 条 `FAILED` → 读端点统计正确、摘要含该条且不含 `payload`；按 `messageId` 重投 → 状态 `PENDING`、`retry_count=0`、`owner` 与 `last_error` 为 null、`next_retry_at` 不晚于当前；紧接着 `dispatchOnce` 能把它投成 `SENT`；重复重投返回 `replayed=0` 且状态不变；`replayAllDead` 只动 `FAILED`，`PENDING`/`SENT` 不受影响；同时传两种参数被拒绝 |
 | `OutboxAdminAutoConfigurationTest` | `ApplicationContextRunner`：`admin.enabled=false` 无端点 Bean；`=true` 且 classpath 有 actuator 时装配；无 actuator 类时静默跳过不报错 |
+| `OutboxMetricsTest` | `SimpleMeterRegistry` + 假 Store：`athena.outbox.dead`、`athena.outbox.pending` 数值与 `countByStatus()` 一致；缓存窗口内重复读不再查库 |
 | 既有 26 个用例 | 必须保持全绿，重投不改变原有状态机 |
 
 HTTP 层不重复测：`/actuator/outbox` 的请求映射、参数绑定、JSON 编解码由 actuator 自身保证，我们只测端点对象的语义与 SQL 效果。真要在服务里验，一次手工 `curl` 即可，不写进 CI。
@@ -287,16 +307,17 @@ HTTP 层不重复测：`/actuator/outbox` 的请求映射、参数绑定、JSON 
 
 1. `OutboxAdminEndpointTest` 全绿，重投后能被真实调度器投出去（不是只改状态就算完）。
 2. 默认配置下 `/actuator/outbox` 不可访问（404），显式开启后才可用。
-3. 网关白名单收窄后，`/actuator/health` 仍可匿名访问，`/actuator/outbox` 需 token。
+3. `/actuator/outbox` 经网关访问返回 404（无路由匹配），不经网关按曝光配置生效。
 4. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
 
-### 10.8 改动清单（预估）
+### 10.9 改动清单（预估）
 
-- `components/athena-component-reliable-message`：新增 `admin/OutboxAdminEndpoint.java`、`admin/OutboxAdminProperties.java`（或复用 `ReliableMessageProperties` 加 `admin` 子配置）、`OutboxStore` 三个 default 方法、`JdbcOutboxStore` 实现、自动装配条件；`pom.xml` 加 `spring-boot-actuator`（optional）。
-- `platform/athena-gateway`：`application-dev.yml` / `application-k8s.yml` 的 `gateway.auth.whitelist` 收窄。
+- `components/athena-component-reliable-message`：新增 `admin/OutboxAdminEndpoint.java`、`admin/OutboxAdminProperties.java`（或复用 `ReliableMessageProperties` 加 `admin` 子配置）、`OutboxStore` 三个 default 方法、`JdbcOutboxStore` 实现、自动装配条件；`pom.xml` 加 `spring-boot-actuator` 与 `micrometer-core`（均 optional）。
+- `deploy/monitoring/`：Prometheus 抓取规则加两条死信/积压告警。
+- 网关：**不改**，理由见 10.6 第 3 点。
 - 文档：本节、第 9 节、`docs/design/README.md` 的「还没做的」条目。
 
-### 10.9 不做的事
+### 10.10 不做的事
 
 - 不做定时自动重投死信。死信意味着下游已经连续失败 5 次，自动重投只会把同样的问题再演一遍，必须有人的判断。
 - 不做消息内容编辑后再重投。改 payload 等于伪造一条新消息，语义上应走业务补偿接口。
