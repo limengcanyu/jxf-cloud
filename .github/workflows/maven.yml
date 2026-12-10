@@ -23,7 +23,7 @@ jobs:
           java-version: '25'
           cache: maven
 
-      # -Pexamples 把示例工程并入同一次构建，避免 examples 长期失效
+      # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test
-        run: mvn -B -Pexamples install
+        run: mvn -B -Pexamples,extensions install

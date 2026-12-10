@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <parent>
+        <groupId>io.github.jiangxingfeng</groupId>
+        <artifactId>athena-cloud</artifactId>
+        <version>1.0.0-SNAPSHOT</version>
+        <relativePath>../pom.xml</relativePath>
+    </parent>
+
+    <artifactId>athena-extensions</artifactId>
+    <packaging>pom</packaging>
+    <name>athena-extensions</name>
+    <description>按需启用的组件：当前没有任何服务依赖，默认不参与构建，使用 -Pextensions 启用</description>
+
+    <modules>
+        <module>athena-component-redis</module>
+        <module>athena-component-kafka</module>
+        <module>athena-component-rabbitmq</module>
+        <module>athena-component-rocketmq</module>
+        <module>athena-component-mongodb</module>
+        <module>athena-component-elasticsearch</module>
+        <module>athena-component-circuitbreaker-resilience4j</module>
+        <module>athena-component-circuitbreaker-sentinel</module>
+    </modules>
+</project>

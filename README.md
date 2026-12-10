@@ -27,8 +27,10 @@ common/                      公共模块：不含业务逻辑，不封装中间
   athena-common-security     JWT 签发与验签，Servlet 与 Reactive 通用
   athena-service-parent      Servlet 业务服务基线（公共模块依赖 + 打包约定）
 components/                  组件模块：一个中间件一个 jar，引入即生效
-  athena-component-mybatis-plus / -redis / -seata / -registry-client
-  athena-component-kafka / -rabbitmq / -rocketmq / -mongodb / -elasticsearch
+  athena-component-mybatis-plus / -seata / -registry-client   当前有服务依赖
+extensions/                  按需组件：目前没有服务依赖，默认不构建
+  athena-component-redis / -kafka / -rabbitmq / -rocketmq
+  athena-component-mongodb / -elasticsearch
   athena-component-circuitbreaker-resilience4j / -sentinel
 platform/                    平台组件：对外只暴露一个入口
   athena-gateway             网关：路由 + 鉴权
@@ -51,6 +53,11 @@ examples/                    示例工程，默认不参与构建，需 -Pexampl
 业务服务统一继承 `athena-service-parent`，只需声明自己特有的组件依赖（如 `athena-component-mybatis-plus`、`athena-component-seata`）。
 
 库模块与组件模块默认关闭 `spring-boot-maven-plugin` 的 `repackage`，只有可运行服务显式设置 `spring-boot.repackage.skip=false`。
+
+构建 profile：
+
+- 默认构建只包含公共、组件、平台、服务、监控五层，共 18 个模块（含聚合 pom 与 BOM）。
+- `-Pexamples` 带上示例工程，`-Pextensions` 带上 `extensions/` 里的按需组件；CI 用 `-Pexamples,extensions`，避免这些模块长期不编译而腐化。
 
 ## 运行前置条件
 
