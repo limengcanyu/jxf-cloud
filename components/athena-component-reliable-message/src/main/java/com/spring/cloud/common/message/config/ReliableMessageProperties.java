@@ -56,6 +56,11 @@ public class ReliableMessageProperties {
     private Duration lockTimeout = Duration.ofSeconds(60);
 
     /**
+     * 是否启用投递定时器。只消费不发消息的服务置 false，避免每轮空扫 outbox 表。
+     */
+    private boolean dispatchEnabled = true;
+
+    /**
      * 实例标识，默认取主机名 + 随机串，记录在 owner 字段便于定位。
      */
     private String instanceId;
@@ -140,6 +145,14 @@ public class ReliableMessageProperties {
 
     public void setLockTimeout(Duration lockTimeout) {
         this.lockTimeout = lockTimeout;
+    }
+
+    public boolean isDispatchEnabled() {
+        return dispatchEnabled;
+    }
+
+    public void setDispatchEnabled(boolean dispatchEnabled) {
+        this.dispatchEnabled = dispatchEnabled;
     }
 
     public String getInstanceId() {

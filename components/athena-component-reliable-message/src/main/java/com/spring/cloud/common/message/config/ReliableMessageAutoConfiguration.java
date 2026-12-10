@@ -77,8 +77,14 @@ public class ReliableMessageAutoConfiguration {
         return new OutboxDispatcher(outboxStore, messageSender, properties, instanceId);
     }
 
+    /**
+     * 只消费不发消息的服务把 {@code athena.reliable-message.dispatch-enabled} 置 false，
+     * 否则会每轮空扫一遍 outbox 表。
+     */
     @Bean
     @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "athena.reliable-message", name = "dispatch-enabled", havingValue = "true",
+            matchIfMissing = true)
     public OutboxDispatchScheduler outboxDispatchScheduler(OutboxDispatcher outboxDispatcher,
                                                            ReliableMessageProperties properties) {
         return new OutboxDispatchScheduler(outboxDispatcher, properties.getDispatchInterval().toMillis());

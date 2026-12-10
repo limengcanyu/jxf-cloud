@@ -144,6 +144,7 @@ deduplicator.markConsumed(consumer, messageId)
 | `initial-backoff` | `5s` | 首次重试间隔 |
 | `max-backoff` | `5m` | 退避上限 |
 | `dispatch-interval` | `5s` | 扫描间隔 |
+| `dispatch-enabled` | `true` | 只消费不发消息的服务置 false，不起投递定时器 |
 | `lock-timeout` | `60s` | `SENDING` 僵死回收阈值 |
 | `instance-id` | 主机名+随机串 | 记录在 `owner`，便于定位是哪台在投 |
 | `admin.enabled` | `false` | 是否暴露 `/actuator/outbox` |

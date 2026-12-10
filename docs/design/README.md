@@ -11,8 +11,9 @@
 | 可靠消息 | `components/athena-component-reliable-message` | `MessagePublisher.publish(...)` 与业务事务同库；死信走 `/actuator/outbox` 重投 | `athena.reliable-message` | 关系库（outbox 表） | 至少一次投递 + 消费去重 | 业务不感知 |
 | 可靠消息 × Kafka | `components/athena-component-reliable-message-kafka` | 引入即在，发送侧顶掉日志投递；消费侧 `listener.onMessage(record, handlerName, handler)` | `athena.reliable-message.kafka` | Kafka + 关系库 | 阻塞等 ack，失败进 outbox 退避；消费异常 rethrow | 业务不感知 |
 | 网关限流 | `platform/athena-gateway` | 全局过滤器，路由自动生效 | `athena.gateway.ratelimit` | Redis | fail-open | 429 + `Retry-After` |
+| 订单事件消费（示例） | `monitor/athena-alert-service` | `@KafkaListener` + `listener.onMessage(record, handlerName, handler)` | `alert.order-consumer` | Kafka + 关系库（去重表） | 异常 rethrow，重试 3 次后丢弃 | 业务不感知 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)、[订单事件消费](order-created-consumer.md)。
 
 ## 执行顺序与叠加关系
 
@@ -36,10 +37,11 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | ratelimit | 20 | 令牌桶补充、维度隔离、429 响应体、fail-open、Lua 并发额度精确 |
 | circuitbreaker（resilience4j） | 10 | 默认策略、配置覆盖、冲突守卫、真实 Feign + HTTP 桩触发熔断 |
 | circuitbreaker（sentinel） | 10 | 规则注册、`BlockException` 映射、冲突守卫 |
-| reliable-message | 49 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重、死信重投与告警指标（含真实 actuator HTTP）、去重表分批归档 |
+| reliable-message | 50 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重、死信重投与告警指标（含真实 actuator HTTP）、去重表分批归档、`dispatch-enabled=false` 不装投递定时器 |
 | reliable-message-kafka | 16 | 阻塞等 ack、消息头去重、异常 rethrow、装配顺序（顶掉默认日志投递）、真实 Kafka + MySQL 端到端 |
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 6 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游；下单后 outbox 投递到真实 Kafka |
+| alert-service | 5 | 消费侧模板：坏消息必须抛出、真实 Kafka + MySQL 只处理一次、重复消息被去重表挡下、只消费不发时不起投递定时器 |
 
 集成测试统一用 Testcontainers（`mysql:8.4`、`redis:7.4-alpine`、`apache/kafka:3.9.1`）或 JDK `HttpServer` 桩，跑真实 HTTP；断言的是中间件/下游的真实状态，不用 mock 顶替。详细范式见仓库根目录 `TESTING.md`。
 
@@ -58,6 +60,6 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 ## 还没做的
 
 - 消费去重表归档已实现（`archive.enabled`，默认关闭），但只做删除、不做归档到历史表；保留窗口需要按各业务「重复入账」的容忍度单独调。
-- `order.created` 只有生产方：积分/通知/对账服务还没接入消费，`ReliableKafkaListener` 已就绪但暂无使用方。
-- RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补；Kafka 桥接也未接进具体服务，`order-service` 仍用日志投递。
+- 消费侧已接 `alert-service`（只打通知日志），但通知没有真正的发送渠道（邮件/短信/webhook）；积分改异步消费也没做，仍走同步 Feign。
+- RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补。
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。

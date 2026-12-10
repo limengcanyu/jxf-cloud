@@ -4,6 +4,31 @@ server:
 spring:
   application:
     name: spring-cloud-alert-service
+  # 消费 order.created 需要用消费去重表（athena_consumed_message）持久化 messageId
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/alert?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    username: ${DB_USER:root}
+    password: ${DB_PASSWORD:root}
+    hikari:
+      maximum-pool-size: 5
+      minimum-idle: 1
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: spring-cloud-alert-service
+      # 新 group 首次订阅时不漏掉 topic 已有事件；重复的那条由去重表挡下
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+alert:
+  order-consumer:
+    topic: order.created
+
+athena:
+  reliable-message:
+    # 只消费不发消息，不起 outbox 投递定时器
+    dispatch-enabled: false
 
 logging:
   level:

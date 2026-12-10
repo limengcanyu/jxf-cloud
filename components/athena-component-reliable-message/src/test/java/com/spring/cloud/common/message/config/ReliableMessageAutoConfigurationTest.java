@@ -57,6 +57,16 @@ class ReliableMessageAutoConfigurationTest {
     }
 
     @Test
+    @DisplayName("dispatch-enabled=false 时不起投递定时器，消费链路照常")
+    void dispatchCanBeDisabled() {
+        runner.withPropertyValues("athena.reliable-message.dispatch-enabled=false").run(context -> {
+            assertThat(context).doesNotHaveBean(OutboxDispatchScheduler.class);
+            assertThat(context).hasSingleBean(OutboxDispatcher.class);
+            assertThat(context).hasSingleBean(ReliableMessageConsumer.class);
+        });
+    }
+
+    @Test
     @DisplayName("没有 JdbcTemplate 时不装配，避免把没有数据库的服务拖垮")
     void requiresJdbcTemplate() {
         new ApplicationContextRunner()

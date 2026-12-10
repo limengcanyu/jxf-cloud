@@ -225,3 +225,11 @@ athena:
 - 本服务不消费 `order.created`。自产自消没有业务意义，消费方应该是积分/通知/对账服务；`ReliableKafkaListener` 已就绪，接消费是下一件事。
 - 不做事件版本化与 schema registry。payload 是 JSON 字符串，字段只增不减，消费方按需兼容；等真出现不兼容变更再引入版本字段。
 - 不把 `order.created` 的音量做大：只在下单成功时发一条，扣库存/加积分仍在同步调用链里，事件用于「事后动作」，不用于替代主流程。
+
+## 10. 消费侧接入（alert-service）
+
+第一个真实消费者是 `alert-service` 消费 `order.created` 打通知日志，完整设计与配置见 [order-created-consumer.md](order-created-consumer.md)。本节只记消费侧落地时对桥接模块的补充：
+
+- 新增 `athena.reliable-message.dispatch-enabled`（默认 `true`）。只消费不发消息的服务置 `false`，`OutboxDispatchScheduler` 不装配，避免每 5 秒空扫一遍 outbox 表；`OutboxStore`/`OutboxDispatcher` 仍在，不影响存在发送需求的场景。
+- 消费侧去重要求持久化，所以接入服务必须有数据库。`alert-service` 原本无数据源，这一件给它加了 MySQL，只用于 `athena_consumed_message`。
+- 异常必须 rethrow：重试策略由业务侧声明的 `DefaultErrorHandler` 决定（`alert-service` 用 `FixedBackOff(1s, 3)`），桥接模块不替业务决定重试次数。

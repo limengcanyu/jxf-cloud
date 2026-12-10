@@ -47,7 +47,7 @@ services/                    业务服务
   athena-user-service / -order-service / -stock-service / -point-service
 monitor/                     监控与告警
   athena-admin-server        Spring Boot Admin
-  athena-alert-service       接收 Grafana 告警 webhook
+  athena-alert-service       接收 Grafana 告警 webhook；消费 order.created 打通知日志
 examples/                    示例工程，默认不参与构建，需 -Pexamples 启用
 deploy/monitoring/           可观测性栈（Prometheus + Grafana 的 compose）
 deploy/kubernetes/           集群部署清单（按当前端口与 profile 生成）
@@ -222,6 +222,8 @@ docker compose up -d
 - Prometheus：http://localhost:9090，抓取宿主机各服务的 `/actuator/prometheus`；服务没启动时对应 target 显示 down 属正常。
 - Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源，导入 Spring Boot 看板（ID `11378`）即可看图。
 - 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
+
+`athena-alert-service` 同时是 `order.created` 的消费者（只打通知日志，用于验证消费模板）。它需要自己的 MySQL 库并在库里执行 `docs/sql/reliable-message.sql` 的 `athena_consumed_message`，连接信息走 `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`，Kafka 走 `KAFKA_BOOTSTRAP_SERVERS`。
 - Spring Boot Admin：http://localhost:8762，从 Eureka 发现服务后展示状态与日志。
 
 ## kubernetes
