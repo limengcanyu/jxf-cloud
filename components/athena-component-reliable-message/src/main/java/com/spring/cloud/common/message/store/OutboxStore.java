@@ -1,0 +1,48 @@
+package com.spring.cloud.common.message.store;
+
+import com.spring.cloud.common.message.model.OutboxMessage;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 本地消息存储 SPI：只关心「写入」「抢占」「标记结果」三件事。
+ * <p>
+ * 抢占必须是原子的，否则多实例会重复投递同一条消息。
+ */
+public interface OutboxStore {
+
+    /**
+     * 写入一条待投递消息，与业务写库共用同一个本地事务。
+     */
+    void save(OutboxMessage message);
+
+    /**
+     * 抢占一批待投递消息：把命中的记录置为 SENDING 并返回。
+     * <p>
+     * 命中条件为「PENDING 且 next_retry_at 已到」或「SENDING 且 updated_at 早于 lockTimeout」。
+     */
+    List<OutboxMessage> claim(String owner, Instant now, Duration lockTimeout, int limit);
+
+    /**
+     * 标记投递成功。
+     */
+    void markSent(Long id, Instant now);
+
+    /**
+     * 标记一次失败但未耗尽重试：次数加一，回到 PENDING 并推迟下次时间。
+     */
+    void markRetry(Long id, String error, Instant nextRetryAt, Instant now);
+
+    /**
+     * 标记重试耗尽，转 FAILED 死信。
+     */
+    void markDead(Long id, String error, Instant now);
+
+    /**
+     * 按业务消息 ID 查询，主要给测试与排查用。
+     */
+    Optional<OutboxMessage> findByMessageId(String messageId);
+}

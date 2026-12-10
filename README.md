@@ -33,6 +33,7 @@ components/                  组件模块：一个中间件一个 jar，引入�
   athena-component-idempotent  @Idempotent 接口幂等：参数去重 / 一次性令牌，依赖 Redis
   athena-component-ratelimit   @RateLimit 接口限流：Redis Lua 令牌桶，多实例共享额度
   athena-component-circuitbreaker 熔断降级（resilience4j）：默认策略 + 统一 Result 降级
+  athena-component-reliable-message 可靠消息：本地消息表 + 定时投递 + 消费去重，不绑定具体 MQ
 extensions/                  按需组件：目前没有服务依赖，默认不构建
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch
