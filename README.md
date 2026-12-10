@@ -38,6 +38,7 @@ extensions/                  按需组件：目前没有服务依赖，默认不
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch
   athena-component-circuitbreaker-sentinel 熔断降级（Sentinel）：静态规则注册，与上者互斥
+  athena-component-reliable-message-kafka 可靠消息 × Kafka 桥接：发送阻塞等 ack，消费按消息头去重
 platform/                    平台组件：对外只暴露一个入口
   athena-gateway             网关：路由 + 鉴权 + 用户/IP 维度限流
   athena-eureka-server       注册中心
@@ -62,6 +63,24 @@ Dockerfile                   通用运行时镜像，任意服务的 -execute.ja
 - `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
 
 组件怎么用、配置怎么写、测试覆盖到哪，见 `docs/design/README.md`（组件索引）与各篇设计文档。
+
+Kafka 桥接的生产者参数落在服务侧配置里（模块不硬编码，也不出样例文件）：
+
+```yaml
+spring:
+  kafka:
+    producer:
+      acks: all                    # 至少 leader + 全部 ISR 确认
+      properties:
+        enable.idempotence: true   # 生产者重试去重，免费保险
+        max.in.flight.requests.per.connection: 5
+athena:
+  reliable-message:
+    lock-timeout: 60s
+    kafka:
+      send-timeout: 5s             # 必须小于 lock-timeout，否则 SENDING 被别的实例回收导致重复投递
+      consumer-id: order-service   # 可省，缺省取 spring.application.name
+```
 
 业务服务统一继承 `athena-service-parent`，只需声明自己特有的组件依赖（如 `athena-component-mybatis-plus`、`athena-component-seata`）。
 

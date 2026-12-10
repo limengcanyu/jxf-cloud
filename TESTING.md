@@ -56,6 +56,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `GatewayRoutingIntegrationTest`（gateway）不依赖 Docker（限流在它的配置里显式关闭）：用 JDK 自带 `HttpServer` 起一个下游桩服务，`@DynamicPropertySource` 注入两条测试路由，跑通「白名单直通 / 缺 token 返回 401 / token 无效返回 401 / token 有效时用 claims 覆盖客户端伪造的身份头」四类链路，断言的是网关真实经 Netty 转发后的下游请求头，因此能覆盖 `AuthGlobalFilter` 与路由配置本身。
 
+`KafkaReliableMessageIntegrationTest`（athena-component-reliable-message-kafka）用 Testcontainers 起 `apache/kafka:3.9.1` 与 `mysql:8.4`，建表同样读 `docs/sql/reliable-message.sql`：`OutboxMessagePublisher.publish` 后 `dispatchOnce` 断言 `sent=1`、库中 `SENT`；不用 Spring 容器，直接拿原生 `KafkaConsumer` 拉记录，断言 key、`athena-message-id` 头与 payload；再拿这条记录喂 `ReliableKafkaListener`，第一次返回 true、第二次 false，去重表恰好一行。另一个用例把 producer 指向不可达地址（`max.block.ms`/`delivery.timeout.ms` 压到 1s），断言 `dispatchOnce` 记为 `retried=1`、库里仍是 `PENDING` 且 `retry_count=1`——发送失败绝不能被标成 `SENT`。装配侧由 `ReliableMessageKafkaAutoConfigurationTest` 覆盖，其中一条专门验「与 core 同时装配时 `MessageSender` 实际是 `KafkaMessageSender`」，钉住两个 `@ConditionalOnMissingBean` 的先后顺序。
+
 断言原则：集成测试跑真实 HTTP，单元测试用 `WebTestClient`/MockMvc 直连；两者都不能用「只要不抛异常」当通过标准。
 
 ### 本地联调冒烟（可选）

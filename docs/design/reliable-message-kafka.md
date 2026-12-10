@@ -54,7 +54,7 @@ public class KafkaMessageSender implements MessageSender {
 2. **key 用 messageId**。重投同一条消息会进同一分区，消费顺序稳定；同时避免默认轮询把同一条消息的重投打到不同分区。
 3. **payload 保持 String**。和 `LoggingMessageSender` 一致，由调用方自行序列化，组件不替业务选 JSON 还是 Avro。
 
-生产者配置建议（写在 `application-kafka.yml` 样例里，不硬编码进 Java）：
+生产者配置建议（写在服务侧自己的 `application-kafka.yml` 里；模块不硬编码，也不提供样例文件，避免和业务的分区、压缩策略打架）：
 
 | 配置 | 值 | 理由 |
 | --- | --- | --- |
@@ -72,9 +72,11 @@ public class KafkaMessageSender implements MessageSender {
 ```java
 @KafkaListener(topics = "point.increase", groupId = "order-service")
 public void onMessage(ConsumerRecord<String, String> record) {
-    listener.handle("order-service:point-increase", record, (topic, payload) -> pointService.increase(payload));
+    listener.onMessage(record, "point-increase", (topic, payload) -> pointService.increase(payload));
 }
 ```
+
+业务侧只给一个 handler 名，`consumerId` 由配置（缺省 `spring.application.name`）补上，拼成 `order-service:point-increase`。
 
 模板内部顺序：
 
@@ -92,7 +94,7 @@ deduplicator.tryConsume(consumer, messageId)
 
 - **必须先写去重表再执行业务**，且去重表与业务表同库——这样业务事务回滚时去重标记一起消失（`ReliableMessageConsumer` 已有这个语义，这里只是复用）。
 - **异常必须 rethrow**。Kafka 的 offset 在监听器正常返回后提交，吞掉异常等于「消息被消费了但业务没做」，且去重表里已经记了一笔，后续再也补不上。rethrow 后由 Kafka 的重试 / `DefaultErrorHandler` 接管。
-- **consumer 标识用 `groupId + ":" + handler 名`**。同一服务里多个 listener 消费同一 topic 时互不影响；换了 group 相当于换了消费方，去重表不会误挡。
+- **consumer 标识用 `consumerId + ":" + handler 名`**，`consumerId` 取 `athena.reliable-message.kafka.consumer-id`，没配就回退 `spring.application.name`（再无则 `athena`）。最初设计写的是 `groupId + ":" + handler 名`，但 group 是监听器上的注解参数、模块拿不到，只能由业务显式传；退一步用服务名 + handler 名同样能保证「同一服务内多 listener 互不影响」，且换 group 不会改变去重键——真要区分不同消费方，配 `consumer-id` 即可。
 
 topic 的 `DefaultErrorHandler` 与死信 topic 属于业务侧 Kafka 配置，本模块不代劳，但文档给出推荐：3 次重试后进 `topic.DLT`，DLT 由人工处理，与 outbox 的死信不是一回事（outbox 死信是「发不出去」，Kafka DLT 是「消费处理不了」）。
 
@@ -104,8 +106,14 @@ topic 的 `DefaultErrorHandler` 与死信 topic 属于业务侧 Kafka 配置，�
 | --- | --- | --- |
 | `enabled` | `true` | 关掉则不装配 sender / listener |
 | `send-timeout` | `5s` | 等 broker ack 的上限，必须小于 `lock-timeout` |
+| `consumer-id` | 空（回退 `spring.application.name`） | 去重键前缀，见第 4 节 |
 
-装配条件：`@ConditionalOnClass(KafkaTemplate.class)` + `@ConditionalOnBean(KafkaTemplate.class)` + `@ConditionalOnMissingBean(MessageSender.class)`。也就是说：服务里已经有自定义 `MessageSender` 时，桥接模块不抢位置。
+装配分成两个自动配置类，原因是一个顺序陷阱：
+
+- `ReliableMessageKafkaAutoConfiguration`（发送侧）：`before = ReliableMessageAutoConfiguration`，`afterName = org.springframework.boot.kafka.autoconfigure.KafkaAutoConfiguration`。core 的默认 `LoggingMessageSender` 和 Kafka 发送器都用 `@ConditionalOnMissingBean(MessageSender.class)`，**谁先注册谁生效**；排在 core 后面就只能拿到日志投递器，消息永远发不出去。它同时要排在 Boot 的 Kafka 自动配置之后，否则判断 `KafkaTemplate` 是否存在时它还不在容器里。
+- `ReliableMessageKafkaConsumerAutoConfiguration`（消费侧）：`after = ReliableMessageAutoConfiguration`，因为 `ReliableKafkaListener` 依赖 core 装配的 `ReliableMessageConsumer`。两者顺序要求相反，只能拆成两个类，`AutoConfiguration.imports` 里两行都登记。
+
+其余条件：`@ConditionalOnClass(KafkaTemplate.class)` + `@ConditionalOnBean(KafkaTemplate.class)` + `@ConditionalOnMissingBean(MessageSender.class)`。也就是说：服务里已经有自定义 `MessageSender` 时，桥接模块不抢位置。注册的是 `KafkaTemplate<Object, Object>`，依赖 Boot 默认模板（`KafkaAutoConfiguration`）的泛型签名；服务自己声明成 `KafkaTemplate<String, String>` 时不会命中，需要显式提供一个 `KafkaTemplate<Object, Object>`。
 
 ## 6. 测试与验收
 
@@ -113,8 +121,8 @@ topic 的 `DefaultErrorHandler` 与死信 topic 属于业务侧 Kafka 配置，�
 | --- | --- |
 | `KafkaMessageSenderTest` | Mockito 的 `KafkaTemplate`：发送成功时 topic / key / header 正确；future 异常时抛 `IllegalStateException` 且带 messageId；`.get` 超时抛异常；线程被中断时保留中断标记 |
 | `ReliableKafkaListenerTest` | 假去重器 + 假 handler：首次消费执行一次；重复消息不执行 handler；handler 抛异常时去重标记被移除且异常向上抛；header 缺失时回退 key |
-| `KafkaMessageSenderAutoConfigurationTest` | `ApplicationContextRunner`：有 `KafkaTemplate` 时装配 `KafkaMessageSender`；服务自定义 `MessageSender` 时不覆盖；`enabled=false` 不装配；无 `KafkaTemplate` 静默跳过 |
-| `KafkaReliableMessageIntegrationTest` | Testcontainers `apache/kafka:3.9.1`：真实 outbox 写入 → `dispatchOnce` → Kafka 收到 → listener 消费成功；再把同一条消息重投一次，断言 handler 只执行一次（去重生效）；broker 不可用时 `dispatchOnce` 记为失败、消息留在 PENDING 等下一轮 |
+| `ReliableMessageKafkaAutoConfigurationTest` | `ApplicationContextRunner`：有 `KafkaTemplate` 时装配 `KafkaMessageSender` 与 `ReliableKafkaListener`；服务自定义 `MessageSender` 时不覆盖；`enabled=false` 不装配；无 `KafkaTemplate` 静默跳过；与 core 同时装配时 `MessageSender` 实际是 `KafkaMessageSender`（钉住上面的顺序陷阱） |
+| `KafkaReliableMessageIntegrationTest` | Testcontainers `apache/kafka:3.9.1` + `mysql:8.4`：真实 outbox 写入 → `dispatchOnce` → 原生 `KafkaConsumer` 拉到记录（断言 key、`athena-message-id` 头、payload）→ listener 消费成功 → 同一条记录再调一次断言 handler 不执行、去重表恰好一行；另一个用例把 producer 指向不可达地址，断言 `dispatchOnce` 记为 retried、库里仍是 `PENDING` 且 `retry_count=1`，不会误标 `SENT` |
 
 验收标准：
 
@@ -125,7 +133,7 @@ topic 的 `DefaultErrorHandler` 与死信 topic 属于业务侧 Kafka 配置，�
 
 ## 7. 改动清单（预估）
 
-- 新增模块 `extensions/athena-component-reliable-message-kafka`：`KafkaMessageSender`、`ReliableKafkaListener`、`ReliableMessageKafkaProperties`、`ReliableMessageKafkaAutoConfiguration`、`AutoConfiguration.imports`、`application-kafka.yml` 样例配置。
+- 新增模块 `extensions/athena-component-reliable-message-kafka`：`KafkaMessageSender`、`ReliableKafkaListener`、`ReliableMessageHandler`、`ReliableMessageKafkaProperties`、`ReliableMessageKafkaAutoConfiguration`（发送侧）、`ReliableMessageKafkaConsumerAutoConfiguration`（消费侧）、`AutoConfiguration.imports`。生产者参数不落代码、不出样例文件，写在 `README.md` 的配置说明里。
 - `extensions/pom.xml` 注册新模块（extensions 聚合）。
 - 文档：本篇、`docs/design/README.md` 索引与「还没做的」、`TESTING.md` 登记集成测试、`README.md` 工程结构加一行。
 
