@@ -169,6 +169,8 @@ http://localhost:8081/actuator/prometheus
 | `/actuator/health` | 存活/就绪检查，不返回组件细节 |
 | `/actuator/prometheus` | Prometheus 抓取入口，指标带 `application` 标签 |
 
+覆盖范围：四个业务服务通过 `athena-service-parent` 继承，网关与 Eureka 单独声明，`athena-alert-service` 在自身 pom 里声明（它不继承 `athena-service-parent`）。`athena-admin-server` 只暴露 `health`、`info`，作为监控面板本身不需要被 Prometheus 抓取。
+
 `/actuator/shutdown` 默认关闭。如果确实需要远程停机，必须在目标服务的配置里单独打开，并且不要把它放进网关的免鉴权白名单。
 
 启动观测栈（Prometheus + Grafana）：

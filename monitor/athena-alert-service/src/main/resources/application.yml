@@ -1,6 +1,25 @@
 server:
   port: 8085
 
+spring:
+  application:
+    name: spring-cloud-alert-service
+
 logging:
   level:
-    com.spring.cloud: debug
+    com.spring.cloud: info
+
+# 告警服务不继承 athena-service-parent，actuator 暴露面在这里单独约定
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: never
+    shutdown:
+      enabled: false
+  metrics:
+    tags:
+      application: ${spring.application.name}

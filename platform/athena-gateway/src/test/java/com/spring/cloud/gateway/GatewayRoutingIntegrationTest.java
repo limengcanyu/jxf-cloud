@@ -146,13 +146,27 @@ class GatewayRoutingIntegrationTest {
     }
 
     private static HttpResponse<String> send(HttpRequest.Builder builder) {
-        try {
-            return HTTP_CLIENT.send(builder.build(), HttpResponse.BodyHandlers.ofString());
-        } catch (IOException e) {
-            throw new IllegalStateException("调用网关失败", e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new IllegalStateException("调用网关被中断", e);
+        HttpRequest request = builder.build();
+        for (int attempt = 1; ; attempt++) {
+            try {
+                return HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
+            } catch (java.net.ConnectException e) {
+                // 高负载机器上 Netty 端口可能尚未开始 accept，短暂重试避免误报
+                if (attempt >= 30) {
+                    throw new IllegalStateException("调用网关失败", e);
+                }
+                try {
+                    Thread.sleep(200L);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("调用网关被中断", interrupted);
+                }
+            } catch (IOException e) {
+                throw new IllegalStateException("调用网关失败", e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("调用网关被中断", e);
+            }
         }
     }
 
