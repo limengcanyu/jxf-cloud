@@ -100,5 +100,5 @@ athena:
 
 - 不做邮件/短信/webhook 的真正发送：这一节验证的是消费模板，通知先落日志；接发送是另一个组件（要处理渠道失败、模板、限流）。
 - 不做 DLT：见第 3 节第 3 点。
-- 不改积分链路：`order.created` 目前仍是「通知用事件」，积分仍走同步 Feign。等消费模板在 alert-service 上跑稳，再讨论积分改异步。
+- 不改积分链路：这一件只做通知消费。积分入账已在消费模板跑稳后单独做完，见 [point-credit-consumer.md](point-credit-consumer.md)。
 - 不给 alert-service 加 outbox 业务表：它不生产事件。

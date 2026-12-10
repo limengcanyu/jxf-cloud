@@ -1,0 +1,72 @@
+package com.spring.cloud.point.service.credit;
+
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 积分入账的 SQL 层。用 JdbcTemplate 而不是 MyBatis-Plus，是因为这里要的是「一条 INSERT 撞唯一键就停」
+ * 这种精确到语句的行为，包一层 ORM 反而看不清。
+ */
+@Slf4j
+@Repository
+public class PointCreditRepository {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public PointCreditRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * 写一条流水。撞 {@code uk_message_id} 说明这条消息已经入过账。
+     *
+     * @return true 表示首次写入，可以继续加余额；false 表示重复
+     */
+    public boolean insertFlow(String messageId, String pointCode, int count, Integer orderId) {
+        try {
+            jdbcTemplate.update("""
+                    INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
+                    VALUES (?, ?, ?, ?, ?)""",
+                    messageId, pointCode, count, orderId, LocalDateTime.ofInstant(Instant.now(), ZONE));
+            return true;
+        } catch (DuplicateKeyException e) {
+            log.debug("流水已存在，跳过重复入账：messageId={}", messageId);
+            return false;
+        }
+    }
+
+    /**
+     * 加余额。账户不存在时直接建；已存在时把加法交给数据库，避免读改写丢更新。
+     */
+    public void increaseBalance(String pointCode, int count) {
+        jdbcTemplate.update("""
+                INSERT INTO point_tbl(point_code, count) VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE count = count + ?""", pointCode, count, count);
+    }
+
+    /**
+     * 查余额，账户不存在返回 0。给测试和后续查询接口用。
+     */
+    public int balance(String pointCode) {
+        List<Integer> counts = jdbcTemplate.queryForList(
+                "SELECT count FROM point_tbl WHERE point_code = ?", Integer.class, pointCode);
+        return counts.isEmpty() ? 0 : counts.get(0);
+    }
+
+    /**
+     * 查某条消息的流水条数，用于断言幂等。
+     */
+    public int countFlow(String messageId) {
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_flow WHERE message_id = ?", Integer.class, messageId);
+        return total == null ? 0 : total;
+    }
+}

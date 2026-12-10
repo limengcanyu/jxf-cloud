@@ -14,6 +14,24 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:}
 
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    consumer:
+      group-id: spring-cloud-point-service
+      # 新 group 首次订阅不漏已有订单事件；重复由去重表 + 流水唯一键挡下
+      auto-offset-reset: earliest
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+
+point:
+  order-consumer:
+    topic: order.created
+
+athena:
+  reliable-message:
+    # 只消费不发消息，不起 outbox 投递定时器
+    dispatch-enabled: false
+
 logging:
   file:
     name: "${LOG_PATH:./logs}/spring-cloud-point-service.log"

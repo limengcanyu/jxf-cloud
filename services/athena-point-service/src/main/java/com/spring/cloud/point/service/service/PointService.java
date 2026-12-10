@@ -15,4 +15,14 @@ public interface PointService extends IService<Point> {
 
     void increase(String pointCode, int count);
 
+    /**
+     * 按消息入账：同一条 {@code messageId} 只加一次积分，重复调用返回 false。
+     *
+     * @param messageId 业务幂等键，如 {@code order-created:123}
+     * @param pointCode 积分账户，下单场景为 userId
+     * @param count     本次入账积分，必须为正
+     * @param orderId   来源订单，人工补发时可为 null
+     */
+    boolean creditOnce(String messageId, String pointCode, int count, Integer orderId);
+
 }

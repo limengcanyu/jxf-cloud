@@ -223,6 +223,8 @@ docker compose up -d
 - Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源，导入 Spring Boot 看板（ID `11378`）即可看图。
 - 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
 
+`athena-point-service` 是 `order.created` 的账务消费者：按订单金额（每 1 元 1 分，向下取整）给下单用户加积分，账户维度是 `userId`。它需要执行 `docs/sql/point.sql`（积分账户 + 流水，流水上的 `uk_message_id` 是比去重表更长久的幂等键）与 `docs/sql/reliable-message.sql`。`placePoint` 演示接口仍走同步 Feign、按 `pointCode` 记账，两条路径账户不重叠。
+
 `athena-alert-service` 同时是 `order.created` 的消费者（只打通知日志，用于验证消费模板）。它需要自己的 MySQL 库并在库里执行 `docs/sql/reliable-message.sql` 的 `athena_consumed_message`，连接信息走 `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`，Kafka 走 `KAFKA_BOOTSTRAP_SERVERS`。
 - Spring Boot Admin：http://localhost:8762，从 Eureka 发现服务后展示状态与日志。
 
