@@ -1,55 +1,33 @@
-server:
-  port: 8091
-
-# register using eureka
-eureka:
-  instance:
-    hostname: localhost
-    leaseRenewalIntervalInSeconds: 10
-    health-check-url-path: /actuator/health
-    metadata-map:
-      startup: ${random.int} # needed to trigger info and endpoint update after restart
-    prefer-ip-address: true # 解决docker中feign调用出现连接拒绝
-  client:
-    registerWithEureka: true
-    fetchRegistry: true
-    registryFetchIntervalSeconds: 5
-    healthcheck:
-      enabled: true
-    serviceUrl:
-      defaultZone: http://eureka-server-0.eureka-server-headless.default.svc.cluster.local:8761/eureka,http://eureka-server-1.eureka-server-headless.default.svc.cluster.local:8761/eureka,http://eureka-server-2.eureka-server-headless.default.svc.cluster.local:8761/eureka
-
-# GatewayFilterConfig 中配置 modifyRequestBody 后，这里不用再配置
+# k8s 环境：路由走服务发现（lb://），注册中心地址由 EUREKA_URL 注入
 spring:
   cloud:
-    # register using nacos
-    nacos:
-      # 启动配置管理
-      config:
-        server-addr: nacos.default:8848
-      # 启动服务发现
-      discovery:
-        server-addr: nacos.default:8848
     sentinel:
       enabled: false
-      transport:
-        port: 8719
-        dashboard: localhost:8720
     gateway:
       server:
         webflux:
           routes:
-            # k8s 里 lb:// 需要 eureka 客户端注册信息，直接用 Service 名更稳；
-            # 端口必须与该服务在容器内真正的监听端口一致
             - id: order-service
-              uri: http://order-service.default:8011
+              uri: lb://spring-cloud-order-service
               predicates:
                 - Path=/order/**
               filters:
                 - StripPrefix=1
             - id: user-service
-              uri: http://user-service.default:8083
+              uri: lb://spring-cloud-user-service
               predicates:
                 - Path=/user/**
               filters:
                 - StripPrefix=1
+
+eureka:
+  instance:
+    prefer-ip-address: true
+    leaseRenewalIntervalInSeconds: 10
+    health-check-url-path: /actuator/health
+  client:
+    registerWithEureka: true
+    fetchRegistry: true
+    registryFetchIntervalSeconds: 5
+    serviceUrl:
+      defaultZone: http://athena-eureka:8761/eureka/

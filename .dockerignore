@@ -1,0 +1,4 @@
+# 只需要打好的 execute jar，其余不进构建上下文
+*
+!target/*-execute.jar
+!**/target/*-execute.jar

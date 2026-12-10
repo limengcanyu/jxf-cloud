@@ -1,0 +1,68 @@
+# 注册中心。单副本即可满足本工程规模；要多副本时改 replicas 并把
+# EUREKA_CLIENT_SERVICEURL_DEFAULTZONE 配成多个地址。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-eureka
+  namespace: athena
+  labels:
+    app: athena-eureka
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-eureka
+  template:
+    metadata:
+      labels:
+        app: athena-eureka
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-eureka-server:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8761
+          env:
+            # eureka-server 的自身配置在 eureka-server profile 里，k8s 只叠加注册地址
+            - name: SPRING_PROFILES_ACTIVE
+              value: eureka-server,k8s
+          envFrom:
+            - configMapRef:
+                name: athena-env
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8761
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8761
+            initialDelaySeconds: 40
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-eureka
+  namespace: athena
+  labels:
+    app: athena-eureka
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-eureka
+  ports:
+    - name: http
+      port: 8761
+      targetPort: 8761

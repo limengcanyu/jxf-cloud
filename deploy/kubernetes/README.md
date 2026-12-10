@@ -1,0 +1,72 @@
+# Kubernetes 部署清单
+
+按当前工程结构生成的清单，端口与 `application.yml` 保持一致。历史导出的旧清单在 `docs/Kubernetes/`，只作参考。
+
+## 目录
+
+| 文件 | 内容 |
+| --- | --- |
+| `00-namespace.yaml` | 命名空间 `athena` |
+| `10-config.yaml` | ConfigMap `athena-env`（profile、注册中心、数据库地址）+ Secret `athena-secret`（密码、JWT 密钥） |
+| `20-eureka.yaml` | 注册中心，ClusterIP 8761 |
+| `30-gateway.yaml` | 网关，NodePort 30091 → 8091 |
+| `40-business-services.yaml` | user 8041 / order 8011 / stock 8031 / point 8021 |
+| `50-monitor-services.yaml` | api-docs 8061 / admin 8762 / alert 8085 |
+
+所有服务统一用 `SPRING_PROFILES_ACTIVE=k8s`，注册中心地址由 `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE` 注入，因此换命名空间只需要改 ConfigMap，不用重新打包。
+
+## 先决条件
+
+镜像（Dockerfile 在仓库根目录，任意服务的 `-execute.jar` 都能用）：
+
+```bash
+docker build -t athena/athena-gateway:1.0.0-SNAPSHOT \
+  --build-arg JAR_FILE=platform/athena-gateway/target/athena-gateway-1.0.0-SNAPSHOT-execute.jar .
+```
+
+镜像以 uid `10001` 非 root 运行，日志写入容器内 `/app/logs`（可通过 `LOG_PATH` 覆盖）。
+
+清单本身不包含有状态中间件，按下表准备：
+
+| 依赖 | 用途 | 清单里的默认地址 |
+| --- | --- | --- |
+| MySQL | `seata_user` / `seata_order` / `seata_stock` / `seata_point` 四个 schema | `athena-mysql:3306` |
+| Nacos | Seata Server 的注册中心，order/stock/point 需要 | `athena-nacos:8848` |
+| Seata Server | 分布式事务，order/stock/point 需要 | 通过 Nacos 发现 |
+| Prometheus + Grafana | 指标看板与告警 | 见 `deploy/monitoring` |
+
+只跑网关 + 用户服务时，MySQL 之外都不需要；`deploy/monitoring` 的 compose 可以直接跑在宿主机。
+
+## 部署顺序
+
+```bash
+kubectl apply -f deploy/kubernetes/00-namespace.yaml
+kubectl apply -f deploy/kubernetes/10-config.yaml     # 先改 DB_PASSWORD 与 JWT 密钥
+kubectl apply -f deploy/kubernetes/20-eureka.yaml
+kubectl apply -f deploy/kubernetes/40-business-services.yaml
+kubectl apply -f deploy/kubernetes/50-monitor-services.yaml
+kubectl apply -f deploy/kubernetes/30-gateway.yaml
+kubectl -n athena get pods -w
+```
+
+网关放最后，避免它先起来把还没注册的下游判成不可用。
+
+访问入口：
+
+```bash
+kubectl -n athena port-forward svc/athena-gateway 8091:8091
+curl -X POST http://localhost:8091/user/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"123456"}'
+```
+
+`athena-admin-server` 的账号密码仍是 `application.yml` 里的默认值 `user/password`，正式环境请一并替换。
+
+## 探针
+
+`readiness` 与 `liveness` 分别打 `/actuator/health/readiness`、`/actuator/health/liveness`。这两个分组需要 `MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED=true`，已经放进 ConfigMap —— `show-details: never` 不影响探针，只是不返回组件明细。
+
+## 已知限制
+
+- Eureka 单副本（`replicas: 1`）。要多副本需要把 `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE` 配成多个地址，并给 eureka 用 StatefulSet + headless Service，本清单未包含。
+- `athena-alert-service` 的镜像带 SkyWalking `server-core`，体积约 70MB，未做裁剪。

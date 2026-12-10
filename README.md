@@ -44,6 +44,9 @@ monitor/                     监控与告警
   athena-admin-server        Spring Boot Admin
   athena-alert-service       接收 Grafana 告警 webhook
 examples/                    示例工程，默认不参与构建，需 -Pexamples 启用
+deploy/monitoring/           可观测性栈（Prometheus + Grafana 的 compose）
+deploy/kubernetes/           集群部署清单（按当前端口与 profile 生成）
+Dockerfile                   通用运行时镜像，任意服务的 -execute.jar 都能用
 ```
 
 依赖约束：

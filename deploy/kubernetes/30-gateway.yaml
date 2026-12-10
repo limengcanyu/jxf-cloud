@@ -1,0 +1,67 @@
+# 网关是集群唯一入口。本机 docker-desktop / minikube 用 NodePort 最省事，
+# 生产环境把 type 换成 LoadBalancer 或改挂 Ingress，并去掉 nodePort。
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-gateway
+  namespace: athena
+  labels:
+    app: athena-gateway
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-gateway
+  template:
+    metadata:
+      labels:
+        app: athena-gateway
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-gateway:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8091
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8091
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8091
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-gateway
+  namespace: athena
+  labels:
+    app: athena-gateway
+spec:
+  type: NodePort
+  selector:
+    app: athena-gateway
+  ports:
+    - name: http
+      port: 8091
+      targetPort: 8091
+      nodePort: 30091

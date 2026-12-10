@@ -1,3 +1,6 @@
+server:
+  port: 8021
+
 spring:
   application:
     name: spring-cloud-point-service
@@ -26,6 +29,6 @@ seata:
     # 通过Nacos获取seata-server服务信息
     type: nacos # 使用nacos作为注册中心
     nacos:
-      server-addr: 127.0.0.1:8848 # nacos注册中心IP:端口
+      server-addr: ${NACOS_ADDR:127.0.0.1:8848} # nacos注册中心IP:端口
       application: seata-server # Seata服务名（应与seata-server实际注册的服务名一致）
       group: SEATA_GROUP # Seata分组名（应与seata-server实际注册的分组名一致）

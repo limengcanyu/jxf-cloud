@@ -1,6 +1,3 @@
-server:
-  port: 8041
-
 logging:
   level:
     com.spring.cloud: DEBUG

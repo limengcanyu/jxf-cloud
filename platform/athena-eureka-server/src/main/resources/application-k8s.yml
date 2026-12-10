@@ -1,9 +1,10 @@
+# k8s 环境：Eureka 单副本部署，注册地址指向自己的 Service
 eureka:
   instance:
-    hostname: localhost
-    prefer-ip-address: false
+    hostname: athena-eureka
+    prefer-ip-address: true
   client:
     registerWithEureka: true
     fetchRegistry: true
     serviceUrl:
-      defaultZone: http://eureka-server-0.eureka-server-headless.default.svc.cluster.local:8761/eureka,http://eureka-server-1.eureka-server-headless.default.svc.cluster.local:8761/eureka,http://eureka-server-2.eureka-server-headless.default.svc.cluster.local:8761/eureka
+      defaultZone: http://athena-eureka:8761/eureka/

@@ -1,7 +1,7 @@
 > **历史参考**：本目录的 Deployment / ConfigMap 是改造前导出的快照，镜像版本仍为 `0.0.1-SNAPSHOT`，
 > 配置里还残留 `include: "*"`、`shutdown: enabled: true`、`spring.profiles.active=common` 等旧写法。
 > 端口也与当前代码不一致（清单里 order 用 8082、user 用 8083，而 order 服务现在监听 8011）。
-> 当前工程的配置入口见 README「配置分层」，这些清单需要按新结构重新生成后再使用。
+> **当前可用清单在 `deploy/kubernetes/`**，本文只保留 k8s 相关的操作笔记与历史清单。
 
 ### SpringBoot应用添加启动参数
 

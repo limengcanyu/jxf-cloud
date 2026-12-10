@@ -1,0 +1,197 @@
+# springdoc 文档聚合
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-api-docs
+  namespace: athena
+  labels:
+    app: athena-api-docs
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-api-docs
+  template:
+    metadata:
+      labels:
+        app: athena-api-docs
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-api-docs:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8061
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8061
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8061
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-api-docs
+  namespace: athena
+  labels:
+    app: athena-api-docs
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-api-docs
+  ports:
+    - name: http
+      port: 8061
+      targetPort: 8061
+---
+# Spring Boot Admin 面板，从 Eureka 发现服务
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-admin
+  namespace: athena
+  labels:
+    app: athena-admin
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-admin
+  template:
+    metadata:
+      labels:
+        app: athena-admin
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-admin-server:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8762
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8762
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8762
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-admin
+  namespace: athena
+  labels:
+    app: athena-admin
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-admin
+  ports:
+    - name: http
+      port: 8762
+      targetPort: 8762
+---
+# 接收 Grafana 告警 webhook
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-alert
+  namespace: athena
+  labels:
+    app: athena-alert
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-alert
+  template:
+    metadata:
+      labels:
+        app: athena-alert
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-alert-service:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8085
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8085
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8085
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 768Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-alert
+  namespace: athena
+  labels:
+    app: athena-alert
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-alert
+  ports:
+    - name: http
+      port: 8085
+      targetPort: 8085

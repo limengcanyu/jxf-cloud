@@ -1,0 +1,263 @@
+# 用户服务：登录、鉴权；需要 MySQL schema seata_user
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-user
+  namespace: athena
+  labels:
+    app: athena-user
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-user
+  template:
+    metadata:
+      labels:
+        app: athena-user
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-user-service:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8041
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8041
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8041
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-user
+  namespace: athena
+  labels:
+    app: athena-user
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-user
+  ports:
+    - name: http
+      port: 8041
+      targetPort: 8041
+---
+# 订单服务：下单链路，调用 stock/point；需要 MySQL schema seata_order + Seata Server
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-order
+  namespace: athena
+  labels:
+    app: athena-order
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-order
+  template:
+    metadata:
+      labels:
+        app: athena-order
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-order-service:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8011
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8011
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8011
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-order
+  namespace: athena
+  labels:
+    app: athena-order
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-order
+  ports:
+    - name: http
+      port: 8011
+      targetPort: 8011
+---
+# 库存服务：需要 MySQL schema seata_stock + Seata Server
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-stock
+  namespace: athena
+  labels:
+    app: athena-stock
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-stock
+  template:
+    metadata:
+      labels:
+        app: athena-stock
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-stock-service:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8031
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8031
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8031
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-stock
+  namespace: athena
+  labels:
+    app: athena-stock
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-stock
+  ports:
+    - name: http
+      port: 8031
+      targetPort: 8031
+---
+# 积分服务：需要 MySQL schema seata_point + Seata Server
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: athena-point
+  namespace: athena
+  labels:
+    app: athena-point
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: athena-point
+  template:
+    metadata:
+      labels:
+        app: athena-point
+    spec:
+      containers:
+        - name: app
+          image: athena/athena-point-service:1.0.0-SNAPSHOT
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8021
+          envFrom:
+            - configMapRef:
+                name: athena-env
+            - secretRef:
+                name: athena-secret
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8021
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8021
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: athena-point
+  namespace: athena
+  labels:
+    app: athena-point
+spec:
+  type: ClusterIP
+  selector:
+    app: athena-point
+  ports:
+    - name: http
+      port: 8021
+      targetPort: 8021
