@@ -168,6 +168,136 @@ deduplicator.markConsumed(consumer, messageId)
 ## 9. 后续衔接
 
 - 接真实 MQ：在服务侧提供 `MessageSender` 实现（Kafka `KafkaTemplate` / RocketMQ `DefaultMQProducer`），组件侧不改。
-- 死信重投：当前只保留 `FAILED` 现场，运维用 SQL 改回 `PENDING` 即可；后续可加管理端点批量重投。
+- 死信重投：`FAILED` 只保留现场，运维曾靠 SQL 改回 `PENDING`；现已设计管理端点，见第 10 节。
 - 消费去重表清理：去重记录会持续增长，需要按 `consumed_at` 定期归档，属于运维脚本范畴，暂未纳入组件。
 - 网关层限流（`RequestRateLimiter`）仍待做，与消息组件互不影响。
+
+## 10. 死信重投管理端点（设计）
+
+### 10.1 问题
+
+`FAILED` 是终态，扫描器不再碰它。现在唯一的恢复手段是运维登录数据库执行：
+
+```sql
+UPDATE athena_outbox_message SET status='PENDING', retry_count=0, next_retry_at=NOW(3) WHERE id=?;
+```
+
+三个问题：手工改库容易改错字段（漏掉 `owner` 清空会让记录被当成僵死任务提前回收）、没有审计痕迹、批量处理多条时无法知道「哪些已经重投过」。
+
+### 10.2 形态选择
+
+| 方案 | 暴露方式 | 安全边界 | 结论 |
+| --- | --- | --- | --- |
+| 业务 `@RestController` | 走服务业务端口，需要自己写鉴权 | 与业务接口同一套鉴权，误暴露风险高 | 不采用 |
+| 独立管理服务 | 单独部署 | 最干净，但要新服务 + 新配置 | 过重 |
+| Actuator `@Endpoint` | `management.endpoints.web`，默认不暴露 | 复用 actuator 的暴露开关与安全策略 | **采用** |
+
+选 Actuator 的理由：重投是运维动作，不是业务能力；Actuator 天然有「默认不暴露、要显式 `exposure.include` 才开」的约定，还能在 Spring Boot Admin 里看到；组件不必因此引入 `spring-boot-starter-web`。
+
+`@Endpoint` 类只依赖 `spring-boot-actuator`，装配条件写成 `@ConditionalOnClass(name = "org.springframework.boot.actuate.endpoint.annotation.Endpoint")`，服务没装 actuator 时静默不装配，而不是启动失败。
+
+### 10.3 端点契约
+
+id 定为 `outbox`，最终路径 `/actuator/outbox`。
+
+**读**（`@ReadOperation`，GET `/actuator/outbox`）
+
+返回各状态计数与最近死信摘要，不返回 `payload` 全文：
+
+```json
+{
+  "pending": 12, "sending": 0, "sent": 3481, "failed": 3,
+  "deadLetters": [
+    {"id": 91, "messageId": "ord-20261210-0007", "topic": "point.increase",
+     "retryCount": 5, "lastError": "ConnectException: Connection refused", "updatedAt": "2026-12-10T14:02:11Z"}
+  ]
+}
+```
+
+`payload` 可能带手机号、金额等敏感字段，运维要靠它排查时用 `messageId` 去业务库查，不在管理端点整段吐出。死信摘要最多 `limit` 条，默认 20，上限 100。
+
+**写**（`@WriteOperation`，POST `/actuator/outbox`）
+
+```json
+{"messageIds": ["ord-20261210-0007", "ord-20261210-0008"]}
+```
+
+也可以按条数批量捞：
+
+```json
+{"replayAllDead": true, "limit": 50}
+```
+
+两种写法互斥，同时传 `messageIds` 与 `replayAllDead` 直接拒绝，避免「以为只重投三条、实际全表重投」。
+
+返回 `{"requested": 2, "replayed": 2}`。`replayed < requested` 表示命中的记录已不是 `FAILED`（比如别人先重投了），不算错误。
+
+**不提供删除操作**。删掉死信就丢了现场，需要清理时走 SQL 归档流程，不在组件里给一键删除的口子。
+
+### 10.4 重投的语义
+
+`FAILED → PENDING` 的那次 `UPDATE` 带三个条件，保证幂等与正确性：
+
+```sql
+UPDATE athena_outbox_message
+   SET status='PENDING', retry_count=0, next_retry_at=?, owner=NULL, last_error=NULL, updated_at=?
+ WHERE status='FAILED' AND message_id IN (...);
+```
+
+- `WHERE status='FAILED'`：重复调用第二次影响 0 行，不会把正在投递的记录打回队列。
+- `retry_count=0`：重投等于给这条消息一次新的生命，重新按 5s 起退避。代价是「人工可以无限重投」，所以每次重投都记一条 `INFO` 日志（操作人、条数、messageId 列表）。
+- `owner=NULL`、`last_error=NULL`：把上一次的现场清干净，避免残留 owner 被当成 `SENDING` 僵死任务。
+- `message_id` 不变：消费端去重键仍是同一个，已经消费成功的消息重投后会被去重表挡掉，不会重复执行业务。
+
+`SKIP LOCKED` 那套抢占逻辑不用改，重投只是把记录放回「可扫」集合，下一轮扫描自然接上。
+
+### 10.5 安全边界
+
+三道闸，默认全部关着：
+
+1. `athena.reliable-message.admin.enabled` 默认 `false`，不开就没有这个 Bean。
+2. actuator 本身要 `management.endpoints.web.exposure.include` 显式列出 `outbox` 才可访问；现有默认是 `health,info,metrics,prometheus`（见 `athena-common.yml`），不含 `outbox`。
+3. **网关白名单要收窄**。现在 `gateway.auth.whitelist` 里是 `/actuator/**`，意味着管理端点会经网关裸奔。改为只白名单 `/actuator/health`、`/actuator/info`、`/actuator/prometheus`，其余 actuator 路径需要 token。这是对现有行为的一处收紧，列入本轮改动清单。
+
+生产建议再叠一层：管理端点单独开 `management.server.port`，只在内网可达。
+
+### 10.6 存储层扩展
+
+`OutboxStore` 增加三个方法（默认实现放在 `JdbcOutboxStore`，`OutboxDispatcher` 的接口不变）：
+
+| 方法 | 用途 |
+| --- | --- |
+| `Map<OutboxStatus, Long> countByStatus()` | 读端点统计 |
+| `List<OutboxMessage> findDead(int limit)` | 读端点死信摘要，按 `updated_at` 倒序 |
+| `int replayDead(Collection<String> messageIds, Instant now)` / `int replayAllDead(int limit, Instant now)` | 重投，返回实际影响行数 |
+
+`OutboxStore` 是 SPI。为了不让外部自实现编译不过，这三个方法在接口里声明为 `default`，默认抛 `UnsupportedOperationException`，由 `JdbcOutboxStore` 覆盖提供真实实现。端点捕获该异常后返回 `{"supported": false}`，语义是「你的存储实现还不支持管理端点」，而不是 500。
+
+### 10.7 测试与验收
+
+| 测试类 | 覆盖点 |
+| --- | --- |
+| `OutboxAdminEndpointTest` | Testcontainers MySQL：造 1 条 `FAILED` → 读端点统计正确、摘要含该条且不含 `payload`；按 `messageId` 重投 → 状态 `PENDING`、`retry_count=0`、`owner` 与 `last_error` 为 null、`next_retry_at` 不晚于当前；紧接着 `dispatchOnce` 能把它投成 `SENT`；重复重投返回 `replayed=0` 且状态不变；`replayAllDead` 只动 `FAILED`，`PENDING`/`SENT` 不受影响；同时传两种参数被拒绝 |
+| `OutboxAdminAutoConfigurationTest` | `ApplicationContextRunner`：`admin.enabled=false` 无端点 Bean；`=true` 且 classpath 有 actuator 时装配；无 actuator 类时静默跳过不报错 |
+| 既有 26 个用例 | 必须保持全绿，重投不改变原有状态机 |
+
+HTTP 层不重复测：`/actuator/outbox` 的请求映射、参数绑定、JSON 编解码由 actuator 自身保证，我们只测端点对象的语义与 SQL 效果。真要在服务里验，一次手工 `curl` 即可，不写进 CI。
+
+验收标准：
+
+1. `OutboxAdminEndpointTest` 全绿，重投后能被真实调度器投出去（不是只改状态就算完）。
+2. 默认配置下 `/actuator/outbox` 不可访问（404），显式开启后才可用。
+3. 网关白名单收窄后，`/actuator/health` 仍可匿名访问，`/actuator/outbox` 需 token。
+4. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
+
+### 10.8 改动清单（预估）
+
+- `components/athena-component-reliable-message`：新增 `admin/OutboxAdminEndpoint.java`、`admin/OutboxAdminProperties.java`（或复用 `ReliableMessageProperties` 加 `admin` 子配置）、`OutboxStore` 三个 default 方法、`JdbcOutboxStore` 实现、自动装配条件；`pom.xml` 加 `spring-boot-actuator`（optional）。
+- `platform/athena-gateway`：`application-dev.yml` / `application-k8s.yml` 的 `gateway.auth.whitelist` 收窄。
+- 文档：本节、第 9 节、`docs/design/README.md` 的「还没做的」条目。
+
+### 10.9 不做的事
+
+- 不做定时自动重投死信。死信意味着下游已经连续失败 5 次，自动重投只会把同样的问题再演一遍，必须有人的判断。
+- 不做消息内容编辑后再重投。改 payload 等于伪造一条新消息，语义上应走业务补偿接口。
+- 不做消费去重表清理，那是独立的一件事。
