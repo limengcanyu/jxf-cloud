@@ -48,7 +48,9 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `CircuitBreakerIntegrationTest`（athena-component-circuitbreaker）同样不依赖 Docker：JDK `HttpServer` 起桩服务，`@FeignClient(url=...)` 指向桩地址并挂 `ResultFallbackFactory`，桩连续返回 500 触发熔断后，第三次调用返回降级后的 `503`，且桩服务的请求计数不再增长——断言的是「熔断真的打开了」，不是 mock 顶替。
 
-`GatewayRoutingIntegrationTest`（gateway）不依赖 Docker：用 JDK 自带 `HttpServer` 起一个下游桩服务，`@DynamicPropertySource` 注入两条测试路由，跑通「白名单直通 / 缺 token 返回 401 / token 无效返回 401 / token 有效时用 claims 覆盖客户端伪造的身份头」四类链路，断言的是网关真实经 Netty 转发后的下游请求头，因此能覆盖 `AuthGlobalFilter` 与路由配置本身。
+`GatewayRateLimitIntegrationTest`（gateway）用 Testcontainers 起 `redis:7.4-alpine`，把桶调成 `replenish-rate=1`、`burst-capacity=2`，经真实 Netty 连发 3 次：前两次 200、第三次 429 且响应体是 `Result{code:"429"}`、带 `Retry-After`；`GatewayRateLimitFilterTest` 覆盖维度选择与 fail-open，不需要容器。
+
+`GatewayRoutingIntegrationTest`（gateway）不依赖 Docker（限流在它的配置里显式关闭）：用 JDK 自带 `HttpServer` 起一个下游桩服务，`@DynamicPropertySource` 注入两条测试路由，跑通「白名单直通 / 缺 token 返回 401 / token 无效返回 401 / token 有效时用 claims 覆盖客户端伪造的身份头」四类链路，断言的是网关真实经 Netty 转发后的下游请求头，因此能覆盖 `AuthGlobalFilter` 与路由配置本身。
 
 断言原则：集成测试跑真实 HTTP，单元测试用 `WebTestClient`/MockMvc 直连；两者都不能用「只要不抛异常」当通过标准。
 

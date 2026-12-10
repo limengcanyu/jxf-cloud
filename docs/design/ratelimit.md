@@ -14,7 +14,7 @@
 **非目标**：
 
 - 不做排队与削峰（需要队列，属于消息组件）。
-- 不做网关层的全局限流。网关 `RequestRateLimiter` 需要给网关引入 Redis 依赖、会改变现有路由与集成测试的启动条件，单独作为下一轮处理，见第 9 节。
+- 不在本组件里做网关层限流。网关是 WebFlux 应用，用阻塞式 `StringRedisTemplate` 会卡事件循环，所以网关侧另写了一份响应式令牌桶，见第 10 节。
 - 不做动态规则推送（Nacos 规则中心），当前只支持注解与代码调用两种入口。
 
 ## 2. 模块与依赖
@@ -143,6 +143,39 @@ public Result send(@RequestParam String phone) { ... }
 
 ## 9. 后续衔接
 
-- 网关层 `RequestRateLimiter`（按用户或 IP 的入口限流）下一轮做：需要 `spring-boot-starter-data-redis-reactive`、`KeyResolver`，并要同步调整 `GatewayRoutingIntegrationTest` 的启动条件，不能顺手塞进本轮。
 - 熔断降级组件与本组件独立：限流拦「进来的流量」，熔断管「出去的下游依赖」。
 - 后续如果要做规则热更新，`RateLimiter.tryAcquire` 的参数可以从配置中心读，切面不用改。
+- 网关层限流已在第 10 节实现，两处共用同一套令牌桶语义（`tokens`/`ts` Hash + Lua），只是模板不同。
+
+## 10. 网关层限流（已实现）
+
+网关是 WebFlux 应用，不能复用上面的 `RedisRateLimitStore`（阻塞式 `StringRedisTemplate` 会占住事件循环），因此在 `athena-gateway` 内单独实现：
+
+```
+platform/athena-gateway
+├── resources/lua/gateway_token_bucket.lua   与接口级相同的令牌桶算法，响应式执行
+├── support/GatewayRateLimiter.java          限流 SPI：tryAcquire(key) → Mono<Boolean>
+├── support/RedisGatewayRateLimiter.java     ReactiveStringRedisTemplate 执行 Lua
+├── filter/GatewayRateLimitFilter.java       全局过滤器，order = -90
+└── config/GatewayRateLimitConfig.java       条件装配 + 配置绑定
+```
+
+几个关键取舍：
+
+- **维度**：已登录请求按 `userId` 限流（`AuthGlobalFilter` 用 claims 覆盖过的头），白名单接口退化到客户端 IP。网关是入口，按用户限能挡住单个账号刷接口，按 IP 限能挡住未登录接口被批量打。
+- **顺序**：`-90`，晚于鉴权（`-100`）早于路由转发。放前面拿不到真实 userId，放后面已经打到下游了。
+- **不接 Gateway 自带的 `RequestRateLimiter`**：它的参数绑在路由 filter 上，而本项目路由一部分在 yml、一部分在 `GatewayFilterConfig` 里，逐个路由配阈值容易漏；而且它需要 `ConfigurationService`、`ConfigurationService` 的脚本 bean 等一串内部件。自研一个 GlobalFilter 只有 40 行，阈值集中在 `athena.gateway.ratelimit.*`。
+- **fail-open**：Redis 异常时放行并记 warn，与接口级限流保持一致。
+- **429 响应**：`Result{code:"429"}` + `Retry-After: 1`，与接口级的 429 同形。
+
+配置（`application.yml` 已给默认值）：
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `athena.gateway.ratelimit.enabled` | `true` | 总开关，`GatewayRoutingIntegrationTest` 里关掉，避免路由测试依赖 Redis |
+| `replenish-rate` | `100` | 稳态 QPS |
+| `burst-capacity` | `200` | 突发量 |
+| `requested-tokens` | `1` | 单次消耗 |
+| `exclude-paths` | `/actuator/**` | 不参与限流的路径 |
+
+测试：`GatewayRateLimitFilterTest`（7 个用例，含维度选择、429 响应体、排除路径、OPTIONS 跳过、fail-open）与 `GatewayRateLimitIntegrationTest`（Testcontainers `redis:7.4-alpine` + 真实 Netty：突发 2 次 200 后第 3 次 429 且桶按用户隔离）。

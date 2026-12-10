@@ -68,6 +68,25 @@
 			<groupId>org.athena</groupId>
 			<artifactId>athena-component-monitoring</artifactId>
 					</dependency>
+
+		<!-- 网关层限流：ReactiveStringRedisTemplate 执行令牌桶脚本 -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-data-redis-reactive</artifactId>
+		</dependency>
+
+		<!-- 限流集成测试：redis:7.4-alpine 容器 -->
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
 	</dependencies>
 
 </project>

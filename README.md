@@ -39,7 +39,7 @@ extensions/                  按需组件：目前没有服务依赖，默认不
   athena-component-mongodb / -elasticsearch
   athena-component-circuitbreaker-sentinel 熔断降级（Sentinel）：静态规则注册，与上者互斥
 platform/                    平台组件：对外只暴露一个入口
-  athena-gateway             网关：路由 + 鉴权
+  athena-gateway             网关：路由 + 鉴权 + 用户/IP 维度限流
   athena-eureka-server       注册中心
   athena-api-docs            Springdoc 文档聚合，http://localhost:8061/doc.html
 services/                    业务服务

@@ -30,6 +30,17 @@ spring:
             locator:
               lower-case-service-id: true
 
+# 网关层限流：按「用户优先、IP 兜底」的维度扣 Redis 令牌桶
+athena:
+  gateway:
+    ratelimit:
+      enabled: true
+      replenish-rate: 100        # 稳态 QPS
+      burst-capacity: 200     # 允许的突发量
+      requested-tokens: 1
+      exclude-paths:
+        - /actuator/**
+
 logging:
   level:
     com.spring.cloud: DEBUG

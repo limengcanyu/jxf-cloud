@@ -45,7 +45,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
         "spring.cloud.service-registry.auto-registration.enabled=false",
         "spring.cloud.sentinel.enabled=false",
         "spring.cloud.sentinel.filter.enabled=false",
-        "spring.main.allow-bean-definition-overriding=true"
+        "spring.main.allow-bean-definition-overriding=true",
+        "athena.gateway.ratelimit.enabled=false"
 })
 class GatewayRoutingIntegrationTest {
 
