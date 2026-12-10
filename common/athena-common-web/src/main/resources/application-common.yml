@@ -9,12 +9,15 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"
+        # 只暴露运维真正需要的端点，禁止 "*"
+        include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: ALWAYS
+      # 不向外暴露组件级细节，需要时用 /actuator/health/{component} 单独查
+      show-details: never
     shutdown:
-      enabled: true
+      # 显式关闭：远程关闭服务必须单独开启并加鉴权
+      enabled: false
   metrics:
     tags:
       application: ${spring.application.name}

@@ -21,13 +21,14 @@
 
 ```
 athena-bom/                  版本基线，dependencyManagement 的唯一来源
+athena-service-parent/       业务服务构建基线：聚合 common 与 components，不算库层
 common/                      公共模块：不含业务逻辑，不封装中间件
   athena-common-core         常量、Result、异常、POI/UUID、ThreadContext
   athena-common-web          Servlet 公共 Web 能力：全局异常、拦截器、过滤器、线程池
   athena-common-security     JWT 签发与验签，Servlet 与 Reactive 通用
-  athena-service-parent      Servlet 业务服务基线（公共模块依赖 + 打包约定）
 components/                  组件模块：一个中间件一个 jar，引入即生效
-  athena-component-mybatis-plus / -seata / -registry-client   当前有服务依赖
+  athena-component-monitoring  actuator + Prometheus 指标端点
+  athena-component-mybatis-plus / -seata / -registry-client
 extensions/                  按需组件：目前没有服务依赖，默认不构建
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch
@@ -47,6 +48,7 @@ examples/                    示例工程，默认不参与构建，需 -Pexampl
 依赖约束：
 
 - `common` 不依赖 `components`，`components` 不依赖 `services`，反向依赖一律不允许。
+- `athena-service-parent` 只做聚合与打包约定，放在根目录，避免公共层去依赖组件层。
 - 服务之间禁止在 pom 里互相依赖，跨服务调用走 OpenFeign 接口（如 order → stock/point）。
 - `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
 
@@ -56,7 +58,7 @@ examples/                    示例工程，默认不参与构建，需 -Pexampl
 
 构建 profile：
 
-- 默认构建只包含公共、组件、平台、服务、监控五层，共 18 个模块（含聚合 pom 与 BOM）。
+- 默认构建只包含公共、组件、平台、服务、监控五层，共 19 个模块（含聚合 pom 与 BOM）。
 - `-Pexamples` 带上示例工程，`-Pextensions` 带上 `extensions/` 里的按需组件；CI 用 `-Pexamples,extensions`，避免这些模块长期不编译而腐化。
 
 ## 运行前置条件
@@ -132,6 +134,29 @@ mvn -Prelease-nacos clean install -U -Dmaven.test.skip=true
 示例工程 micro-service1 的 prometheus endpoint（需 `-Pexamples` 构建后启动）
 
 http://localhost:8081/actuator/prometheus
+
+## 可观测性
+
+每个服务通过 `athena-component-monitoring` 引入 actuator 与 Prometheus 注册表，只暴露 `health`、`info`、`metrics`、`prometheus` 四个端点：
+
+| 端点 | 用途 |
+| --- | --- |
+| `/actuator/health` | 存活/就绪检查，不返回组件细节 |
+| `/actuator/prometheus` | Prometheus 抓取入口，指标带 `application` 标签 |
+
+`/actuator/shutdown` 默认关闭。如果确实需要远程停机，必须在目标服务的配置里单独打开，并且不要把它放进网关的免鉴权白名单。
+
+启动观测栈（Prometheus + Grafana）：
+
+```bash
+cd deploy/monitoring
+docker compose up -d
+```
+
+- Prometheus：http://localhost:9090，抓取宿主机各服务的 `/actuator/prometheus`；服务没启动时对应 target 显示 down 属正常。
+- Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源，导入 Spring Boot 看板（ID `11378`）即可看图。
+- 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
+- Spring Boot Admin：http://localhost:8762，从 Eureka 发现服务后展示状态与日志。
 
 ## kubernetes
 

@@ -27,9 +27,9 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"
+        include: health,info,metrics,prometheus
   endpoint:
     health:
-      show-details: ALWAYS
+      show-details: never
     shutdown:
-      enabled: true
+      enabled: false

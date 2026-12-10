@@ -30,12 +30,12 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"
+        include: health,info
   endpoint:
     health:
-      show-details: ALWAYS
+      show-details: never
     shutdown:
-      enabled: true
+      enabled: false
   metrics:
     tags:
       application: ${spring.application.name}

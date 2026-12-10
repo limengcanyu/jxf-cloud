@@ -67,8 +67,9 @@
 		</dependency>
 
 		<dependency>
-			<groupId>org.springframework.boot</groupId>
-			<artifactId>spring-boot-starter-actuator</artifactId>
+			<groupId>org.athena</groupId>
+			<artifactId>athena-component-monitoring</artifactId>
+			<version>${project.version}</version>
 		</dependency>
 	</dependencies>
 

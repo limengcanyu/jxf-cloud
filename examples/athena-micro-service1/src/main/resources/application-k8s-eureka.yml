@@ -32,12 +32,12 @@ management:
   endpoints:
     web:
       exposure:
-        include: "*"
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: ALWAYS
     shutdown:
-      enabled: true
+      enabled: false
 
 spring:
   application:

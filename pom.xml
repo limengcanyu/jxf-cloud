@@ -22,8 +22,10 @@
         <module>common/athena-common-core</module>
         <module>common/athena-common-web</module>
         <module>common/athena-common-security</module>
-        <module>common/athena-service-parent</module>
+        <!-- 构建基线：聚合 common 与 components，不算库层 -->
+        <module>athena-service-parent</module>
         <!-- 组件模块：当前有服务依赖的组件 -->
+        <module>components/athena-component-monitoring</module>
         <module>components/athena-component-mybatis-plus</module>
         <module>components/athena-component-seata</module>
         <module>components/athena-component-registry-client</module>
