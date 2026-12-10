@@ -27,3 +27,36 @@ jobs:
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test
         run: mvn -B -Pexamples,extensions install
+
+      # 三个代表性模块打镜像：platform 里的网关、普通业务服务、依赖最重的告警服务。
+      # 只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
+      - name: Build runtime images
+        run: |
+          set -e
+          for entry in \
+            gateway:platform/athena-gateway/target/athena-gateway-1.0.0-SNAPSHOT-execute.jar \
+            user-service:services/athena-user-service/target/athena-user-service-1.0.0-SNAPSHOT-execute.jar \
+            alert-service:monitor/athena-alert-service/target/athena-alert-service-1.0.0-SNAPSHOT-execute.jar ; do
+            name="${entry%%:*}"
+            jar="${entry#*:}"
+            echo "== building athena/${name}"
+            docker build -t "athena/${name}:ci" --build-arg JAR_FILE="${jar}" .
+          done
+
+      # 镜像能起来才算过：容器内跑 k8s profile，探到健康检查 200
+      - name: Smoke test gateway image
+        run: |
+          set -e
+          docker run -d --name gateway-ci -p 8091:8091 \
+            -e SPRING_PROFILES_ACTIVE=k8s \
+            -e EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/ \
+            athena/gateway:ci
+          code=000
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8091/actuator/health || true)
+            [ "${code}" = "200" ] && break
+            sleep 2
+          done
+          docker logs gateway-ci | tail -20
+          docker rm -f gateway-ci
+          test "${code}" = "200"
