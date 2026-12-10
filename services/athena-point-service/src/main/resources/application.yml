@@ -31,6 +31,12 @@ athena:
   reliable-message:
     # 只消费不发消息，不起 outbox 投递定时器
     dispatch-enabled: false
+  point:
+    reconcile:
+      # 对账是全表扫描，默认关闭；生产按天打开
+      enabled: false
+      interval: 24h
+      max-mismatch: 20
 
 logging:
   file:

@@ -1,0 +1,15 @@
+# 积分对账告警，指标来自 point-service 的 PointReconciler：
+#   athena.point.reconcile.mismatch      （Counter，累计）
+#   athena.point.reconcile.last.mismatch （Gauge，最近一轮）
+# 阈值只能是 0：账不平没有「轻微」这一说，这条告警响了就要有人看日志里的 pointCode。
+groups:
+  - name: athena-point-reconcile
+    rules:
+      - alert: AthenaPointBalanceMismatch
+        expr: athena_point_reconcile_last_mismatch > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "积分余额与流水不一致"
+          description: "最近一轮对账发现 {{ $value }} 个账户余额与流水合计不符；查 point-service 日志中的 pointCode/balance/flowTotal/diff，人工确认后再调账"

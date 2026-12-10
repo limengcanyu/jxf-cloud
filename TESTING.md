@@ -66,6 +66,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointFlowQueryIntegrationTest`（athena-point-service）用真实 MySQL + 真实 Tomcat 断言查询接口的 HTTP 响应：三笔入账后按时间倒序返回、余额与明细同响应、`limit=2` 只给最新两条、缺 `pointCode` 与 `limit=0` 都是 400 且响应体仍是 `Result`（controller 的两个参数都声明成可选，缺参也走 service 校验，避免同一个接口出现 ProblemDetail 与 Result 两套错误结构）；另有「账户没有流水返回空列表而不是 404」。`PointFlowQueryTest` 在不启容器的情况下覆盖空/超长 `pointCode`、`limit` 为 0/负数/101 的 400，以及默认 20 与边界 1/100。
 
+`PointReconcilerTest`（athena-point-service）直接用 Testcontainers 的 `mysql:8.4` + `JdbcTemplate` 跑对账，**不起 Spring 上下文**——对账只依赖两张表和 `MeterRegistry`，把 seata/eureka 拉起来只会更慢更脆。用例覆盖四类结果：正常账户零误报、余额偏大（`diff=+5`）与偏小（`diff=-6`）都能定位到账户、孤儿流水归到第二类且 `diff` 是负的流水合计；另有 `max-mismatch=1` 时只返回一条，以及同一 `MeterRegistry` 上 Counter 跨两轮累计为 2、Gauge 只反映最近一轮（第一轮 1、修好后 0）——这条钉住「告警看 Gauge」，避免有人把 Gauge 写成累加。`PointReconcileConfigurationTest` 用 `ApplicationContextRunner` 验 `athena.point.reconcile.enabled` 不开时两个 bean 都不存在，开了之后 `interval`/`max-mismatch` 能绑定且调度器 `isRunning()` 为真。
+
 `ReliableKafkaListenerMetricsTest` / `MicrometerConsumerMetricsRecorderTest`（athena-component-reliable-message-kafka）守的是告警的「标尺」：`athena.consumer.messages` 靠 `result` 标签区分 processed/duplicate/failed，告警表达式写死了这些标签值，所以测试直接把标签值断言死；另有用例断言耗时只在真正执行的那次记录、不存在 `MeterRegistry` 时退化成 `NOOP` 不抛 NPE，以及业务异常既记 `failed` 又原样抛出（否则 offset 会被误提交）。
 
 `ConsumedMessageArchiverTest`（athena-component-reliable-message）在真实 MySQL 上验去重表归档：只删 `consumed_at` 早于保留窗口的行、窗口内一行不动；积压 5 条而单批 2 条时分多批删完；`max-batches=1` 时一轮只删一批（钉住「单轮总量有上限」）；同样重要的是语义用例——归档后同一个 `(consumer, message_id)` 再次 `markConsumed` 返回 true，说明去重表是滑动窗口而不是永久账本。`ConsumedMessageArchiveAutoConfigurationTest` 验默认不装配、`archive.enabled=true` 才装配，且 `retention`/`interval`/批大小绑定正确。
