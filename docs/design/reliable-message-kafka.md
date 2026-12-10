@@ -143,3 +143,85 @@ topic 的 `DefaultErrorHandler` 与死信 topic 属于业务侧 Kafka 配置，�
 - 不做消费端 DLT 的自动配置：它属于业务 Kafka 配置，和 outbox 的死信是两回事。
 - 不做批量发送：outbox 一轮最多 50 条，逐条等 ack 更简单，也更容易定位是哪条失败。
 - 不改 `OutboxDispatcher` 的重试策略：退避与上限已经验证过，桥接模块只负责「送出去」和「收进来」。
+## 9. 接入 order-service（生产侧，已实现）
+
+桥接模块做完后一直是「能用但没人用」。这一节把它接到真实业务上：下单成功后发一条 `order.created`，供后续积分、通知、对账消费。
+
+### 9.1 关键决定：在业务事务里写 outbox，不在业务里发 Kafka
+
+`OrderServiceImpl.placeOrder` 已经是 `@GlobalTransactional` + `@Transactional`：插订单表 → 调库存 → 成功返回。这里插入 outbox 与插订单表共用同一个本地事务，顺序是：
+
+```
+insert order_tbl
+  ↓
+stockFeignClient.deduct(...) → 非成功码抛 503（事务回滚，什么都不发）
+  ↓
+outboxMessagePublisher.publish("order-created:" + order.getId(), "order.created", json)
+  ↓
+事务提交 → 后台 OutboxDispatchScheduler 投递到 Kafka
+```
+
+如果把 `kafkaTemplate.send` 直接写进业务方法，就回到双写问题：订单提交了、Kafka 挂了，消息永久丢失；或者 Kafka 发了、订单回滚，下游收到一条不存在的订单。outbox 的作用正是把「必须发」变成「先落库、必定发」。
+
+**发布位置放在下游调用成功之后**：`requireSuccess` 抛异常时整个事务回滚，outbox 那行 INSERT 也一起回滚，所以「库里有这条消息」与「订单真的成功了」严格等价。
+
+### 9.2 messageId 与事件内容
+
+- `messageId = "order-created:" + order.getId()`。订单 id 是自增主键，一单一 ID；用业务主键而不是随机 UUID，好处是排查时能直接从订单号反推消息，且 `uk_message_id` 天然挡住「同一订单被发布两次」。
+- 冲突时的语义：`publish` 遇 `DuplicateKeyException` 会抛出，事务失败。这是有意的——同一订单发两条事件属于代码错误（比如重复调用发布），让它显性失败，比悄悄吞掉更容易发现。
+- 事件体 `OrderCreatedEvent(orderId, userId, commodityCode, count, money, createdAt)`，fastjson2 序列化成 JSON 字符串放进 payload。只放消费方真正需要的字段，不放整单结算细节，避免事件变成第二份订单表。
+
+### 9.3 用组件总开关保住「降级测试只测降级」
+
+可靠消息的自动装配本来就有 `@ConditionalOnProperty(prefix = "athena.reliable-message", name = "enabled", havingValue = "true", matchIfMissing = true)`，这次在 order-service 里第一次真的用上它：`athena.reliable-message.enabled=false` 时 outbox、调度器一个都不装配。
+
+order-service 里 `OrderServiceImpl` 用 `@Autowired(required = false) OrderEventPublisher` 注入发布器，发布器再用 `ObjectProvider<OutboxMessagePublisher>` 拿 outbox：
+
+- 可靠消息组件开着 → 正常发事件；
+- 组件关掉（`athena.reliable-message.enabled=false`）→ 不装配 outbox，`OrderEventPublisher` 拿不到 publisher，只记一条 warn，**下单照常成功**。
+
+即「发事件」是下单的附加动作，不是下单的前置条件。熔断降级那条集成测试就是这么用的：它只关心熔断，显式关掉可靠消息，不引入 Kafka 依赖。
+
+### 9.4 配置
+
+```yaml
+spring:
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+athena:
+  order:
+    event:
+      enabled: true          # 关掉则下单不发事件
+      topic: order.created
+  reliable-message:
+    dispatch-interval: 5s
+    kafka:
+      send-timeout: 5s       # 小于 lock-timeout(60s)，否则 SENDING 被回收导致重复投递
+```
+
+数据库需要 `docs/sql/reliable-message.sql` 里的两张表，与 `docs/sql/order.sql` 同库（同一个 MySQL 实例，`seata_order` 库）。
+
+### 9.5 测试与验收
+
+| 测试类 | 覆盖点 |
+| --- | --- |
+| `OrderServiceImplTest`（补 2 个） | 下单成功时发布器被调用且事件字段正确；下游降级抛异常时**不发布**（发布器零调用） |
+| `OrderCreatedKafkaIntegrationTest` | 完整上下文 + 真实 MySQL（`order.sql` + `reliable-message.sql`）+ 真实 `apache/kafka:3.9.1` + 库存桩：HTTP 下单 200 → 订单落库 → outbox 自动投递为 `SENT` → 原生 `KafkaConsumer` 拉到记录，key 与 `athena-message-id` 头都是 `order-created:{id}`，payload 含 userId/commodityCode/count/money |
+| `PlaceOrderDegradeIntegrationTest`（改） | 显式 `athena.reliable-message.enabled=false`，保持「只测熔断」的定位，不因为引入 Kafka 而变慢或变脆 |
+
+验收标准：
+
+1. 下单成功 → Kafka 里真有这条消息，且 key/header/payload 与订单一致。
+2. 下游降级 → 无事件、无 outbox 行（由事务回滚保证，单测断言发布器零调用）。
+3. 关掉可靠消息组件时下单链路不受影响。
+4. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
+
+### 9.6 不做的事
+
+- 本服务不消费 `order.created`。自产自消没有业务意义，消费方应该是积分/通知/对账服务；`ReliableKafkaListener` 已就绪，接消费是下一件事。
+- 不做事件版本化与 schema registry。payload 是 JSON 字符串，字段只增不减，消费方按需兼容；等真出现不兼容变更再引入版本字段。
+- 不把 `order.created` 的音量做大：只在下单成功时发一条，扣库存/加积分仍在同步调用链里，事件用于「事后动作」，不用于替代主流程。
