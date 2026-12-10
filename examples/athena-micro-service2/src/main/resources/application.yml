@@ -1,6 +1,8 @@
 spring:
   profiles:
-    active: common,eureka-client,instance1
+    active: eureka-client,instance1
+  config:
+    import: classpath:athena-common.yml
   application:
     name: spring-cloud-micro-service2
 

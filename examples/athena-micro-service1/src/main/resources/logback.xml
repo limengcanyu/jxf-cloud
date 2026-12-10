@@ -5,23 +5,21 @@
     <include resource="org/springframework/boot/logging/logback/console-appender.xml"/>
     <include resource="org/springframework/boot/logging/logback/file-appender.xml"/>
 
-    <!-- TLog 日志 -->
+    <!-- 示例日志配置 -->
     <property name="APP_NAME" value="spring-cloud-micro-service1"/>
     <property name="LOG_HOME" value="./logs"/>
 
-    <!-- 增加如下的TLog MDC Listener -->
-    <contextListener class="com.yomahub.tlog.core.enhance.logback.TLogLogbackTTLMdcListener"/>
 
     <!--控制台日志-->
-    <appender name="tlog-console" class="ch.qos.logback.core.ConsoleAppender">
+    <appender name="console" class="ch.qos.logback.core.ConsoleAppender">
         <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
-            <pattern>TLog CONSOLE %d{yyyy-MM-dd HH:mm:ss.SSS} %X{tl} [%thread] %-5level %logger{50}: %line - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %X{tl} [%thread] %-5level %logger{50}: %line - %msg%n</pattern>
         </encoder>
     </appender>
 
     <!--文件日志-->
     <!--同步日志-->
-    <appender name="tlog-file" class="ch.qos.logback.core.rolling.RollingFileAppender">
+    <appender name="file" class="ch.qos.logback.core.rolling.RollingFileAppender">
         <File>${LOG_HOME}/${APP_NAME}.log</File>
         <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
             <!--日志文件输出的文件名-->
@@ -33,7 +31,7 @@
         </rollingPolicy>
         <encoder class="ch.qos.logback.classic.encoder.PatternLayoutEncoder">
             <!--格式化输出：%d表示日期，%thread表示线程名，%-5level：级别从左显示5个字符宽度%msg：日志消息，%n是换行符-->
-            <pattern>TLog FILE %d{yyyy-MM-dd HH:mm:ss.SSS} %X{tl} [%thread] %-5level %logger{50} %line - %msg%n</pattern>
+            <pattern>%d{yyyy-MM-dd HH:mm:ss.SSS} %X{tl} [%thread] %-5level %logger{50} %line - %msg%n</pattern>
         </encoder>
     </appender>
 
@@ -64,8 +62,8 @@
     </appender>
 
     <root level="INFO">
-        <appender-ref ref="tlog-console"/>
-<!--        <appender-ref ref="tlog-file"/>-->
+        <appender-ref ref="console"/>
+<!--        <appender-ref ref="file"/>-->
 
 <!--        <appender-ref ref="skywalking-console"/>-->
 <!--        <appender-ref ref="skywalking-grpc"/>-->

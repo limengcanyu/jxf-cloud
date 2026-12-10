@@ -1,2 +1,6 @@
 server:
   port: 8011
+
+logging:
+  level:
+    com.spring.cloud: DEBUG

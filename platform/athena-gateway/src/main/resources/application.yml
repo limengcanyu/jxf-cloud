@@ -1,3 +1,47 @@
 spring:
+  application:
+    name: spring-cloud-gateway
   profiles:
-    active: common,dev
+    active: dev
+  main:
+    allow-bean-definition-overriding: true
+  cloud:
+    sentinel:
+      transport:
+        port: 8719 # 启动一个 Http Server，与 Sentinel 控制台做交互
+        dashboard: localhost:8000
+      eager: true # 是否提前触发 Sentinel 初始化 默认 false
+      filter:
+        enabled: false # Enable to instance CommonFilter default true
+      scg:
+        # https://github.com/alibaba/spring-cloud-alibaba/wiki/Sentinel#spring-cloud-gateway-%E6%94%AF%E6%8C%81
+        fallback:
+          mode: "response" # Spring Cloud Gateway 流控处理逻辑 (选择 redirect or response)
+          response-body: "" # Spring Cloud Gateway 响应模式为 'response' 模式对应的响应内容
+          response-status: 429 # Spring Cloud Gateway 响应模式为 'response' 模式对应的响应码 默认 429
+          content-type: "application/json" # Spring Cloud Gateway 响应模式为 'response' 模式对应的 content-type
+    gateway:
+      server:
+        webflux:
+          discovery:
+            locator:
+              lower-case-service-id: true
+
+logging:
+  level:
+    com.spring.cloud: DEBUG
+
+# 网关是 WebFlux 应用，不依赖 athena-common-web，共享配置由自己维护
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics,prometheus
+  endpoint:
+    health:
+      show-details: never
+    shutdown:
+      enabled: false
+  metrics:
+    tags:
+      application: ${spring.application.name}

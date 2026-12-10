@@ -1,9 +1,12 @@
+# 服务共享默认配置
+# 由各服务的 application.yml 通过 spring.config.import: classpath:athena-common.yml 引入
+# 引入后优先级低于服务自身的 application.yml，服务可按需覆盖
 logging:
   pattern:
     console: "${CONSOLE_LOG_PATTERN:-%clr(%d{${LOG_DATEFORMAT_PATTERN:-yyyy-MM-dd HH:mm:ss.SSS}}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %line %clr(:){faint} %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}}"
     file: "${FILE_LOG_PATTERN:-%d{${LOG_DATEFORMAT_PATTERN:-yyyy-MM-dd HH:mm:ss.SSS}} ${LOG_LEVEL_PATTERN:-%5p} ${PID:- } --- [%t] %-40.40logger{39} : %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}}"
   level:
-    com.spring.cloud: DEBUG
+    com.spring.cloud: INFO
 
 management:
   endpoints:
@@ -36,7 +39,3 @@ spring:
 #          spring-cloud-order-service: # 针对特定服务的feign调用有效
 #            requestInterceptors:
 #              - com.spring.cloud.common.interceptor.FeignRequestInterceptor
-
-tlog:
-  enable-invoke-time-print: true
-  pattern: "[$preApp][$preIp][$traceId][$spanId]"

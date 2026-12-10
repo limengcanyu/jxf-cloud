@@ -1,4 +1,4 @@
-# rock-cloud
+# athena-cloud
 
 ![build](https://github.com/limengcanyu/jxf-cloud/actions/workflows/maven.yml/badge.svg?branch=2025.1.x)
 
@@ -25,6 +25,7 @@ athena-service-parent/       业务服务构建基线：聚合 common 与 compon
 common/                      公共模块：不含业务逻辑，不封装中间件
   athena-common-core         常量、Result、异常、POI/UUID、ThreadContext
   athena-common-web          Servlet 公共 Web 能力：全局异常、拦截器、过滤器、线程池
+                             另含共享配置 athena-common.yml
   athena-common-security     JWT 签发与验签，Servlet 与 Reactive 通用
 components/                  组件模块：一个中间件一个 jar，引入即生效
   athena-component-monitoring  actuator + Prometheus 指标端点
@@ -55,6 +56,30 @@ examples/                    示例工程，默认不参与构建，需 -Pexampl
 业务服务统一继承 `athena-service-parent`，只需声明自己特有的组件依赖（如 `athena-component-mybatis-plus`、`athena-component-seata`）。
 
 库模块与组件模块默认关闭 `spring-boot-maven-plugin` 的 `repackage`，只有可运行服务显式设置 `spring-boot.repackage.skip=false`。
+
+## 配置分层
+
+配置分三处，职责不重叠：
+
+| 位置 | 内容 | 作用范围 |
+| --- | --- | --- |
+| `common/athena-common-web/src/main/resources/athena-common.yml` | 日志格式、actuator 暴露面、OpenFeign 超时与拦截器 | 依赖 `athena-common-web` 的服务，显式引入后生效 |
+| 各服务 `application.yml` | 服务名、端口、数据源、日志文件名 | 只影响该服务 |
+| 各服务 `application-<profile>.yml` | 注册中心地址、路由、DEV 日志级别 | 对应 profile 激活时 |
+
+共享配置通过 `spring.config.import: classpath:athena-common.yml` 显式引入，不再依赖 `common` profile：
+
+```yaml
+spring:
+  profiles:
+    active: dev,eureka-client
+  config:
+    import: classpath:athena-common.yml
+```
+
+引入的文件优先级低于服务自己的 `application.yml`，服务可以就地覆盖任何一项。共享配置里只允许放安全默认值（例如 `com.spring.cloud` 用 `INFO`），DEBUG 这类本地调试项放在 `application-dev.yml`。
+
+网关是 WebFlux 应用，不依赖 `athena-common-web`，它的基线配置直接写在 `platform/athena-gateway/src/main/resources/application.yml`。
 
 构建 profile：
 

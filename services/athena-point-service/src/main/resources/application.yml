@@ -2,7 +2,9 @@ spring:
   application:
     name: spring-cloud-point-service
   profiles:
-    active: common,dev,eureka-client,seata
+    active: dev,eureka-client,seata
+  config:
+    import: classpath:athena-common.yml
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/seata_point?serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
     driver-class-name: com.mysql.cj.jdbc.Driver
