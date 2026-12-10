@@ -31,6 +31,7 @@ components/                  组件模块：一个中间件一个 jar，引入�
   athena-component-monitoring  actuator + Prometheus 指标端点
   athena-component-mybatis-plus / -seata / -registry-client
   athena-component-idempotent  @Idempotent 接口幂等：参数去重 / 一次性令牌，依赖 Redis
+  athena-component-ratelimit   @RateLimit 接口限流：Redis Lua 令牌桶，多实例共享额度
 extensions/                  按需组件：目前没有服务依赖，默认不构建
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch

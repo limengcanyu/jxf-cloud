@@ -42,6 +42,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `IdempotentIntegrationTest`（athena-component-idempotent）用 Testcontainers 启动 `redis:7.4-alpine`，随机端口跑真实 HTTP：同参数两次提交断言 200/409、令牌只能用一次、TTL 过期后重新放行；`RedisIdempotentStoreTest` 用同一镜像验证 `SETNX` 并发唯一与 `DEL` 消费。
 
+`RateLimitIntegrationTest`（athena-component-ratelimit）同样用 Testcontainers 起 `redis:7.4-alpine`，跑真实 HTTP：同维度 3 次 200、第 4 次 429，不同维度互不影响，等待一秒后令牌补充重新放行；`RedisRateLimitStoreTest` 验证 Lua 令牌桶在 20 线程并发下成功次数恰好等于桶容量。
+
 `GatewayRoutingIntegrationTest`（gateway）不依赖 Docker：用 JDK 自带 `HttpServer` 起一个下游桩服务，`@DynamicPropertySource` 注入两条测试路由，跑通「白名单直通 / 缺 token 返回 401 / token 无效返回 401 / token 有效时用 claims 覆盖客户端伪造的身份头」四类链路，断言的是网关真实经 Netty 转发后的下游请求头，因此能覆盖 `AuthGlobalFilter` 与路由配置本身。
 
 断言原则：集成测试跑真实 HTTP，单元测试用 `WebTestClient`/MockMvc 直连；两者都不能用「只要不抛异常」当通过标准。

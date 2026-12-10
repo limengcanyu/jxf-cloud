@@ -30,6 +30,7 @@
         <module>components/athena-component-seata</module>
         <module>components/athena-component-registry-client</module>
         <module>components/athena-component-idempotent</module>
+        <module>components/athena-component-ratelimit</module>
         <!-- 其余组件见 extensions/，用 -Pextensions 构建 -->
         <!-- 平台组件 -->
         <module>platform/athena-gateway</module>
