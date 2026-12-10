@@ -4,6 +4,14 @@ server:
 spring:
   application:
     name: spring-cloud-order-service
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+    producer:
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      acks: all
+      properties:
+        enable.idempotence: true
   cloud:
     openfeign:
       # 开启 Feign 熔断：配合 athena-component-circuitbreaker，降级走 fallbackFactory
@@ -24,6 +32,18 @@ logging:
     name: "${LOG_PATH:./logs}/spring-cloud-order-service.log"
   level:
     io.seata: debug
+
+athena:
+  # 下单成功后把 order.created 写进本地消息表，由可靠消息组件投递到 Kafka
+  order:
+    event:
+      enabled: true
+      topic: order.created
+  reliable-message:
+    dispatch-interval: 5s
+    kafka:
+      # 必须小于 lock-timeout(60s)：否则 SENDING 会被别的实例当僵死任务回收，导致重复投递
+      send-timeout: 5s
 
 seata:
   tx-service-group: default_tx_group # 事务分组配置（在v1.5之后默认值为default_tx_group）

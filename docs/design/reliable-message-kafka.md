@@ -24,7 +24,7 @@
 | 复用现有 `extensions/athena-component-kafka` | 它是 demo：topic 写死成 `string-topic`、副本数写死 3、`@KafkaListener` 固定监听三个示例 topic、序列化用 `Object`、还依赖 `spring-boot-starter-web` 与 `spring-cloud-starter-stream-kafka`。往里加东西等于给 demo 续命 |
 | 写在业务服务里 | 每个服务复制一遍，语义各自漂移 |
 
-新建 `extensions/athena-component-reliable-message-kafka`，只依赖 `athena-component-reliable-message`（拿 `MessageSender` / `OutboxMessage` / `MessageDeduplicator`）和 `spring-kafka`，不带任何 web 依赖。
+新建 `components/athena-component-reliable-message-kafka`，只依赖 `athena-component-reliable-message`（拿 `MessageSender` / `OutboxMessage` / `MessageDeduplicator`）和 `spring-kafka`，不带任何 web 依赖。
 
 ## 3. 发送侧：`KafkaMessageSender`
 
@@ -133,7 +133,7 @@ topic 的 `DefaultErrorHandler` 与死信 topic 属于业务侧 Kafka 配置，�
 
 ## 7. 改动清单（预估）
 
-- 新增模块 `extensions/athena-component-reliable-message-kafka`：`KafkaMessageSender`、`ReliableKafkaListener`、`ReliableMessageHandler`、`ReliableMessageKafkaProperties`、`ReliableMessageKafkaAutoConfiguration`（发送侧）、`ReliableMessageKafkaConsumerAutoConfiguration`（消费侧）、`AutoConfiguration.imports`。生产者参数不落代码、不出样例文件，写在 `README.md` 的配置说明里。
+- 新增模块 `components/athena-component-reliable-message-kafka`：`KafkaMessageSender`、`ReliableKafkaListener`、`ReliableMessageHandler`、`ReliableMessageKafkaProperties`、`ReliableMessageKafkaAutoConfiguration`（发送侧）、`ReliableMessageKafkaConsumerAutoConfiguration`（消费侧）、`AutoConfiguration.imports`。生产者参数不落代码、不出样例文件，写在 `README.md` 的配置说明里。
 - `extensions/pom.xml` 注册新模块（extensions 聚合）。
 - 文档：本篇、`docs/design/README.md` 索引与「还没做的」、`TESTING.md` 登记集成测试、`README.md` 工程结构加一行。
 

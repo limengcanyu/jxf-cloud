@@ -33,6 +33,7 @@
         <module>components/athena-component-ratelimit</module>
         <module>components/athena-component-circuitbreaker</module>
         <module>components/athena-component-reliable-message</module>
+        <module>components/athena-component-reliable-message-kafka</module>
         <!-- 其余组件见 extensions/，用 -Pextensions 构建 -->
         <!-- 平台组件 -->
         <module>platform/athena-gateway</module>

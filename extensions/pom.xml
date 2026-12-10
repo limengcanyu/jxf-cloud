@@ -23,6 +23,5 @@
         <module>athena-component-mongodb</module>
         <module>athena-component-elasticsearch</module>
         <module>athena-component-circuitbreaker-sentinel</module>
-        <module>athena-component-reliable-message-kafka</module>
     </modules>
 </project>

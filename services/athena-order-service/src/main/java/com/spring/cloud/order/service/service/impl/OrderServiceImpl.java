@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.order.service.entity.Order;
+import com.spring.cloud.order.service.event.OrderEventPublisher;
 import com.spring.cloud.order.service.feign.PointFeignClient;
 import com.spring.cloud.order.service.feign.StockFeignClient;
 import com.spring.cloud.order.service.mapper.OrderMapper;
@@ -36,6 +37,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Autowired
     private OrderMapper orderMapper;
 
+    /**
+     * 可选：可靠消息组件关掉时这里为 null，下单不受影响。
+     */
+    @Autowired(required = false)
+    private OrderEventPublisher orderEventPublisher;
+
     @GlobalTransactional
     @Transactional(rollbackFor = Exception.class)
     @Override
@@ -43,7 +50,9 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         BigDecimal orderMoney = new BigDecimal(count).multiply(new BigDecimal(5));
         Order order = new Order().setUserId(userId).setCommodityCode(commodityCode).setCount(count).setMoney(orderMoney);
         orderMapper.insert(order);
-        return requireSuccess(stockFeignClient.deduct(commodityCode, count));
+        Result result = requireSuccess(stockFeignClient.deduct(commodityCode, count));
+        publishOrderCreated(order);
+        return result;
     }
 
     @GlobalTransactional
@@ -53,7 +62,19 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         BigDecimal orderMoney = new BigDecimal(count).multiply(new BigDecimal(5));
         Order order = new Order().setUserId(userId).setCommodityCode(pointCode).setCount(count).setMoney(orderMoney);
         orderMapper.insert(order);
-        return requireSuccess(pointFeignClient.increase(pointCode, count));
+        Result result = requireSuccess(pointFeignClient.increase(pointCode, count));
+        publishOrderCreated(order);
+        return result;
+    }
+
+    /**
+     * 事件与订单写在同一个本地事务里：下游失败时 {@link #requireSuccess} 已抛异常，
+     * 这里根本走不到，outbox 那行 INSERT 与订单一起回滚。
+     */
+    private void publishOrderCreated(Order order) {
+        if (orderEventPublisher != null) {
+            orderEventPublisher.orderCreated(order);
+        }
     }
 
     /**

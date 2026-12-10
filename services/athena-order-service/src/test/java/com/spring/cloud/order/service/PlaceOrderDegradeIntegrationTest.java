@@ -54,6 +54,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "seata.enabled=false",
         "spring.cloud.openfeign.circuitbreaker.enabled=true",
         "athena.circuitbreaker.minimum-number-of-calls=2",
+        "athena.reliable-message.enabled=false",
+        "athena.order.event.enabled=false",
         "athena.circuitbreaker.sliding-window-size=4",
         "logging.file.name=target/logs/order-degrade-test.log"
 })
@@ -93,10 +95,13 @@ class PlaceOrderDegradeIntegrationTest {
         registry.add("stock.service.url", () -> stubUri);
     }
 
+    /**
+     * 容器交给 Testcontainers 的 Ryuk 在 JVM 退出时回收：提前 stop 容器会让已缓存上下文里的
+     * 连接池一直报 Communications link failure，日志噪音盖住真正的失败。
+     */
     @AfterAll
-    static void tearDown() {
+    static void stopStub() {
         STOCK.stop(0);
-        MYSQL.stop();
     }
 
     @Test

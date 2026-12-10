@@ -41,6 +41,20 @@
 			<artifactId>athena-component-circuitbreaker</artifactId>
 		</dependency>
 
+		<!-- 可靠消息：下单成功后把 order.created 写进本地消息表，再投递到 Kafka -->
+		<dependency>
+			<groupId>org.athena</groupId>
+			<artifactId>athena-component-reliable-message</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.athena</groupId>
+			<artifactId>athena-component-reliable-message-kafka</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-kafka</artifactId>
+		</dependency>
+
 		<!-- 真实链路集成测试：mysql:8.4 容器存放订单表 -->
 		<dependency>
 			<groupId>com.mysql</groupId>
@@ -63,6 +77,13 @@
 		<dependency>
 			<groupId>org.testcontainers</groupId>
 			<artifactId>testcontainers-mysql</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<!-- 下单 → outbox → Kafka 的端到端测试 -->
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-kafka</artifactId>
 			<scope>test</scope>
 		</dependency>
 

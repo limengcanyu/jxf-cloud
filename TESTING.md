@@ -50,6 +50,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PlaceOrderDegradeIntegrationTest`（athena-order-service）把熔断接到真实业务链路上：Testcontainers 起 `mysql:8.4` 并加载 `docs/sql/order.sql`，JDK `HttpServer` 冒充库存服务，`@SpringBootTest(RANDOM_PORT)` 走完 HTTP → Controller → Service → Feign。库存正常时下单 200 且订单落库；库存连续 500 时前两次各打一次下游（`minimum-number-of-calls=2`）后熔断打开，第三次返回 503「下游服务已熔断」、下游命中次数不再增长、订单条数回到调用前。两个用例间通过 `CircuitBreakerRegistry` 重置熔断器，避免前一个用例的记录污染滑动窗口。
 
+`OrderCreatedKafkaIntegrationTest`（athena-order-service）把「下单 → 事件」串到真实中间件上：Testcontainers 起 `mysql:8.4`（`order.sql` + `reliable-message.sql` 同库）与 `apache/kafka:3.9.1`，JDK `HttpServer` 冒充库存服务，`@SpringBootTest(RANDOM_PORT)` 下单 200 后轮询 outbox 状态到 `SENT`，再用原生 `KafkaConsumer` 拉记录，断言 key 与 `athena-message-id` 头都是 `order-created:{订单id}`，payload 里的 userId/commodityCode/count/money 与订单一致、且不夹带订单内部状态。`PlaceOrderDegradeIntegrationTest` 显式 `athena.reliable-message.enabled=false`，保持「只测熔断」的定位。两个用例都只停自己的库存桩，容器交给 Testcontainers 回收——提前 `stop` 容器会让已缓存上下文里的连接池持续报 `Communications link failure`，把真正的失败盖住。
+
 `OutboxAdminEndpointTest`（athena-component-reliable-message）在真实 MySQL 上验死信重投的字段语义：`FAILED` 重投后 `retry_count=0`、`owner` 与 `last_error` 清空、`next_retry_at` 不晚于当前，紧接着用真实 `OutboxDispatcher` 投一次，断言状态到 `SENT`、Sender 收到——只改状态没被投出去不算通过。`OutboxAdminHttpTest` / `OutboxAdminHttpDisabledTest` 起随机端口的真实 Tomcat，验 `/actuator/outbox` 的 200 与默认 404（`admin.enabled` 不开即使 exposure 里写了 `outbox` 也不可达）。`ReliableMessageAdminAutoConfigurationTest` 用 `FilteredClassLoader` 分别隐藏 actuator 与 micrometer 包，验「缺依赖时静默跳过」。
 
 `GatewayRateLimitIntegrationTest`（gateway）用 Testcontainers 起 `redis:7.4-alpine`，把桶调成 `replenish-rate=1`、`burst-capacity=2`，经真实 Netty 连发 3 次：前两次 200、第三次 429 且响应体是 `Result{code:"429"}`、带 `Retry-After`；`GatewayRateLimitFilterTest` 覆盖维度选择与 fail-open，不需要容器。

@@ -34,11 +34,11 @@ components/                  组件模块：一个中间件一个 jar，引入�
   athena-component-ratelimit   @RateLimit 接口限流：Redis Lua 令牌桶，多实例共享额度
   athena-component-circuitbreaker 熔断降级（resilience4j）：默认策略 + 统一 Result 降级
   athena-component-reliable-message 可靠消息：本地消息表 + 定时投递 + 消费去重，不绑定具体 MQ
+  athena-component-reliable-message-kafka 可靠消息 × Kafka 桥接：发送阻塞等 ack，消费按消息头去重
 extensions/                  按需组件：目前没有服务依赖，默认不构建
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch
   athena-component-circuitbreaker-sentinel 熔断降级（Sentinel）：静态规则注册，与上者互斥
-  athena-component-reliable-message-kafka 可靠消息 × Kafka 桥接：发送阻塞等 ack，消费按消息头去重
 platform/                    平台组件：对外只暴露一个入口
   athena-gateway             网关：路由 + 鉴权 + 用户/IP 维度限流
   athena-eureka-server       注册中心
@@ -151,6 +151,8 @@ openssl rsa -in jwt_private.pem -pubout -outform DER | base64 | tr -d '\n'      
 order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）。
 
 order 调用 stock / point 的 Feign 客户端挂了 `fallbackFactory`，下游 5xx 或超时按熔断组件策略降级：熔断打开返回 `503 下游服务已熔断，请稍后重试`，调用超时返回 `504`，其它异常返回 `503 下游服务暂不可用，请稍后重试`。降级由 `OrderServiceImpl` 转成 `ApiException`，本地订单事务随之回滚，不会出现「库存没扣、订单留下」。
+
+下单成功后会往 `order.created` 发一条事件：`OrderServiceImpl` 在库存/积分调用成功之后，把事件写进本地消息表 `athena_outbox_message`（与订单同一个事务），再由可靠消息组件投递到 Kafka；事件 key 是 `order-created:{订单id}`，payload 是 `OrderCreatedEvent` 的 JSON。Kafka 不可用不影响下单成功，消息会留在表里按退避重试。order-service 需要先执行 `docs/sql/order.sql` 与 `docs/sql/reliable-message.sql`。
 
 熔断默认策略（`athena.circuitbreaker.*`）：失败率 50%、最小调用 10 次、滑动窗口 20、打开 10s、超时 3s。本地要缩短演示时间可临时调小 `minimum-number-of-calls` 与 `sliding-window-size`。`Result` 需要保留无参构造（`@NoArgsConstructor`），否则 Feign 侧 Jackson 反序列化会失败并被当成下游异常处理。
 
