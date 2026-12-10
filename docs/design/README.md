@@ -1,0 +1,52 @@
+# 组件设计文档索引
+
+本轮梳理的六件能力都遵循同一个套路：**一个 jar 引入即生效 → 注解声明式使用 → 失败策略显式（fail-open / fail-closed）→ 统一 `Result` 报错 → 集成测试跑真实中间件**。本页只做索引与横向对照，细节看各篇。
+
+| 能力 | 模块 | 使用方式 | 配置前缀 | 依赖中间件 | 失败策略 | 报错 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 接口幂等 | `components/athena-component-idempotent` | `@Idempotent(key=..., type=PARAM\|TOKEN)` | `athena.idempotent` | Redis | fail-closed（拿不到 Redis 就拒绝） | 409 |
+| 接口限流 | `components/athena-component-ratelimit` | `@RateLimit(permits=..., burst=..., key=...)` | `athena.ratelimit` | Redis | fail-open（Redis 异常放行） | 429 |
+| 熔断降级（默认） | `components/athena-component-circuitbreaker` | `@FeignClient(fallbackFactory=...)` / `ResultFallbackFactory` | `athena.circuitbreaker` | 无 | 快速失败 | 503 / 504 |
+| 熔断降级（可选） | `extensions/athena-component-circuitbreaker-sentinel` | 同上，规则静态注册 | `athena.circuitbreaker` | 无 | 快速失败 | 503 / 504 |
+| 可靠消息 | `components/athena-component-reliable-message` | `MessagePublisher.publish(...)` 与业务事务同库 | `athena.reliable-message` | 关系库（outbox 表） | 至少一次投递 + 消费去重 | 业务不感知 |
+| 网关限流 | `platform/athena-gateway` | 全局过滤器，路由自动生效 | `athena.gateway.ratelimit` | Redis | fail-open | 429 + `Retry-After` |
+
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)。
+
+## 执行顺序与叠加关系
+
+同一个接口同时挂幂等和限流时，切面顺序是限流 → 幂等 → 业务（`RateLimitAspect` 为 `HIGHEST_PRECEDENCE + 50`，`IdempotentAspect` 为 `+ 100`）。即先判断「这个租户/接口是不是超配额」，再判断「这次请求是不是重复」。这样超量请求不会白占一次幂等 key，重复请求也不会白扣一个令牌。
+
+两者都在事务切面之外，被拒绝的请求不会先占一个数据库连接。
+
+熔断作用在 Feign 客户端上，和上面两个切面不在一条链路上：它保护的是「本服务调用下游」的那一跳，降级结果最终由业务代码决定怎么处理——order 的做法是把非成功 `Result` 转成 `ApiException` 让本地事务回滚。
+
+## 熔断实现二选一
+
+`athena.circuitbreaker.*` 只允许一个实现生效。同时引入 resilience4j 版和 Sentinel 版时，`CircuitBreakerConflictGuard` 在启动阶段直接失败并提示该删哪个依赖，避免「两个都装、实际只有一个在工作」这种线上难查的状态。
+
+Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默认不引入。
+
+## 测试覆盖
+
+| 模块 | 用例数 | 覆盖重点 |
+| --- | --- | --- |
+| idempotent | 23 | 参数去重、令牌一次性、TTL、并发 `SETNX` 唯一性、Redis 故障 fail-closed |
+| ratelimit | 20 | 令牌桶补充、维度隔离、429 响应体、fail-open、Lua 并发额度精确 |
+| circuitbreaker（resilience4j） | 10 | 默认策略、配置覆盖、冲突守卫、真实 Feign + HTTP 桩触发熔断 |
+| circuitbreaker（sentinel） | 10 | 规则注册、`BlockException` 映射、冲突守卫 |
+| reliable-message | 26 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重 |
+| gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
+| order-service | 5 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游 |
+
+集成测试统一用 Testcontainers（`mysql:8.4`、`redis:7.4-alpine`）或 JDK `HttpServer` 桩，跑真实 HTTP；断言的是中间件/下游的真实状态，不用 mock 顶替。详细范式见仓库根目录 `TESTING.md`。
+
+## 建表脚本
+
+`docs/sql/reliable-message.sql`（outbox + 消费去重表）、`docs/sql/user.sql`、`docs/sql/order.sql`。服务不自动建表，测试与部署都复用这些脚本，避免 DDL 两份漂移。
+
+## 还没做的
+
+- 死信重投管理端点：目前死信只落库标记，重投要手工改状态。下一步按「设计文档 → 开发 → 测试 → 验收」补一个受保护的运维接口。
+- 消费去重表归档：`(consumer, message_id)` 会持续增长，需要定期清理窗口外的记录。
+- 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。

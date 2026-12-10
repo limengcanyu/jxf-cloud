@@ -61,6 +61,8 @@ Dockerfile                   通用运行时镜像，任意服务的 -execute.ja
 - 服务之间禁止在 pom 里互相依赖，跨服务调用走 OpenFeign 接口（如 order → stock/point）。
 - `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
 
+组件怎么用、配置怎么写、测试覆盖到哪，见 `docs/design/README.md`（组件索引）与各篇设计文档。
+
 业务服务统一继承 `athena-service-parent`，只需声明自己特有的组件依赖（如 `athena-component-mybatis-plus`、`athena-component-seata`）。
 
 库模块与组件模块默认关闭 `spring-boot-maven-plugin` 的 `repackage`，只有可运行服务显式设置 `spring-boot.repackage.skip=false`。
