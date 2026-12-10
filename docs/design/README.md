@@ -11,7 +11,7 @@
 | 可靠消息 | `components/athena-component-reliable-message` | `MessagePublisher.publish(...)` 与业务事务同库；死信走 `/actuator/outbox` 重投 | `athena.reliable-message` | 关系库（outbox 表） | 至少一次投递 + 消费去重 | 业务不感知 |
 | 网关限流 | `platform/athena-gateway` | 全局过滤器，路由自动生效 | `athena.gateway.ratelimit` | Redis | fail-open | 429 + `Retry-After` |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)。
 
 ## 执行顺序与叠加关系
 
@@ -48,5 +48,5 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 ## 还没做的
 
 - 消费去重表归档：`(consumer, message_id)` 会持续增长，需要定期清理窗口外的记录。
-- 真实 MQ 的 `MessageSender` 示例：组件只给了 `LoggingMessageSender`，接 Kafka / RocketMQ 的实现在各服务侧，尚未提供样例。
+- RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补。
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。
