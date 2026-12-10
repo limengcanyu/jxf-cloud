@@ -10,7 +10,13 @@ import java.sql.ResultSet;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -23,6 +29,11 @@ import java.util.regex.Pattern;
 public class JdbcOutboxStore implements OutboxStore {
 
     private static final Pattern SAFE_TABLE_NAME = Pattern.compile("[A-Za-z0-9_]+");
+
+    /**
+     * 单次重投与死信摘要的条数上限，防止一条 curl 把所有死信一次性放回队列。
+     */
+    private static final int MAX_REPLAY_BATCH = 200;
 
     private static final String COLUMNS = "id, message_id, topic, payload, status, owner, retry_count, "
             + "next_retry_at, last_error, created_at, updated_at";
@@ -130,6 +141,53 @@ public class JdbcOutboxStore implements OutboxStore {
         List<OutboxMessage> found = jdbcTemplate.query("SELECT " + COLUMNS + " FROM " + table + " WHERE message_id = ?",
                 ROW_MAPPER, messageId);
         return found.stream().findFirst();
+    }
+
+    @Override
+    public Map<OutboxStatus, Long> countByStatus() {
+        Map<OutboxStatus, Long> counts = new EnumMap<>(OutboxStatus.class);
+        for (OutboxStatus status : OutboxStatus.values()) {
+            counts.put(status, 0L);
+        }
+        jdbcTemplate.query("SELECT status, COUNT(*) AS total FROM " + table + " GROUP BY status",
+                rs -> {
+                    counts.put(OutboxStatus.valueOf(rs.getString("status")), rs.getLong("total"));
+                });
+        return counts;
+    }
+
+    @Override
+    public List<OutboxMessage> findDead(int limit) {
+        int safeLimit = Math.max(1, Math.min(limit, MAX_REPLAY_BATCH));
+        return jdbcTemplate.query("SELECT " + COLUMNS + " FROM " + table
+                + " WHERE status = 'FAILED' ORDER BY updated_at DESC, id DESC LIMIT ?", ROW_MAPPER, safeLimit);
+    }
+
+    @Override
+    public int replayDead(Collection<String> messageIds, Instant now) {
+        if (messageIds == null || messageIds.isEmpty()) {
+            return 0;
+        }
+        List<String> ids = messageIds.stream()
+                .filter(Objects::nonNull)
+                .map(String::trim)
+                .filter(id -> !id.isEmpty())
+                .distinct()
+                .limit(MAX_REPLAY_BATCH)
+                .toList();
+        if (ids.isEmpty()) {
+            return 0;
+        }
+        String placeholders = String.join(",", Collections.nCopies(ids.size(), "?"));
+        Timestamp nowTs = Timestamp.from(now);
+        List<Object> args = new ArrayList<>(ids.size() + 2);
+        args.add(nowTs);
+        args.add(nowTs);
+        args.addAll(ids);
+        return jdbcTemplate.update("UPDATE " + table
+                + " SET status = 'PENDING', retry_count = 0, next_retry_at = ?, owner = NULL, last_error = NULL,"
+                + " updated_at = ? WHERE status = 'FAILED' AND message_id IN (" + placeholders + ")",
+                args.toArray());
     }
 
     private static Instant toInstant(Timestamp timestamp) {

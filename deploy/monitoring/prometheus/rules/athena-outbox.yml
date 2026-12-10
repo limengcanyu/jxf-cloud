@@ -1,0 +1,22 @@
+# 本地消息表（outbox）的可观测性告警，指标来自 athena.outbox.* 两个 Gauge。
+# 注意：Prometheus 把点号转成下划线，athena.outbox.dead → athena_outbox_dead。
+groups:
+  - name: athena-outbox
+    rules:
+      - alert: AthenaOutboxDeadLetters
+        expr: sum(athena_outbox_dead) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "本地消息表出现死信"
+          description: "死信 {{ $value }} 条已持续 30 分钟，需人工确认后重投：POST /actuator/outbox {\"replayAllDead\":true}"
+
+      - alert: AthenaOutboxBacklog
+        expr: sum(athena_outbox_pending) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "本地消息表积压"
+          description: "待投递 {{ $value }} 条已持续 10 分钟，检查 MessageSender 与下游 MQ 是否可用"

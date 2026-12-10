@@ -60,6 +60,11 @@ public class ReliableMessageProperties {
      */
     private String instanceId;
 
+    /**
+     * 死信重投管理端点配置。
+     */
+    private Admin admin = new Admin();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -138,5 +143,58 @@ public class ReliableMessageProperties {
 
     public void setInstanceId(String instanceId) {
         this.instanceId = instanceId;
+    }
+
+    public Admin getAdmin() {
+        return admin;
+    }
+
+    public void setAdmin(Admin admin) {
+        this.admin = admin;
+    }
+
+    /**
+     * 管理端点默认关闭：重投是运维动作，装上组件不等于把入口打开。
+     */
+    public static class Admin {
+
+        /**
+         * 是否装配 {@code /actuator/outbox} 端点。
+         */
+        private boolean enabled = false;
+
+        /**
+         * 概览里返回的死信摘要条数，超过 200 按 200 处理。
+         */
+        private int deadLetterLimit = 20;
+
+        /**
+         * 一次 {@code replayAllDead} 最多放回队列的条数。
+         */
+        private int replayLimit = 50;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public int getDeadLetterLimit() {
+            return deadLetterLimit;
+        }
+
+        public void setDeadLetterLimit(int deadLetterLimit) {
+            this.deadLetterLimit = deadLetterLimit;
+        }
+
+        public int getReplayLimit() {
+            return replayLimit;
+        }
+
+        public void setReplayLimit(int replayLimit) {
+            this.replayLimit = replayLimit;
+        }
     }
 }

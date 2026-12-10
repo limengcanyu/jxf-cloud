@@ -8,7 +8,7 @@
 | 接口限流 | `components/athena-component-ratelimit` | `@RateLimit(permits=..., burst=..., key=...)` | `athena.ratelimit` | Redis | fail-open（Redis 异常放行） | 429 |
 | 熔断降级（默认） | `components/athena-component-circuitbreaker` | `@FeignClient(fallbackFactory=...)` / `ResultFallbackFactory` | `athena.circuitbreaker` | 无 | 快速失败 | 503 / 504 |
 | 熔断降级（可选） | `extensions/athena-component-circuitbreaker-sentinel` | 同上，规则静态注册 | `athena.circuitbreaker` | 无 | 快速失败 | 503 / 504 |
-| 可靠消息 | `components/athena-component-reliable-message` | `MessagePublisher.publish(...)` 与业务事务同库 | `athena.reliable-message` | 关系库（outbox 表） | 至少一次投递 + 消费去重 | 业务不感知 |
+| 可靠消息 | `components/athena-component-reliable-message` | `MessagePublisher.publish(...)` 与业务事务同库；死信走 `/actuator/outbox` 重投 | `athena.reliable-message` | 关系库（outbox 表） | 至少一次投递 + 消费去重 | 业务不感知 |
 | 网关限流 | `platform/athena-gateway` | 全局过滤器，路由自动生效 | `athena.gateway.ratelimit` | Redis | fail-open | 429 + `Retry-After` |
 
 对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)。
@@ -35,7 +35,7 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | ratelimit | 20 | 令牌桶补充、维度隔离、429 响应体、fail-open、Lua 并发额度精确 |
 | circuitbreaker（resilience4j） | 10 | 默认策略、配置覆盖、冲突守卫、真实 Feign + HTTP 桩触发熔断 |
 | circuitbreaker（sentinel） | 10 | 规则注册、`BlockException` 映射、冲突守卫 |
-| reliable-message | 26 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重 |
+| reliable-message | 42 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重、死信重投与告警指标（含真实 actuator HTTP） |
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 5 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游 |
 
@@ -47,6 +47,6 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 
 ## 还没做的
 
-- 死信重投管理端点：目前死信只落库标记，重投要手工改状态。下一步按「设计文档 → 开发 → 测试 → 验收」补一个受保护的运维接口。
 - 消费去重表归档：`(consumer, message_id)` 会持续增长，需要定期清理窗口外的记录。
+- 真实 MQ 的 `MessageSender` 示例：组件只给了 `LoggingMessageSender`，接 Kafka / RocketMQ 的实现在各服务侧，尚未提供样例。
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。

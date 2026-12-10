@@ -219,7 +219,7 @@ id 定为 `outbox`，最终路径 `/actuator/outbox`。
 **写**（`@WriteOperation`，POST `/actuator/outbox`）
 
 ```json
-{"messageIds": ["ord-20261210-0007", "ord-20261210-0008"]}
+{"messageIds": "ord-20261210-0007,ord-20261210-0008"}
 ```
 
 也可以按条数批量捞：
@@ -228,7 +228,11 @@ id 定为 `outbox`，最终路径 `/actuator/outbox`。
 {"replayAllDead": true, "limit": 50}
 ```
 
+`messageIds` 用逗号分隔而不是数组：actuator 的写操作参数按「一个参数一个值」绑定，数组需要额外自定义转换器；逗号分隔在 `curl` 和 JMX 下都直接可用。业务侧生成消息 ID 时已限定不含逗号。
+
 两种写法互斥，同时传 `messageIds` 与 `replayAllDead` 直接拒绝，避免「以为只重投三条、实际全表重投」。
+
+参数在 Boot 4 里必须标 `org.springframework.lang.Nullable` 才是可选的——actuator 用 `Nullness.forParameter` 判断必填，不标就要求三个参数全部出现在请求里，否则 400 `Missing parameters`。这一点在实现时踩过，写在这里免得后来的改动把注解删掉。
 
 返回 `{"requested": 2, "replayed": 2}`。`replayed < requested` 表示命中的记录已不是 `FAILED`（比如别人先重投了），不算错误。
 
@@ -288,7 +292,9 @@ Actuator 端点默认没有业务用户上下文，硬造一个「操作人」�
 | --- | --- |
 | `Map<OutboxStatus, Long> countByStatus()` | 读端点统计 |
 | `List<OutboxMessage> findDead(int limit)` | 读端点死信摘要，按 `updated_at` 倒序 |
-| `int replayDead(Collection<String> messageIds, Instant now)` / `int replayAllDead(int limit, Instant now)` | 重投，返回实际影响行数 |
+| `int replayDead(Collection<String> messageIds, Instant now)` | 重投，返回实际影响行数 |
+
+端点没有单独的 `replayAllDead` 存储方法：批量重投由端点先 `findDead(limit)` 取 messageId 再交给 `replayDead`，这样「requested / replayed」两个数字语义一致（`requested` 是本次捞到的条数，`replayed` 是真正放回队列的条数）。
 
 `OutboxStore` 是 SPI。为了不让外部自实现编译不过，这三个方法在接口里声明为 `default`，默认抛 `UnsupportedOperationException`，由 `JdbcOutboxStore` 覆盖提供真实实现。端点捕获该异常后返回 `{"supported": false}`，语义是「你的存储实现还不支持管理端点」，而不是 500。
 
@@ -296,12 +302,14 @@ Actuator 端点默认没有业务用户上下文，硬造一个「操作人」�
 
 | 测试类 | 覆盖点 |
 | --- | --- |
-| `OutboxAdminEndpointTest` | Testcontainers MySQL：造 1 条 `FAILED` → 读端点统计正确、摘要含该条且不含 `payload`；按 `messageId` 重投 → 状态 `PENDING`、`retry_count=0`、`owner` 与 `last_error` 为 null、`next_retry_at` 不晚于当前；紧接着 `dispatchOnce` 能把它投成 `SENT`；重复重投返回 `replayed=0` 且状态不变；`replayAllDead` 只动 `FAILED`，`PENDING`/`SENT` 不受影响；同时传两种参数被拒绝 |
-| `OutboxAdminAutoConfigurationTest` | `ApplicationContextRunner`：`admin.enabled=false` 无端点 Bean；`=true` 且 classpath 有 actuator 时装配；无 actuator 类时静默跳过不报错 |
-| `OutboxMetricsTest` | `SimpleMeterRegistry` + 假 Store：`athena.outbox.dead`、`athena.outbox.pending` 数值与 `countByStatus()` 一致；缓存窗口内重复读不再查库 |
-| 既有 26 个用例 | 必须保持全绿，重投不改变原有状态机 |
+| `OutboxAdminEndpointTest` | Testcontainers MySQL：造 1 条 `FAILED` → 读端点统计正确、摘要含该条且不含 `payload`；按 `messageId` 重投 → 状态 `PENDING`、`retry_count=0`、`owner` 与 `last_error` 为 null、`next_retry_at` 不晚于当前；紧接着 `dispatchOnce` 能把它投成 `SENT`；重复重投返回 `replayed=0` 且状态不变；`replayAllDead` 只动 `FAILED`，`PENDING`/`SENT` 不受影响；参数互斥与缺参被拒绝；存储实现不支持时降级为 `supported=false` |
+| `ReliableMessageAdminAutoConfigurationTest` | `ApplicationContextRunner`：默认无端点 Bean；`admin.enabled=true` 装配；`FilteredClassLoader` 隐藏 actuator 包时静默跳过；有/无 Micrometer 时指标的注册与跳过 |
+| `OutboxMetricsTest` | `SimpleMeterRegistry` + 假 Store：两个 Gauge 数值与 `countByStatus()` 一致；缓存窗口内只查一次库；TTL 过期后重查；存储不支持时恒为 0 |
+| `OutboxAdminHttpTest` | 真实 Tomcat + 真实 actuator：`GET /actuator/outbox` 返回 200 且响应体不含 `payload`；`POST` 带 `{"messageIds":"http-dead"}` 后库里状态变 `PENDING` |
+| `OutboxAdminHttpDisabledTest` | 即使 `exposure.include` 写了 `outbox`，`admin.enabled` 默认 false 时该路径仍是 404 |
+| 既有 26 个用例 | 保持全绿，重投不改变原有状态机 |
 
-HTTP 层不重复测：`/actuator/outbox` 的请求映射、参数绑定、JSON 编解码由 actuator 自身保证，我们只测端点对象的语义与 SQL 效果。真要在服务里验，一次手工 `curl` 即可，不写进 CI。
+HTTP 层不测「actuator 自己怎么映射路由」，但「端点有没有真的挂上去」必须起容器验一次：路径拼错、exposure 名字写错、参数绑定规则变化，都只有真实 HTTP 才暴露。上面两个 HTTP 用例就是为这个加的。
 
 验收标准：
 
@@ -312,10 +320,10 @@ HTTP 层不重复测：`/actuator/outbox` 的请求映射、参数绑定、JSON 
 
 ### 10.9 改动清单（预估）
 
-- `components/athena-component-reliable-message`：新增 `admin/OutboxAdminEndpoint.java`、`admin/OutboxAdminProperties.java`（或复用 `ReliableMessageProperties` 加 `admin` 子配置）、`OutboxStore` 三个 default 方法、`JdbcOutboxStore` 实现、自动装配条件；`pom.xml` 加 `spring-boot-actuator` 与 `micrometer-core`（均 optional）。
-- `deploy/monitoring/`：Prometheus 抓取规则加两条死信/积压告警。
+- `components/athena-component-reliable-message`：新增 `admin/OutboxAdminEndpoint.java`、`metrics/OutboxMetrics.java`，`ReliableMessageProperties` 加 `admin` 子配置（`enabled` / `dead-letter-limit` / `replay-limit`），`OutboxStore` 加三个 `default` 方法，`JdbcOutboxStore` 实现；`pom.xml` 加 `spring-boot-actuator`、`micrometer-core`（optional）与测试期 `spring-boot-starter-web`、`spring-boot-starter-actuator`。
+- `deploy/monitoring/prometheus`：新增 `rules/athena-outbox.yml`（死信 30 分钟、积压 10 分钟两条告警），`prometheus.yml` 加 `rule_files`。
 - 网关：**不改**，理由见 10.6 第 3 点。
-- 文档：本节、第 9 节、`docs/design/README.md` 的「还没做的」条目。
+- 文档：本节、第 9 节、`docs/design/README.md`、`TESTING.md`。
 
 ### 10.10 不做的事
 

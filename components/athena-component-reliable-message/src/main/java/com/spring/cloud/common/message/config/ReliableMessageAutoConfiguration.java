@@ -1,11 +1,13 @@
 package com.spring.cloud.common.message.config;
 
+import com.spring.cloud.common.message.admin.OutboxAdminEndpoint;
 import com.spring.cloud.common.message.consumer.JdbcMessageDeduplicator;
 import com.spring.cloud.common.message.consumer.MessageDeduplicator;
 import com.spring.cloud.common.message.consumer.ReliableMessageConsumer;
 import com.spring.cloud.common.message.core.OutboxDispatchScheduler;
 import com.spring.cloud.common.message.core.OutboxDispatcher;
 import com.spring.cloud.common.message.core.OutboxMessagePublisher;
+import com.spring.cloud.common.message.metrics.OutboxMetrics;
 import com.spring.cloud.common.message.store.JdbcOutboxStore;
 import com.spring.cloud.common.message.store.OutboxStore;
 import com.spring.cloud.common.message.transport.LoggingMessageSender;
@@ -19,6 +21,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -26,6 +29,7 @@ import org.springframework.util.StringUtils;
 
 import javax.sql.DataSource;
 import java.net.InetAddress;
+import java.time.Duration;
 import java.util.UUID;
 
 /**
@@ -88,6 +92,39 @@ public class ReliableMessageAutoConfiguration {
     @ConditionalOnMissingBean
     public ReliableMessageConsumer reliableMessageConsumer(MessageDeduplicator messageDeduplicator) {
         return new ReliableMessageConsumer(messageDeduplicator);
+    }
+
+    /**
+     * 死信管理端点：默认关闭，要显式打开 {@code athena.reliable-message.admin.enabled}。
+     * <p>
+     * {@code @ConditionalOnClass} 用类名判断，没装 actuator 的服务不会因为引用了
+     * {@link OutboxAdminEndpoint} 而启动失败；至于有没有 web 容器暴露它，由 actuator 自己决定，
+     * 组件不额外限定 Web 类型——本模块不依赖任何 web starter。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.endpoint.annotation.Endpoint")
+    @ConditionalOnProperty(prefix = "athena.reliable-message.admin", name = "enabled", havingValue = "true")
+    static class OutboxAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxAdminEndpoint outboxAdminEndpoint(OutboxStore outboxStore, ReliableMessageProperties properties) {
+            return new OutboxAdminEndpoint(outboxStore, properties);
+        }
+    }
+
+    /**
+     * 死信与积压指标：只要 classpath 有 Micrometer 就注册，不需要额外开关。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+    static class OutboxMetricsConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxMetrics outboxMetrics(OutboxStore outboxStore) {
+            return new OutboxMetrics(outboxStore, Duration.ofSeconds(5));
+        }
     }
 
     private static String resolveInstanceId(ReliableMessageProperties properties) {
