@@ -4,6 +4,11 @@ server:
 spring:
   application:
     name: spring-cloud-order-service
+  cloud:
+    openfeign:
+      # 开启 Feign 熔断：配合 athena-component-circuitbreaker，降级走 fallbackFactory
+      circuitbreaker:
+        enabled: true
   profiles:
     active: dev,eureka-client,seata
   config:

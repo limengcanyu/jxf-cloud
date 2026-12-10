@@ -1,6 +1,7 @@
 package com.spring.cloud.order.service.controller;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.order.service.service.OrderService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -56,9 +57,8 @@ public class OrderController {
      * @return
      */
     @RequestMapping("/placeOrder/commit")
-    public Boolean placeOrderCommit() {
-        orderService.placeOrder("1", "product-1", 1);
-        return true;
+    public Result placeOrderCommit() {
+        return orderService.placeOrder("1", "product-1", 1);
     }
 
     /**
@@ -67,16 +67,14 @@ public class OrderController {
      * @return
      */
     @RequestMapping("/placeOrder/rollback")
-    public Boolean placeOrderRollback() {
+    public Result placeOrderRollback() {
         // product-2 扣库存时模拟了一个业务异常,
-        orderService.placeOrder("1", "product-2", 1);
-        return true;
+        return orderService.placeOrder("1", "product-2", 1);
     }
 
     @RequestMapping("/placeOrder")
-    public Boolean placeOrder(String userId, String commodityCode, Integer count) {
-        orderService.placeOrder(userId, commodityCode, count);
-        return true;
+    public Result placeOrder(String userId, String commodityCode, Integer count) {
+        return orderService.placeOrder(userId, commodityCode, count);
     }
 
     /**
@@ -85,9 +83,8 @@ public class OrderController {
      * @return
      */
     @RequestMapping("/placePoint/commit")
-    public Boolean placePointCommit() {
-        orderService.placePoint("1", "point-1", 1);
-        return true;
+    public Result placePointCommit() {
+        return orderService.placePoint("1", "point-1", 1);
     }
 
     /**
@@ -96,10 +93,9 @@ public class OrderController {
      * @return
      */
     @RequestMapping("/placePoint/rollback")
-    public Boolean placePointRollback() {
+    public Result placePointRollback() {
         // point-2 扣库存时模拟了一个业务异常,
-        orderService.placePoint("1", "point-2", 1);
-        return true;
+        return orderService.placePoint("1", "point-2", 1);
     }
 
 }

@@ -144,6 +144,38 @@ IllegalStateException: 同一服务只能引入一个熔断实现，检测到 re
 
 ## 9. 后续衔接
 
-- 熔断接上真实调用链：order → stock 的 Feign 客户端加 `fallbackFactory`，是下一轮的收尾工作，需要 MySQL + Nacos 环境，单独立项。
-- 网关层限流（`RequestRateLimiter`）仍待做，与熔断互不影响。
-- 可靠消息（outbox + 定时投递 + 消费幂等）是最后一个组件，会复用幂等组件的 `IdempotentStore`。
+- 网关层限流已在本轮之后落地：不用 Gateway 自带 `RequestRateLimiter`，改为自研响应式全局过滤器（见 `docs/design/ratelimit.md` 第 10 节），与熔断互不影响。
+- 可靠消息（outbox + 定时投递 + 消费幂等）已落地（见 `docs/design/reliable-message.md`）。
+- 熔断打开时只做「快速失败 + 统一文案」，没有本地缓存兜底；后续如需读侧兜底，在 `ResultFallbackFactory` 之外单独提供降级数据源，不写进工厂里。
+
+## 10. 熔断接真实调用链（已实现）
+
+上一轮只验证了组件自身在桩服务上的行为；本轮把它接到 order → stock / point 的真实业务调用上。
+
+**改造点**
+
+| 位置 | 改动 |
+| --- | --- |
+| `StockFeignClient` / `PointFeignClient` | 返回值 `Boolean` → `Result`；`@FeignClient` 显式挂 `fallbackFactory = StockFallbackFactory.class` / `PointFallbackFactory.class`，`url` 用 `${stock.service.url:}` 等等价占位，本地无注册中心也能跑 |
+| `StockFallbackFactory` / `PointFallbackFactory` | `@Component` 继承 `ResultFallbackFactory<T>`，`fallback()` 直接返回 `degrade(cause)`，熔断 503 / 超时 504 文案统一由组件产出 |
+| `StockController` / `PointController` | 接口返回 `Result`，与服务端统一响应体一致，Feign 解码不再依赖裸 `Boolean` |
+| `OrderServiceImpl` | 新增 `requireSuccess(Result)`：`code` 非 `"0"` 或为 null 时抛 `ApiException(503, code, message)`，让降级与本地订单事务回滚在同一个事务边界内完成 |
+| `OrderController` | 五个下单接口统一返回 `Result` |
+| `application.yml` | `spring.cloud.openfeign.circuitbreaker.enabled: true` |
+
+**`Result` 必须可反序列化**
+
+`Result` 原先只有 `@Builder @Data`，Lombok 只生成全参构造，Jackson 反序列化时报
+`DecodeException: Type definition error: [simple type, class com.spring.cloud.common.dto.Result]`，
+Feign 侧表现为「下游返回 200 也走 fallback」。补 `@NoArgsConstructor` / `@AllArgsConstructor` 后修复，序列化格式不变，对既有接口契约无影响。
+
+**契约影响**
+
+stock / point 的 `/deduct`、`/increase` 返回体由 `true`/`false` 变为 `Result{code:"0",data:true}`。当前调用方只有 order-service，已同步改造；外部若直连这两个接口需按 `Result` 解析。
+
+**验收用例**（`PlaceOrderDegradeIntegrationTest`）
+
+- 真实 MySQL（Testcontainers `mysql:8.4` + `docs/sql/order.sql`）+ JDK `HttpServer` 冒充库存服务，`@SpringBootTest(RANDOM_PORT)` 走完整 HTTP → Controller → Service → Feign 链路。
+- 用例一：库存正常，下单 200、`code="0"`、订单落库 1 条。
+- 用例二：库存连续 500，前两次各打一次下游（`minimum-number-of-calls=2`）后熔断打开，第三次返回 503 + 「下游服务已熔断」，下游命中次数不再增长，订单条数回到调用前（事务回滚）。
+- 两个用例之间调用 `CircuitBreakerRegistry` 重置熔断器，避免前一个用例的调用记录污染滑动窗口。

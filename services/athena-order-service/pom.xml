@@ -35,6 +35,37 @@
 			<artifactId>athena-component-seata</artifactId>
 					</dependency>
 
+		<!-- 熔断降级：order → stock / point 的 Feign 调用带 fallbackFactory -->
+		<dependency>
+			<groupId>org.athena</groupId>
+			<artifactId>athena-component-circuitbreaker</artifactId>
+		</dependency>
+
+		<!-- 真实链路集成测试：mysql:8.4 容器存放订单表 -->
+		<dependency>
+			<groupId>com.mysql</groupId>
+			<artifactId>mysql-connector-j</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-junit-jupiter</artifactId>
+			<scope>test</scope>
+		</dependency>
+
+		<dependency>
+			<groupId>org.testcontainers</groupId>
+			<artifactId>testcontainers-mysql</artifactId>
+			<scope>test</scope>
+		</dependency>
+
 		<dependency>
 			<groupId>org.springdoc</groupId>
 			<artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>

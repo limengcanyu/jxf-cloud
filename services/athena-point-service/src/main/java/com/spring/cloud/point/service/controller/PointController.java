@@ -1,5 +1,6 @@
 package com.spring.cloud.point.service.controller;
 
+import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.point.service.service.PointService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,10 +32,10 @@ public class PointController {
      * @return
      */
     @GetMapping(path = "/increase")
-    public Boolean increase(String pointCode, Integer count) {
+    public Result increase(String pointCode, Integer count) {
         log.debug("PointController deduct pointCode: {} count: {} ......", pointCode, count);
         pointService.increase(pointCode, count);
-        return true;
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok").data(true).build();
     }
 
 }

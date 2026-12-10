@@ -1,5 +1,6 @@
 package com.spring.cloud.stock.service.controller;
 
+import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.stock.service.service.StockService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -31,10 +32,10 @@ public class StockController {
      * @return
      */
     @GetMapping(path = "/deduct")
-    public Boolean deduct(String commodityCode, Integer count) {
+    public Result deduct(String commodityCode, Integer count) {
         log.debug("StockController deduct ......");
         stockService.deduct(commodityCode, count);
-        return true;
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok").data(true).build();
     }
 
 }

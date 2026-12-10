@@ -125,6 +125,14 @@ openssl pkcs8 -topk8 -nocrypt -in jwt_private.pem -outform DER | base64 | tr -d 
 openssl rsa -in jwt_private.pem -pubout -outform DER | base64 | tr -d '\n'             # JWT_PUBLIC_KEY
 ```
 
+## 下单链路与熔断降级
+
+order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）。
+
+order 调用 stock / point 的 Feign 客户端挂了 `fallbackFactory`，下游 5xx 或超时按熔断组件策略降级：熔断打开返回 `503 下游服务已熔断，请稍后重试`，调用超时返回 `504`，其它异常返回 `503 下游服务暂不可用，请稍后重试`。降级由 `OrderServiceImpl` 转成 `ApiException`，本地订单事务随之回滚，不会出现「库存没扣、订单留下」。
+
+熔断默认策略（`athena.circuitbreaker.*`）：失败率 50%、最小调用 10 次、滑动窗口 20、打开 10s、超时 3s。本地要缩短演示时间可临时调小 `minimum-number-of-calls` 与 `sliding-window-size`。`Result` 需要保留无参构造（`@NoArgsConstructor`），否则 Feign 侧 Jackson 反序列化会失败并被当成下游异常处理。
+
 ## spring-cloud-eureka-server
 
 http://localhost:8761
