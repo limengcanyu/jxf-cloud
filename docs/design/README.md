@@ -15,7 +15,7 @@
 | 订单事件消费（账务） | `services/athena-point-service` | 同上；入账走 `PointService.creditOnce` | `point.order-consumer` | Kafka + 关系库（去重表 + 积分流水） | 异常 rethrow，靠流水唯一键幂等 | 业务不感知 |
 | 积分对账 | `services/athena-point-service` | `athena.point.reconcile.enabled=true` 后定时跑，只读比对 | `athena.point.reconcile` | 关系库（两条聚合 SQL） | 单轮异常只记日志，不自动修复 | 不一致走 ERROR 日志 + Prometheus 告警 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)。
 
 ## 执行顺序与叠加关系
 
@@ -64,6 +64,6 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 
 - 消费去重表归档已实现（`archive.enabled`，默认关闭），但只做删除、不做归档到历史表；保留窗口需要按各业务「重复入账」的容忍度单独调。
 - 消费侧已接 `alert-service`（通知日志）与 `point-service`（积分入账）；但通知没有真正的发送渠道（邮件/短信/webhook），`placePoint` 演示路径仍走同步 Feign；积分只做加分，扣减/过期/冻结没做。
-- 积分对账只报告不修复（无审计、无法判断该信谁）；发现不一致后的人工调账流程尚未做。
+- 积分对账只报告不修复（无审计、无法判断该信谁）；人工调账接口与 `point_adjust` 审计表已设计（`point-adjust.md`），代码待落地。
 - RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补。
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。
