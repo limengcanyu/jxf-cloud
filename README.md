@@ -17,22 +17,40 @@
 
 ## 工程结构
 
-| 目录 | 说明 |
-| --- | --- |
-| `athena-bom` | 版本 BOM，`dependencyManagement` 的唯一来源 |
-| `athena-lib-core` | 与 Web 无关的基础能力：常量、`Result`、异常、工具类 |
-| `athena-lib-security` | JWT 签发与验签，Servlet 与 Reactive 通用 |
-| `athena-lib-web` | Servlet 公共 Web 能力：全局异常、过滤器、拦截器、线程池、`application-common.yml` |
-| `athena-service-parent` | Servlet 业务服务基线：lib-web、注册中心客户端、Feign、actuator、devtools |
-| `athena-common-*` | 按中间件拆分的 starter（redis、mybatis-plus、seata、kafka 等） |
-| `athena-gateway` / `athena-eureka-server` / `athena-admin-server` | 基础设施与入口 |
-| `athena-api-docs` | Springdoc 文档聚合，`http://localhost:8061/doc.html` |
-| `athena-user-service`、`athena-order-service`、`athena-stock-service`、`athena-point-service`、`athena-alert-service` | 业务服务 |
-| `examples/` | 示例工程，默认不参与构建，需 `-Pexamples` 启用 |
+模块按职责分四层存放，依赖方向只能自上而下：`common` ← `components` ← `services`。
 
-业务服务统一继承 `athena-service-parent`，只需声明自己特有的依赖（如 `athena-common-mybatis-plus`、`athena-common-seata`）。
+```
+athena-bom/                  版本基线，dependencyManagement 的唯一来源
+common/                      公共模块：不含业务逻辑，不封装中间件
+  athena-common-core         常量、Result、异常、POI/UUID、ThreadContext
+  athena-common-web          Servlet 公共 Web 能力：全局异常、拦截器、过滤器、线程池
+  athena-common-security     JWT 签发与验签，Servlet 与 Reactive 通用
+  athena-service-parent      Servlet 业务服务基线（公共模块依赖 + 打包约定）
+components/                  组件模块：一个中间件一个 jar，引入即生效
+  athena-component-mybatis-plus / -redis / -seata / -registry-client
+  athena-component-kafka / -rabbitmq / -rocketmq / -mongodb / -elasticsearch
+  athena-component-circuitbreaker-resilience4j / -sentinel
+platform/                    平台组件：对外只暴露一个入口
+  athena-gateway             网关：路由 + 鉴权
+  athena-eureka-server       注册中心
+  athena-api-docs            Springdoc 文档聚合，http://localhost:8061/doc.html
+services/                    业务服务
+  athena-user-service / -order-service / -stock-service / -point-service
+monitor/                     监控与告警
+  athena-admin-server        Spring Boot Admin
+  athena-alert-service       接收 Grafana 告警 webhook
+examples/                    示例工程，默认不参与构建，需 -Pexamples 启用
+```
 
-库模块默认关闭 `spring-boot-maven-plugin` 的 `repackage`，只有可运行服务显式设置 `spring-boot.repackage.skip=false`。
+依赖约束：
+
+- `common` 不依赖 `components`，`components` 不依赖 `services`，反向依赖一律不允许。
+- 服务之间禁止在 pom 里互相依赖，跨服务调用走 OpenFeign 接口（如 order → stock/point）。
+- `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
+
+业务服务统一继承 `athena-service-parent`，只需声明自己特有的组件依赖（如 `athena-component-mybatis-plus`、`athena-component-seata`）。
+
+库模块与组件模块默认关闭 `spring-boot-maven-plugin` 的 `repackage`，只有可运行服务显式设置 `spring-boot.repackage.skip=false`。
 
 ## 运行前置条件
 

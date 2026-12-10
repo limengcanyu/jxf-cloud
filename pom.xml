@@ -18,30 +18,35 @@
 
     <modules>
         <module>athena-bom</module>
-        <module>athena-admin-server</module>
-        <module>athena-alert-service</module>
-        <module>athena-lib-core</module>
-        <module>athena-lib-security</module>
-        <module>athena-lib-web</module>
-        <module>athena-service-parent</module>
-        <module>athena-common-circuitbreaker-resilience4j</module>
-        <module>athena-common-circuitbreaker-sentinel</module>
-        <module>athena-common-elasticsearch</module>
-        <module>athena-common-kafka</module>
-        <module>athena-common-mongodb</module>
-        <module>athena-common-mybatis-plus</module>
-        <module>athena-common-rabbitmq</module>
-        <module>athena-common-redis</module>
-        <module>athena-common-register-client</module>
-        <module>athena-common-rocketmq</module>
-        <module>athena-common-seata</module>
-        <module>athena-eureka-server</module>
-        <module>athena-gateway</module>
-        <module>athena-api-docs</module>
-        <module>athena-order-service</module>
-        <module>athena-point-service</module>
-        <module>athena-stock-service</module>
-        <module>athena-user-service</module>
+        <!-- 公共模块 -->
+        <module>common/athena-common-core</module>
+        <module>common/athena-common-web</module>
+        <module>common/athena-common-security</module>
+        <module>common/athena-service-parent</module>
+        <!-- 组件模块 -->
+        <module>components/athena-component-mybatis-plus</module>
+        <module>components/athena-component-redis</module>
+        <module>components/athena-component-seata</module>
+        <module>components/athena-component-registry-client</module>
+        <module>components/athena-component-kafka</module>
+        <module>components/athena-component-rabbitmq</module>
+        <module>components/athena-component-rocketmq</module>
+        <module>components/athena-component-mongodb</module>
+        <module>components/athena-component-elasticsearch</module>
+        <module>components/athena-component-circuitbreaker-resilience4j</module>
+        <module>components/athena-component-circuitbreaker-sentinel</module>
+        <!-- 平台组件 -->
+        <module>platform/athena-gateway</module>
+        <module>platform/athena-eureka-server</module>
+        <module>platform/athena-api-docs</module>
+        <!-- 业务服务 -->
+        <module>services/athena-user-service</module>
+        <module>services/athena-order-service</module>
+        <module>services/athena-stock-service</module>
+        <module>services/athena-point-service</module>
+        <!-- 监控与告警 -->
+        <module>monitor/athena-admin-server</module>
+        <module>monitor/athena-alert-service</module>
     </modules>
 
     <properties>

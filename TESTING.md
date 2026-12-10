@@ -27,8 +27,8 @@
 mvn test
 
 # 单模块
-mvn -pl athena-lib-web test
-mvn -pl athena-order-service test
+mvn -pl :athena-common-web test   # 按 artifactId 选模块，路径分组不影响
+mvn -pl :athena-order-service test
 ```
 
 Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使用 `-Dmaven.test.skip=true`。
@@ -57,9 +57,9 @@ export DB_HOST=127.0.0.1 DB_PORT=13306 DB_USERNAME=root DB_PASSWORD=root
 export JWT_PRIVATE_KEY=... JWT_PUBLIC_KEY=...   # 同上，Base64 单行
 export LOG_PATH=/tmp/athena-logs
 
-java -jar athena-eureka-server/target/*-execute.jar &
-java -jar athena-user-service/target/*-execute.jar &
-java -jar athena-gateway/target/*-execute.jar &
+java -jar platform/athena-eureka-server/target/*-execute.jar &
+java -jar services/athena-user-service/target/*-execute.jar &
+java -jar platform/athena-gateway/target/*-execute.jar &
 
 curl -X POST http://localhost:8091/user/login -H 'Content-Type: application/json' \
   -d '{"username":"admin","password":"123456","tenantId":"T000001"}'
