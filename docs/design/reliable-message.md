@@ -329,4 +329,91 @@ HTTP 层不测「actuator 自己怎么映射路由」，但「端点有没有真
 
 - 不做定时自动重投死信。死信意味着下游已经连续失败 5 次，自动重投只会把同样的问题再演一遍，必须有人的判断。
 - 不做消息内容编辑后再重投。改 payload 等于伪造一条新消息，语义上应走业务补偿接口。
-- 不做消费去重表清理，那是独立的一件事。
+- 不做消费去重表清理——它在本篇第 11 节单独设计，因为它有「清理本身会削弱去重」的特殊语义，不适合混在管理端点里。
+
+## 11. 消费去重表归档（设计）
+
+### 11.1 问题
+
+`athena_consumed_message` 每消费一条消息就插一行，只增不减。下单、积分这类服务一天几万条很常见，一年就是千万级，直接影响两件事：
+
+- 唯一索引 `uk_consumer_message` 变大，每次 `INSERT` 的冲突检测变慢，消费延迟上升；
+- 全量 `SELECT`/备份耗时增长，`mysqldump` 和从库延迟都跟着涨。
+
+### 11.2 关键约束：删掉的键不再去重
+
+这是这件事唯一需要想清楚的地方：**去重表是「最近一段时间见过哪些消息」的窗口，不是永久账本**。删掉一行，等于宣布「这条消息如果再出现，就当新消息处理」。所以保留窗口不能短于消息可能被重投的最长间隔：
+
+| 重投来源 | 最长间隔 |
+| --- | --- |
+| Kafka 消费失败后客户端重试 | 分钟级（`DefaultErrorHandler` 的退避） |
+| 消费组 rebalance 导致的重复投递 | 分钟级 |
+| 人工从 DLT / 死信重新投递 | **小时级到天级，取决于运维节奏** |
+| outbox 死信重投（`/actuator/outbox`） | 同上 |
+
+因此默认保留 **7 天**，而不是 1 小时。窗口太短会把「人工补投」变成重复入账；窗口太长表照样膨胀。7 天是这两者的折中，需要按业务对「重复入账」的容忍度调。
+
+### 11.3 方案：按时间分批删，跟随投递器的时间语义
+
+```sql
+DELETE FROM athena_consumed_message WHERE consumed_at < ? LIMIT 1000
+```
+
+一轮最多删 `max-batches × batch-limit` 行（默认 20 × 1000 = 2 万），删不满一批就提前结束。理由：
+
+- **不带 LIMIT 的 DELETE 会锁住大范围行**，长事务把从库延迟和 binlog 一起推高；分批删除每批几百毫秒，主从都可接受。
+- **不按主键区间删**。`id` 连续但 `consumed_at` 不保证单调（并发写入、时钟回拨），按时间条件更贴近语义；代价是需要一个 `consumed_at` 索引。
+- **不建分区、不做定时任务框架**。`SmartLifecycle` + 单线程调度已经够用，与 `OutboxDispatchScheduler` 同一套路，不额外引入 `@EnableScheduling` 或 XXL-Job。
+
+删除条件是 `consumed_at < now - retention`，与 `OutboxDispatcher` 的退避、`lock-timeout` 一样，时间一律来自应用侧 `Instant`，不依赖数据库 `NOW()`——多实例时钟漂移时行为仍可解释。
+
+### 11.4 索引与存量升级
+
+`docs/sql/reliable-message.sql` 给去重表补 `KEY idx_consumed_at (consumed_at)`。新环境建表即带索引；**存量环境不会自动加**，需要执行一次：
+
+```sql
+ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
+```
+
+没有这个索引时 `DELETE ... WHERE consumed_at < ? LIMIT ?` 会全表扫描，第一批就要几秒。脚本保持 `CREATE TABLE IF NOT EXISTS` 不变，避免把「自动改线上表结构」做成组件的默认行为。
+
+### 11.5 配置项
+
+| 配置 | 默认 | 说明 |
+| --- | --- | --- |
+| `athena.reliable-message.archive.enabled` | `false` | 归档会删数据，默认关闭，显式打开 |
+| `archive.retention` | `7d` | 保留窗口，短于人工补投的最长间隔就会重复入账 |
+| `archive.interval` | `1h` | 扫描间隔 |
+| `archive.batch-limit` | `1000` | 单批删除行数 |
+| `archive.max-batches` | `20` | 单轮最多批数，防积压时一轮跑太久 |
+
+默认关闭的理由和死信端点一致：**删数据是运维动作**，装上组件不等于同意删。打开后每轮最多删 2 万行，积压再大也是分摊到多个小时里慢慢消化。
+
+### 11.6 可观测
+
+每轮删除数大于 0 时记一条 INFO（`表名 / cutoff / 删除行数`），异常记 ERROR 并且不让线程死掉。没有加 Micrometer 计数器：一个清理任务真正要看的信号是「有没有在删、删除是否失败」，日志 + 告警规则足够；为它引一条指标要额外在调度器里嵌 Micrometer 依赖，而本模块的 Micrometer 一直是可选依赖。
+
+### 11.7 测试与验收
+
+| 测试类 | 覆盖点 |
+| --- | --- |
+| `ConsumedMessageArchiverTest` | 真实 MySQL：只删窗口外的行，窗口内的行不动；返回删除行数；超过单批大小时分多批删完；`max-batches` 上限生效（一轮不会删超）；删掉的键再次 `markConsumed` 返回 true（把「归档＝窗口滑动」这个语义钉死） |
+| `ConsumedMessageArchiveAutoConfigurationTest` | `ApplicationContextRunner`：默认不装配归档器与调度器；`archive.enabled=true` 时都装配；`retention` / `interval` 正确绑定 |
+
+验收标准：
+
+1. 归档器在真实 MySQL 上行为正确，且**默认配置下不会装配**（`enabled=false`）。
+2. `max-batches × batch-limit` 是单轮删除上限，积压不会让一轮跑成分钟级长事务。
+3. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
+
+### 11.8 改动清单（预估）
+
+- `components/athena-component-reliable-message`：新增 `consumer/ConsumedMessageArchiver.java`、`consumer/ConsumedMessageArchiveScheduler.java`；`ReliableMessageProperties` 加 `archive` 子配置；`ReliableMessageAutoConfiguration` 加一个 `@ConditionalOnProperty` 的嵌套装配块；`JdbcMessageDeduplicator` 抽出表名校验供归档器复用。
+- `docs/sql/reliable-message.sql` 补 `idx_consumed_at`。
+- 文档：本节、`docs/design/README.md`「还没做的」、`TESTING.md`。
+
+### 11.9 不做的事
+
+- 不做「归档到历史表」：去重只需要近期窗口，历史行没有任何查询价值，搬走只是换张表继续膨胀。
+- 不做按分区 drop：MySQL 分区表需要主键包含分区键，会改动现有主键结构与所有查询，收益不抵成本。
+- 不动 outbox 表：已投递的 outbox 记录是审计线索，清理策略应由业务决定（例如只保留 30 天 `SENT`），不放进这个「消费侧」组件。
