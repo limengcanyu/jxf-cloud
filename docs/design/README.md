@@ -36,7 +36,7 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | ratelimit | 20 | 令牌桶补充、维度隔离、429 响应体、fail-open、Lua 并发额度精确 |
 | circuitbreaker（resilience4j） | 10 | 默认策略、配置覆盖、冲突守卫、真实 Feign + HTTP 桩触发熔断 |
 | circuitbreaker（sentinel） | 10 | 规则注册、`BlockException` 映射、冲突守卫 |
-| reliable-message | 42 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重、死信重投与告警指标（含真实 actuator HTTP） |
+| reliable-message | 49 | 事务内落库、`SKIP LOCKED` 并发抢占、指数退避、死信、消费去重、死信重投与告警指标（含真实 actuator HTTP）、去重表分批归档 |
 | reliable-message-kafka | 16 | 阻塞等 ack、消息头去重、异常 rethrow、装配顺序（顶掉默认日志投递）、真实 Kafka + MySQL 端到端 |
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 5 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游 |
@@ -47,8 +47,16 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 
 `docs/sql/reliable-message.sql`（outbox + 消费去重表）、`docs/sql/user.sql`、`docs/sql/order.sql`。服务不自动建表，测试与部署都复用这些脚本，避免 DDL 两份漂移。
 
+去重表带 `idx_consumed_at` 索引（归档按时间分批删时要它）。**存量环境不会自动加索引**，需要手工执行一次：
+
+```sql
+ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
+```
+
+归档默认关闭，打开方式是 `athena.reliable-message.archive.enabled=true`（`retention` 默认 7 天）；打开后窗口外的去重键会被删除，等于这些消息再出现时按新消息处理。
+
 ## 还没做的
 
-- 消费去重表归档：`(consumer, message_id)` 会持续增长，需要定期清理窗口外的记录。
+- 消费去重表归档已实现（`archive.enabled`，默认关闭），但只做删除、不做归档到历史表；保留窗口需要按各业务「重复入账」的容忍度单独调。
 - RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补；Kafka 桥接也未接进具体服务，`order-service` 仍用日志投递。
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。

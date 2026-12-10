@@ -24,5 +24,6 @@ CREATE TABLE IF NOT EXISTS athena_consumed_message
     consumer    VARCHAR(128) NOT NULL COMMENT '消费方标识，通常是服务名+处理器名',
     message_id  VARCHAR(64)  NOT NULL COMMENT '消息唯一 ID',
     consumed_at DATETIME(3)  NOT NULL,
-    UNIQUE KEY uk_consumer_message (consumer, message_id)
+    UNIQUE KEY uk_consumer_message (consumer, message_id),
+    KEY idx_consumed_at (consumed_at)
 ) COMMENT '消费去重表';

@@ -58,6 +58,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `KafkaReliableMessageIntegrationTest`（athena-component-reliable-message-kafka）用 Testcontainers 起 `apache/kafka:3.9.1` 与 `mysql:8.4`，建表同样读 `docs/sql/reliable-message.sql`：`OutboxMessagePublisher.publish` 后 `dispatchOnce` 断言 `sent=1`、库中 `SENT`；不用 Spring 容器，直接拿原生 `KafkaConsumer` 拉记录，断言 key、`athena-message-id` 头与 payload；再拿这条记录喂 `ReliableKafkaListener`，第一次返回 true、第二次 false，去重表恰好一行。另一个用例把 producer 指向不可达地址（`max.block.ms`/`delivery.timeout.ms` 压到 1s），断言 `dispatchOnce` 记为 `retried=1`、库里仍是 `PENDING` 且 `retry_count=1`——发送失败绝不能被标成 `SENT`。装配侧由 `ReliableMessageKafkaAutoConfigurationTest` 覆盖，其中一条专门验「与 core 同时装配时 `MessageSender` 实际是 `KafkaMessageSender`」，钉住两个 `@ConditionalOnMissingBean` 的先后顺序。
 
+`ConsumedMessageArchiverTest`（athena-component-reliable-message）在真实 MySQL 上验去重表归档：只删 `consumed_at` 早于保留窗口的行、窗口内一行不动；积压 5 条而单批 2 条时分多批删完；`max-batches=1` 时一轮只删一批（钉住「单轮总量有上限」）；同样重要的是语义用例——归档后同一个 `(consumer, message_id)` 再次 `markConsumed` 返回 true，说明去重表是滑动窗口而不是永久账本。`ConsumedMessageArchiveAutoConfigurationTest` 验默认不装配、`archive.enabled=true` 才装配，且 `retention`/`interval`/批大小绑定正确。
+
 断言原则：集成测试跑真实 HTTP，单元测试用 `WebTestClient`/MockMvc 直连；两者都不能用「只要不抛异常」当通过标准。
 
 ### 本地联调冒烟（可选）

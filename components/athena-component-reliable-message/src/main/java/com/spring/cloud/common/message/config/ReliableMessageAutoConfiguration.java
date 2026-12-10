@@ -1,6 +1,8 @@
 package com.spring.cloud.common.message.config;
 
 import com.spring.cloud.common.message.admin.OutboxAdminEndpoint;
+import com.spring.cloud.common.message.consumer.ConsumedMessageArchiveScheduler;
+import com.spring.cloud.common.message.consumer.ConsumedMessageArchiver;
 import com.spring.cloud.common.message.consumer.JdbcMessageDeduplicator;
 import com.spring.cloud.common.message.consumer.MessageDeduplicator;
 import com.spring.cloud.common.message.consumer.ReliableMessageConsumer;
@@ -110,6 +112,32 @@ public class ReliableMessageAutoConfiguration {
         @ConditionalOnMissingBean
         OutboxAdminEndpoint outboxAdminEndpoint(OutboxStore outboxStore, ReliableMessageProperties properties) {
             return new OutboxAdminEndpoint(outboxStore, properties);
+        }
+    }
+
+    /**
+     * 消费去重表归档：默认关闭。打开会按 {@code retention} 删窗口外的行，删掉的键不再去重。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "athena.reliable-message.archive", name = "enabled", havingValue = "true")
+    static class ConsumedMessageArchiveConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        ConsumedMessageArchiver consumedMessageArchiver(JdbcTemplate jdbcTemplate,
+                                                        ReliableMessageProperties properties) {
+            ReliableMessageProperties.Archive archive = properties.getArchive();
+            return new ConsumedMessageArchiver(jdbcTemplate, properties.getConsumedTable(),
+                    archive.getBatchLimit(), archive.getMaxBatches());
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        ConsumedMessageArchiveScheduler consumedMessageArchiveScheduler(ConsumedMessageArchiver archiver,
+                                                                        ReliableMessageProperties properties) {
+            ReliableMessageProperties.Archive archive = properties.getArchive();
+            return new ConsumedMessageArchiveScheduler(archiver, archive.getRetention(),
+                    archive.getInterval().toMillis());
         }
     }
 

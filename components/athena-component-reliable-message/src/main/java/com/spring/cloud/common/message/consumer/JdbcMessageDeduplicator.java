@@ -21,11 +21,18 @@ public class JdbcMessageDeduplicator implements MessageDeduplicator {
     private final String table;
 
     public JdbcMessageDeduplicator(JdbcTemplate jdbcTemplate, String table) {
+        this.jdbcTemplate = jdbcTemplate;
+        this.table = requireSafeTable(table);
+    }
+
+    /**
+     * 表名会拼进 SQL，只能放字母数字下划线；归档器复用同一份校验。
+     */
+    public static String requireSafeTable(String table) {
         if (table == null || !SAFE_TABLE_NAME.matcher(table).matches()) {
             throw new IllegalArgumentException("athena.reliable-message.consumed-table 不合法：" + table);
         }
-        this.jdbcTemplate = jdbcTemplate;
-        this.table = table;
+        return table;
     }
 
     @Override

@@ -146,6 +146,8 @@ deduplicator.markConsumed(consumer, messageId)
 | `dispatch-interval` | `5s` | 扫描间隔 |
 | `lock-timeout` | `60s` | `SENDING` 僵死回收阈值 |
 | `instance-id` | 主机名+随机串 | 记录在 `owner`，便于定位是哪台在投 |
+| `admin.enabled` | `false` | 是否暴露 `/actuator/outbox` |
+| `archive.enabled` | `false` | 是否启用去重表归档，见第 11 节 |
 
 ## 8. 测试与验收
 

@@ -65,6 +65,11 @@ public class ReliableMessageProperties {
      */
     private Admin admin = new Admin();
 
+    /**
+     * 消费去重表归档配置，默认关闭：删数据是运维动作。
+     */
+    private Archive archive = new Archive();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -145,6 +150,14 @@ public class ReliableMessageProperties {
         this.instanceId = instanceId;
     }
 
+    public Archive getArchive() {
+        return archive;
+    }
+
+    public void setArchive(Archive archive) {
+        this.archive = archive;
+    }
+
     public Admin getAdmin() {
         return admin;
     }
@@ -195,6 +208,77 @@ public class ReliableMessageProperties {
 
         public void setReplayLimit(int replayLimit) {
             this.replayLimit = replayLimit;
+        }
+    }
+
+    /**
+     * 消费去重表归档：只保留近期窗口，删掉的键等于不再去重。
+     */
+    public static class Archive {
+
+        /**
+         * 是否启用归档。
+         */
+        private boolean enabled = false;
+
+        /**
+         * 保留窗口，必须长于消息可能被重投的最长间隔（含人工补投）。
+         */
+        private Duration retention = Duration.ofDays(7);
+
+        /**
+         * 扫描间隔。
+         */
+        private Duration interval = Duration.ofHours(1);
+
+        /**
+         * 单批删除行数。
+         */
+        private int batchLimit = 1000;
+
+        /**
+         * 单轮最多批数，限制一轮的删除总量。
+         */
+        private int maxBatches = 20;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getRetention() {
+            return retention;
+        }
+
+        public void setRetention(Duration retention) {
+            this.retention = retention;
+        }
+
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public int getBatchLimit() {
+            return batchLimit;
+        }
+
+        public void setBatchLimit(int batchLimit) {
+            this.batchLimit = batchLimit;
+        }
+
+        public int getMaxBatches() {
+            return maxBatches;
+        }
+
+        public void setMaxBatches(int maxBatches) {
+            this.maxBatches = maxBatches;
         }
     }
 }
