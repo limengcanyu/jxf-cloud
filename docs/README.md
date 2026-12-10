@@ -12,6 +12,7 @@
 | `deploy/monitoring/` | Prometheus + Grafana 的 compose、抓取配置、看板供给 |
 | `docs/design/idempotency.md` | 幂等组件设计：KEY 规则、执行时序、失败策略、测试与验收标准 |
 | `docs/design/ratelimit.md` | 限流组件设计：令牌桶脚本、维度 KEY、fail-open 取舍、测试与验收标准 |
+| `docs/design/circuitbreaker.md` | 熔断降级设计：resilience4j 与 Sentinel 双实现、降级协议、互斥守卫、测试与验收标准 |
 | `docs/sql/user.sql` | 用户表初始化脚本（初始账号 admin/123456） |
 | `docs/troubleshooting/troubleshooting.md` | 历史问题记录（bootstrap 依赖缺失导致的报错等） |
 

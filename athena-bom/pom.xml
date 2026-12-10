@@ -71,6 +71,11 @@
                 <artifactId>athena-component-ratelimit</artifactId>
                 <version>${project.version}</version>
             </dependency>
+            <dependency>
+                <groupId>org.athena</groupId>
+                <artifactId>athena-component-circuitbreaker</artifactId>
+                <version>${project.version}</version>
+            </dependency>
             <!-- Spring Cloud 2025.1.5 (Oakwood) -->
             <dependency>
                 <groupId>org.springframework.cloud</groupId>

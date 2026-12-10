@@ -22,7 +22,6 @@
         <module>athena-component-rocketmq</module>
         <module>athena-component-mongodb</module>
         <module>athena-component-elasticsearch</module>
-        <module>athena-component-circuitbreaker-resilience4j</module>
         <module>athena-component-circuitbreaker-sentinel</module>
     </modules>
 </project>

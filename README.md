@@ -32,10 +32,11 @@ components/                  组件模块：一个中间件一个 jar，引入�
   athena-component-mybatis-plus / -seata / -registry-client
   athena-component-idempotent  @Idempotent 接口幂等：参数去重 / 一次性令牌，依赖 Redis
   athena-component-ratelimit   @RateLimit 接口限流：Redis Lua 令牌桶，多实例共享额度
+  athena-component-circuitbreaker 熔断降级（resilience4j）：默认策略 + 统一 Result 降级
 extensions/                  按需组件：目前没有服务依赖，默认不构建
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch
-  athena-component-circuitbreaker-resilience4j / -sentinel
+  athena-component-circuitbreaker-sentinel 熔断降级（Sentinel）：静态规则注册，与上者互斥
 platform/                    平台组件：对外只暴露一个入口
   athena-gateway             网关：路由 + 鉴权
   athena-eureka-server       注册中心
