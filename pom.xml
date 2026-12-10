@@ -29,6 +29,7 @@
         <module>components/athena-component-mybatis-plus</module>
         <module>components/athena-component-seata</module>
         <module>components/athena-component-registry-client</module>
+        <module>components/athena-component-idempotent</module>
         <!-- 其余组件见 extensions/，用 -Pextensions 构建 -->
         <!-- 平台组件 -->
         <module>platform/athena-gateway</module>
@@ -104,6 +105,8 @@
                 <artifactId>maven-compiler-plugin</artifactId>
                 <configuration>
                     <proc>full</proc>
+                    <!-- @Idempotent 的 SpEL 直接引用参数名，需要保留方法参数名 -->
+                    <parameters>true</parameters>
                     <annotationProcessorPaths>
                         <path>
                             <groupId>org.projectlombok</groupId>

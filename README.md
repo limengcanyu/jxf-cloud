@@ -30,6 +30,7 @@ common/                      公共模块：不含业务逻辑，不封装中间
 components/                  组件模块：一个中间件一个 jar，引入即生效
   athena-component-monitoring  actuator + Prometheus 指标端点
   athena-component-mybatis-plus / -seata / -registry-client
+  athena-component-idempotent  @Idempotent 接口幂等：参数去重 / 一次性令牌，依赖 Redis
 extensions/                  按需组件：目前没有服务依赖，默认不构建
   athena-component-redis / -kafka / -rabbitmq / -rocketmq
   athena-component-mongodb / -elasticsearch

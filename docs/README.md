@@ -10,6 +10,7 @@
 | `TESTING.md`（仓库根） | 测试范式、集成测试、本地联调冒烟、Checkstyle/Spotless |
 | `deploy/kubernetes/` | 集群部署清单与说明（当前唯一可用的 k8s 清单） |
 | `deploy/monitoring/` | Prometheus + Grafana 的 compose、抓取配置、看板供给 |
+| `docs/design/idempotency.md` | 幂等组件设计：KEY 规则、执行时序、失败策略、测试与验收标准 |
 | `docs/sql/user.sql` | 用户表初始化脚本（初始账号 admin/123456） |
 | `docs/troubleshooting/troubleshooting.md` | 历史问题记录（bootstrap 依赖缺失导致的报错等） |
 
