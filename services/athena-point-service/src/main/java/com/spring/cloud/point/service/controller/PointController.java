@@ -6,6 +6,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -36,6 +37,22 @@ public class PointController {
         log.debug("PointController deduct pointCode: {} count: {} ......", pointCode, count);
         pointService.increase(pointCode, count);
         return Result.builder().code(Result.SUCCESS_CODE).message("ok").data(true).build();
+    }
+
+    /**
+     * 查一个账户的余额与最近流水。
+     *
+     * <p>两个参数都声明成可选：缺参也走 service 校验，返回结构与业务码统一的 {@code Result}，
+     * 而不是 Spring 默认的 ProblemDetail——调用方不应该为同一个接口准备两套错误解析。
+     *
+     * @param pointCode 积分账户，必填
+     * @param limit     返回条数，默认 20，范围 1~100
+     */
+    @GetMapping(path = "/flow")
+    public Result flow(@RequestParam(value = "pointCode", required = false) String pointCode,
+                       @RequestParam(value = "limit", required = false) Integer limit) {
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok")
+                .data(pointService.flows(pointCode, limit)).build();
     }
 
 }

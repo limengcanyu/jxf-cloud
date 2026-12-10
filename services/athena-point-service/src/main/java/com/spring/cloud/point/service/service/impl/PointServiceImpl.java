@@ -1,13 +1,17 @@
 package com.spring.cloud.point.service.service.impl;
 
+import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.credit.PointCreditRepository;
+import com.spring.cloud.point.service.dto.PointFlowSummary;
 import com.spring.cloud.point.service.entity.Point;
 import com.spring.cloud.point.service.mapper.PointMapper;
 import com.spring.cloud.point.service.service.PointService;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StringUtils;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -21,6 +25,21 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @Service
 public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements PointService {
+
+    /**
+     * 不传 limit 时返回的条数。
+     */
+    private static final int DEFAULT_FLOW_LIMIT = 20;
+
+    /**
+     * 单次最多返回多少条，防止一次把整个账户的流水拉走。
+     */
+    private static final int MAX_FLOW_LIMIT = 100;
+
+    /**
+     * 与 {@code point_flow.point_code} 字段长度保持一致。
+     */
+    private static final int MAX_POINT_CODE_LENGTH = 64;
 
     @Autowired
     private PointMapper pointMapper;
@@ -42,6 +61,27 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
      * 先插流水再加余额，两件事在同一个本地事务里。
      * 流水撞唯一键说明这条消息已经入过账，直接返回 false，余额一次都不会多改。
      */
+    /**
+     * 校验放在 service 层而不是 controller：不起 web 容器也能测到 400 的行为。
+     * limit 越界直接拒绝，不静默截断——截断会让调用方以为拿到了全部流水。
+     */
+    @Override
+    public PointFlowSummary flows(String pointCode, Integer limit) {
+        if (!StringUtils.hasText(pointCode)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "pointCode 不能为空");
+        }
+        String code = pointCode.trim();
+        if (code.length() > MAX_POINT_CODE_LENGTH) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "pointCode 最长 " + MAX_POINT_CODE_LENGTH + " 个字符");
+        }
+        int size = limit == null ? DEFAULT_FLOW_LIMIT : limit;
+        if (size < 1 || size > MAX_FLOW_LIMIT) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "limit 取值范围 1~" + MAX_FLOW_LIMIT);
+        }
+        return new PointFlowSummary(code, pointCreditRepository.balance(code),
+                pointCreditRepository.recentFlows(code, size));
+    }
+
     @Transactional(rollbackFor = Exception.class)
     @Override
     public boolean creditOnce(String messageId, String pointCode, int count, Integer orderId) {

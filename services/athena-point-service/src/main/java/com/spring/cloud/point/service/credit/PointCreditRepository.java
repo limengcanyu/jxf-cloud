@@ -1,8 +1,11 @@
 package com.spring.cloud.point.service.credit;
 
+import com.spring.cloud.point.service.dto.PointFlowView;
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
@@ -18,6 +21,9 @@ import org.springframework.stereotype.Repository;
 public class PointCreditRepository {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private static final DateTimeFormatter DISPLAY_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -59,6 +65,31 @@ public class PointCreditRepository {
         List<Integer> counts = jdbcTemplate.queryForList(
                 "SELECT count FROM point_tbl WHERE point_code = ?", Integer.class, pointCode);
         return counts.isEmpty() ? 0 : counts.get(0);
+    }
+
+    /**
+     * 某账户的最近流水，按入账时间倒序。
+     *
+     * <p>排序带上 {@code id DESC}：同一毫秒两笔时 {@code created_at} 相同，只靠时间排序结果不稳定，
+     * 分页/对账都会看到「同一条记录出现在两页」。只走 {@code idx_point_code_created}，不额外加索引。
+     */
+    public List<PointFlowView> recentFlows(String pointCode, int limit) {
+        return jdbcTemplate.query("""
+                SELECT message_id, count, order_id, created_at
+                FROM point_flow
+                WHERE point_code = ?
+                ORDER BY created_at DESC, id DESC
+                LIMIT ?""",
+                (rs, rowNum) -> {
+                    String messageId = rs.getString("message_id");
+                    int count = rs.getInt("count");
+                    // order_id 可空，用 getObject 而不是 getInt + wasNull，避免和后面读 count 的顺序纠缠
+                    Integer orderId = rs.getObject("order_id", Integer.class);
+                    Timestamp createdAt = rs.getTimestamp("created_at");
+                    return new PointFlowView(messageId, count, orderId,
+                            createdAt == null ? null : createdAt.toLocalDateTime().format(DISPLAY_FORMAT));
+                },
+                pointCode, limit);
     }
 
     /**

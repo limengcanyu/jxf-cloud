@@ -14,7 +14,7 @@
 | 订单事件消费（通知示例） | `monitor/athena-alert-service` | `@KafkaListener` + `listener.onMessage(record, handlerName, handler)` | `alert.order-consumer` | Kafka + 关系库（去重表） | 异常 rethrow，重试 3 次后丢弃 | 业务不感知 |
 | 订单事件消费（账务） | `services/athena-point-service` | 同上；入账走 `PointService.creditOnce` | `point.order-consumer` | Kafka + 关系库（去重表 + 积分流水） | 异常 rethrow，靠流水唯一键幂等 | 业务不感知 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)。
 
 ## 执行顺序与叠加关系
 
@@ -43,7 +43,7 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 6 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游；下单后 outbox 投递到真实 Kafka |
 | alert-service | 5 | 消费侧模板：坏消息必须抛出、真实 Kafka + MySQL 只处理一次、重复消息被去重表挡下、只消费不发时不起投递定时器 |
-| point-service | 9 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户 |
+| point-service | 18 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户、流水查询排序/limit/400 |
 
 集成测试统一用 Testcontainers（`mysql:8.4`、`redis:7.4-alpine`、`apache/kafka:3.9.1`）或 JDK `HttpServer` 桩，跑真实 HTTP；断言的是中间件/下游的真实状态，不用 mock 顶替。详细范式见仓库根目录 `TESTING.md`。
 

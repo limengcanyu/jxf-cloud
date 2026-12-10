@@ -64,6 +64,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointCreditConsumerIntegrationTest`（athena-point-service）测的是账务类消费最关键的一件事：**去重键被归档之后，钱还会不会多算**。Testcontainers 起 `mysql:8.4`（`point.sql` + `reliable-message.sql` 同库）与 `apache/kafka:3.9.1`，发一条事件后断言余额与流水各就位；重发同一条被去重表挡下；然后**手工删掉 `athena_consumed_message` 里那一行再重发**，断言余额与流水仍只有一份——这条用例钉住 `point_flow.uk_message_id` 的必要性，否则归档窗口一过就会重复加分。另一个用例直接调 `creditOnce` 验证新用户首次入账自动建账户。`PointRewardRuleTest` 与 `OrderCreatedPointConsumerTest` 覆盖金额取整、缺字段抛出、金额不足 1 元不入账。
 
+`PointFlowQueryIntegrationTest`（athena-point-service）用真实 MySQL + 真实 Tomcat 断言查询接口的 HTTP 响应：三笔入账后按时间倒序返回、余额与明细同响应、`limit=2` 只给最新两条、缺 `pointCode` 与 `limit=0` 都是 400 且响应体仍是 `Result`（controller 的两个参数都声明成可选，缺参也走 service 校验，避免同一个接口出现 ProblemDetail 与 Result 两套错误结构）；另有「账户没有流水返回空列表而不是 404」。`PointFlowQueryTest` 在不启容器的情况下覆盖空/超长 `pointCode`、`limit` 为 0/负数/101 的 400，以及默认 20 与边界 1/100。
+
 `ReliableKafkaListenerMetricsTest` / `MicrometerConsumerMetricsRecorderTest`（athena-component-reliable-message-kafka）守的是告警的「标尺」：`athena.consumer.messages` 靠 `result` 标签区分 processed/duplicate/failed，告警表达式写死了这些标签值，所以测试直接把标签值断言死；另有用例断言耗时只在真正执行的那次记录、不存在 `MeterRegistry` 时退化成 `NOOP` 不抛 NPE，以及业务异常既记 `failed` 又原样抛出（否则 offset 会被误提交）。
 
 `ConsumedMessageArchiverTest`（athena-component-reliable-message）在真实 MySQL 上验去重表归档：只删 `consumed_at` 早于保留窗口的行、窗口内一行不动；积压 5 条而单批 2 条时分多批删完；`max-batches=1` 时一轮只删一批（钉住「单轮总量有上限」）；同样重要的是语义用例——归档后同一个 `(consumer, message_id)` 再次 `markConsumed` 返回 true，说明去重表是滑动窗口而不是永久账本。`ConsumedMessageArchiveAutoConfigurationTest` 验默认不装配、`archive.enabled=true` 才装配，且 `retention`/`interval`/批大小绑定正确。

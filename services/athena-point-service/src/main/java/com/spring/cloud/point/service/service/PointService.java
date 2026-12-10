@@ -1,5 +1,6 @@
 package com.spring.cloud.point.service.service;
 
+import com.spring.cloud.point.service.dto.PointFlowSummary;
 import com.spring.cloud.point.service.entity.Point;
 import com.baomidou.mybatisplus.spring.service.IService;
 
@@ -24,5 +25,13 @@ public interface PointService extends IService<Point> {
      * @param orderId   来源订单，人工补发时可为 null
      */
     boolean creditOnce(String messageId, String pointCode, int count, Integer orderId);
+
+    /**
+     * 查单个账户的余额与最近流水。
+     *
+     * @param pointCode 积分账户，必填，最长 64
+     * @param limit     返回条数，null 取默认 20，合法范围 1~100
+     */
+    PointFlowSummary flows(String pointCode, Integer limit);
 
 }
