@@ -148,7 +148,7 @@ openssl rsa -in jwt_private.pem -pubout -outform DER | base64 | tr -d '\n'      
 
 ## 下单链路与熔断降级
 
-order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）；积分查询 `GET /point/flow?pointCode=...&limit=20` 一次返回余额与最近流水，`limit` 越界返回 400；人工调账 `POST /point/adjust` 默认关闭（`athena.point.adjust.enabled=true` 才装配，否则 404），`mode` 取 `COMPENSATE`（业务补偿，余额与流水同动）或 `REPAIR`（以流水为准修余额）；调账记录用 `GET /point/adjust?pointCode=...&limit=20&beforeId=...` 倒序翻页（键集分页，`hasMore` 表示还有下一页）。
+order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）；积分查询 `GET /point/flow?pointCode=...&limit=20` 一次返回余额与最近流水，`limit` 越界返回 400；人工调账 `POST /point/adjust` 默认关闭（`athena.point.adjust.enabled=true` 才装配，否则 404），`mode` 取 `COMPENSATE`（业务补偿，余额与流水同动）或 `REPAIR`（以流水为准修余额）；调账记录用 `GET /point/adjust?pointCode=...&limit=20&beforeId=...` 倒序翻页（键集分页，`hasMore` 表示还有下一页）；积分扣减 `POST /point/deduct` 同样默认关闭（`athena.point.deduct.enabled=true` 才装配），`count` 只收正数，余额不足返回 409，`deductNo` 作幂等键。
 
 order 调用 stock / point 的 Feign 客户端挂了 `fallbackFactory`，下游 5xx 或超时按熔断组件策略降级：熔断打开返回 `503 下游服务已熔断，请稍后重试`，调用超时返回 `504`，其它异常返回 `503 下游服务暂不可用，请稍后重试`。降级由 `OrderServiceImpl` 转成 `ApiException`，本地订单事务随之回滚，不会出现「库存没扣、订单留下」。
 

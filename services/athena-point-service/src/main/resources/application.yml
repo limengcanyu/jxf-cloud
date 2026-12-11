@@ -32,6 +32,9 @@ athena:
     # 只消费不发消息，不起 outbox 投递定时器
     dispatch-enabled: false
   point:
+    deduct:
+      # 业务扣减直接减少用户积分，接入前必须先约定幂等键，默认关闭
+      enabled: false
     adjust:
       # 高危写接口：默认不装配，路径直接 404；生产按需打开并确保网关不暴露
       enabled: false
