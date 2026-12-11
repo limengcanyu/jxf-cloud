@@ -148,7 +148,7 @@ openssl rsa -in jwt_private.pem -pubout -outform DER | base64 | tr -d '\n'      
 
 ## 下单链路与熔断降级
 
-order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）；积分查询 `GET /point/flow?pointCode=...&limit=20` 一次返回余额与最近流水，`limit` 越界返回 400。
+order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）；积分查询 `GET /point/flow?pointCode=...&limit=20` 一次返回余额与最近流水，`limit` 越界返回 400；人工调账 `POST /point/adjust` 默认关闭（`athena.point.adjust.enabled=true` 才装配，否则 404），`mode` 取 `COMPENSATE`（业务补偿，余额与流水同动）或 `REPAIR`（以流水为准修余额）。
 
 order 调用 stock / point 的 Feign 客户端挂了 `fallbackFactory`，下游 5xx 或超时按熔断组件策略降级：熔断打开返回 `503 下游服务已熔断，请稍后重试`，调用超时返回 `504`，其它异常返回 `503 下游服务暂不可用，请稍后重试`。降级由 `OrderServiceImpl` 转成 `ApiException`，本地订单事务随之回滚，不会出现「库存没扣、订单留下」。
 
@@ -225,7 +225,7 @@ docker compose up -d
 - 积分对账指标：`athena_point_reconcile_mismatch_total`（累计）与 `athena_point_reconcile_last_mismatch`（最近一轮），只在 point-service 打开 `athena.point.reconcile.enabled=true` 后出现；告警规则见 `deploy/monitoring/prometheus/rules/athena-point-reconcile.yml`（最近一轮不一致 > 0 持续 10 分钟）。
 - 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
 
-`athena-point-service` 是 `order.created` 的账务消费者：按订单金额（每 1 元 1 分，向下取整）给下单用户加积分，账户维度是 `userId`。它需要执行 `docs/sql/point.sql`（积分账户 + 流水，流水上的 `uk_message_id` 是比去重表更长久的幂等键）与 `docs/sql/reliable-message.sql`。`placePoint` 演示接口仍走同步 Feign、按 `pointCode` 记账，两条路径账户不重叠。
+`athena-point-service` 是 `order.created` 的账务消费者：按订单金额（每 1 元 1 分，向下取整）给下单用户加积分，账户维度是 `userId`。它需要执行 `docs/sql/point.sql`（积分账户 + 流水 + 调账审计，流水上的 `uk_message_id` 是比去重表更长久的幂等键）与 `docs/sql/reliable-message.sql`。`placePoint` 演示接口仍走同步 Feign、按 `pointCode` 记账，两条路径账户不重叠。
 
 `athena-alert-service` 同时是 `order.created` 的消费者（只打通知日志，用于验证消费模板）。它需要自己的 MySQL 库并在库里执行 `docs/sql/reliable-message.sql` 的 `athena_consumed_message`，连接信息走 `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`，Kafka 走 `KAFKA_BOOTSTRAP_SERVERS`。
 - Spring Boot Admin：http://localhost:8762，从 Eureka 发现服务后展示状态与日志。

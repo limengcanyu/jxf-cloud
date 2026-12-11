@@ -68,6 +68,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointReconcilerTest`（athena-point-service）直接用 Testcontainers 的 `mysql:8.4` + `JdbcTemplate` 跑对账，**不起 Spring 上下文**——对账只依赖两张表和 `MeterRegistry`，把 seata/eureka 拉起来只会更慢更脆。用例覆盖四类结果：正常账户零误报、余额偏大（`diff=+5`）与偏小（`diff=-6`）都能定位到账户、孤儿流水归到第二类且 `diff` 是负的流水合计；另有 `max-mismatch=1` 时只返回一条，以及同一 `MeterRegistry` 上 Counter 跨两轮累计为 2、Gauge 只反映最近一轮（第一轮 1、修好后 0）——这条钉住「告警看 Gauge」，避免有人把 Gauge 写成累加。`PointReconcileConfigurationTest` 用 `ApplicationContextRunner` 验 `athena.point.reconcile.enabled` 不开时两个 bean 都不存在，开了之后 `interval`/`max-mismatch` 能绑定且调度器 `isRunning()` 为真。
 
+`PointAdjustServiceTest`（athena-point-service）先在真实 MySQL 上钉住一个容易被写错的事实：**同时改余额和流水的调账不改变两者的差额**，所以修账必须走 `REPAIR`（只改余额、以流水合计为准）。用例覆盖：加分建账户、扣分、扣成负数 409 且不留痕、同号重试与两线程并发同号只生效一次（余额只变一次、审计与流水各一条）、参数与 `mode` 校验、`COMPENSATE` 后差额不变、`REPAIR` 把差额清零且不新增流水、`REPAIR` 修孤儿流水（账户行不存在时按流水合计建行）、账已平时 `REPAIR` 返回 `applied=false` 且不写审计。`PointAdjustHttpTest` 起真实 Tomcat 验 200/400/409 与 `Result` 形状，并断言调账后 `/point/flow` 能看到 `point-adjust:<adjustNo>` 这一笔；`PointAdjustControllerToggleTest` 验开关不开时控制器压根不装配。
+
 `ReliableKafkaListenerMetricsTest` / `MicrometerConsumerMetricsRecorderTest`（athena-component-reliable-message-kafka）守的是告警的「标尺」：`athena.consumer.messages` 靠 `result` 标签区分 processed/duplicate/failed，告警表达式写死了这些标签值，所以测试直接把标签值断言死；另有用例断言耗时只在真正执行的那次记录、不存在 `MeterRegistry` 时退化成 `NOOP` 不抛 NPE，以及业务异常既记 `failed` 又原样抛出（否则 offset 会被误提交）。
 
 `ConsumedMessageArchiverTest`（athena-component-reliable-message）在真实 MySQL 上验去重表归档：只删 `consumed_at` 早于保留窗口的行、窗口内一行不动；积压 5 条而单批 2 条时分多批删完；`max-batches=1` 时一轮只删一批（钉住「单轮总量有上限」）；同样重要的是语义用例——归档后同一个 `(consumer, message_id)` 再次 `markConsumed` 返回 true，说明去重表是滑动窗口而不是永久账本。`ConsumedMessageArchiveAutoConfigurationTest` 验默认不装配、`archive.enabled=true` 才装配，且 `retention`/`interval`/批大小绑定正确。

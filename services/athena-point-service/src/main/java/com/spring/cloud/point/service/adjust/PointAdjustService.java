@@ -1,0 +1,222 @@
+package com.spring.cloud.point.service.adjust;
+
+import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.dto.PointAdjustRequest;
+import com.spring.cloud.point.service.dto.PointAdjustResult;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.util.Locale;
+import java.util.Objects;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DuplicateKeyException;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.StringUtils;
+
+/**
+ * 人工调账。两种模式，语义必须分开，否则修不好账：
+ *
+ * <ul>
+ *   <li>{@code COMPENSATE}（业务补偿）：余额与流水同时变动同一个 delta。两边一起动，
+ *       所以它**不改变**既有的余额-流水差额，只适用于账本来是平的、业务上需要补/扣分；</li>
+ *   <li>{@code REPAIR}（对账修复）：以流水为准重算余额，只改余额、不写流水，差额被清零。
+ *       账户行不存在时直接按流水合计建行，孤儿流水也随之消失。</li>
+ * </ul>
+ *
+ * <p>不用 {@code @Transactional} 是因为「撞幂等键后要再查一次库」这件事在同一个事务里做不到——
+ * 事务已经被标记 rollback-only，所以这里用 {@link TransactionTemplate} 显式控制事务边界。
+ */
+@Slf4j
+@Service
+public class PointAdjustService {
+
+    /**
+     * 调账结果计数，标签 {@code result=applied|duplicate|noop|rejected}。
+     */
+    public static final String ADJUST_METRIC = "athena.point.adjust";
+
+    public static final String MODE_COMPENSATE = "COMPENSATE";
+
+    public static final String MODE_REPAIR = "REPAIR";
+
+    private static final int MAX_ADJUST_NO_LENGTH = 64;
+
+    private static final int MAX_POINT_CODE_LENGTH = 64;
+
+    private static final int MAX_REASON_LENGTH = 200;
+
+    private static final int MAX_OPERATOR_LENGTH = 64;
+
+    /**
+     * 单次调账绝对值上限，防手滑多打一个零。
+     */
+    private static final int MAX_ADJUST_ABS = 1_000_000;
+
+    private final PointAdjustRepository repository;
+
+    private final TransactionTemplate transactionTemplate;
+
+    private final Counter appliedCounter;
+
+    private final Counter duplicateCounter;
+
+    private final Counter noopCounter;
+
+    private final Counter rejectedCounter;
+
+    public PointAdjustService(PointAdjustRepository repository, PlatformTransactionManager transactionManager,
+                              MeterRegistry meterRegistry) {
+        this.repository = repository;
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+        this.appliedCounter = counter(meterRegistry, "applied");
+        this.duplicateCounter = counter(meterRegistry, "duplicate");
+        this.noopCounter = counter(meterRegistry, "noop");
+        this.rejectedCounter = counter(meterRegistry, "rejected");
+    }
+
+    /**
+     * 执行一次调账。同一 {@code adjustNo} 重复调用返回首次结果，{@code applied=false}。
+     */
+    public PointAdjustResult adjust(PointAdjustRequest request) {
+        PointAdjustRequest req;
+        try {
+            req = validate(request);
+        } catch (ApiException e) {
+            rejectedCounter.increment();
+            throw e;
+        }
+
+        PointAdjustResult existing = repository.findByAdjustNo(req.adjustNo());
+        if (existing != null) {
+            duplicateCounter.increment();
+            log.info("调账幂等命中，未改动：adjustNo={}, balanceAfter={}", req.adjustNo(), existing.balanceAfter());
+            return existing;
+        }
+
+        PointAdjustResult result;
+        try {
+            result = Objects.requireNonNull(transactionTemplate.execute(status -> apply(req)));
+        } catch (DuplicateKeyException e) {
+            // 并发同号请求：对方先提交，余额随其事务一起回滚，这里只需把已提交的结果返给调用方
+            PointAdjustResult concurrent = repository.findByAdjustNo(req.adjustNo());
+            if (concurrent == null) {
+                throw e;
+            }
+            duplicateCounter.increment();
+            log.info("调账并发同号，返回已提交结果：adjustNo={}", req.adjustNo());
+            return concurrent;
+        } catch (ApiException e) {
+            rejectedCounter.increment();
+            throw e;
+        }
+
+        if (result.applied()) {
+            appliedCounter.increment();
+        } else {
+            noopCounter.increment();
+        }
+        return result;
+    }
+
+    private PointAdjustResult apply(PointAdjustRequest request) {
+        return MODE_REPAIR.equals(request.mode()) ? applyRepair(request) : applyCompensate(request);
+    }
+
+    private PointAdjustResult applyCompensate(PointAdjustRequest request) {
+        Integer current = repository.lockBalance(request.pointCode());
+        int before = current == null ? 0 : current;
+        long after = (long) before + request.count();
+        if (after < 0) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "积分余额不足：当前 " + before + "，本次变动 " + request.count());
+        }
+        checkUpperBound(after);
+        PointAdjustResult result = new PointAdjustResult(request.adjustNo(), request.pointCode(),
+                request.count(), before, (int) after, true);
+        // 顺序：改余额 → 写审计 → 写流水，同一事务，任一步失败全部回滚
+        repository.saveBalance(request.pointCode(), (int) after);
+        repository.insertAdjust(result, request.reason(), request.operator());
+        repository.insertFlow(request.adjustNo(), request.pointCode(), request.count());
+        log.info("积分调账[补偿]：adjustNo={}, pointCode={}, count={}, before={}, after={}, operator={}, reason={}",
+                request.adjustNo(), request.pointCode(), request.count(), before, after,
+                request.operator(), request.reason());
+        return result;
+    }
+
+    /**
+     * 以流水为准重算余额。不写流水：写了等于两边一起动，差额还是原来的差额。
+     */
+    private PointAdjustResult applyRepair(PointAdjustRequest request) {
+        Integer current = repository.lockBalance(request.pointCode());
+        int before = current == null ? 0 : current;
+        int flowTotal = repository.flowTotal(request.pointCode());
+        if (before == flowTotal) {
+            log.info("积分调账[修复]：账已平，无需改动：adjustNo={}, pointCode={}, balance={}",
+                    request.adjustNo(), request.pointCode(), before);
+            return new PointAdjustResult(request.adjustNo(), request.pointCode(), 0, before, before, false);
+        }
+        PointAdjustResult result = new PointAdjustResult(request.adjustNo(), request.pointCode(),
+                flowTotal - before, before, flowTotal, true);
+        repository.saveBalance(request.pointCode(), flowTotal);
+        repository.insertAdjust(result, request.reason(), request.operator());
+        log.info("积分调账[修复]：adjustNo={}, pointCode={}, before={}, after={}, diff={}, operator={}, reason={}",
+                request.adjustNo(), request.pointCode(), before, flowTotal, flowTotal - before,
+                request.operator(), request.reason());
+        return result;
+    }
+
+    private void checkUpperBound(long after) {
+        if (after > Integer.MAX_VALUE) {
+            throw new ApiException(HttpStatus.CONFLICT, "积分余额超出上限：" + after);
+        }
+    }
+
+    private PointAdjustRequest validate(PointAdjustRequest request) {
+        if (request == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
+        }
+        String adjustNo = requireText(request.adjustNo(), "adjustNo", MAX_ADJUST_NO_LENGTH);
+        String pointCode = requireText(request.pointCode(), "pointCode", MAX_POINT_CODE_LENGTH);
+        String reason = requireText(request.reason(), "reason", MAX_REASON_LENGTH);
+        String operator = requireText(request.operator(), "operator", MAX_OPERATOR_LENGTH);
+        String mode = StringUtils.hasText(request.mode())
+                ? request.mode().trim().toUpperCase(Locale.ROOT) : MODE_COMPENSATE;
+        if (!MODE_COMPENSATE.equals(mode) && !MODE_REPAIR.equals(mode)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "mode 只能是 COMPENSATE 或 REPAIR");
+        }
+        Integer count = request.count();
+        if (MODE_REPAIR.equals(mode)) {
+            if (count != null && count != 0) {
+                throw new ApiException(HttpStatus.BAD_REQUEST, "REPAIR 模式不接受 count，差额由流水重算");
+            }
+            return new PointAdjustRequest(adjustNo, pointCode, 0, mode, reason, operator);
+        }
+        if (count == null || count == 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "count 不能为 0");
+        }
+        if (Math.abs((long) count) > MAX_ADJUST_ABS) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "count 绝对值不能超过 " + MAX_ADJUST_ABS);
+        }
+        return new PointAdjustRequest(adjustNo, pointCode, count, mode, reason, operator);
+    }
+
+    private String requireText(String value, String field, int maxLength) {
+        if (!StringUtils.hasText(value)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 不能为空");
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > maxLength) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 最长 " + maxLength + " 个字符");
+        }
+        return trimmed;
+    }
+
+    private Counter counter(MeterRegistry registry, String result) {
+        return Counter.builder(ADJUST_METRIC)
+                .description("人工调账次数")
+                .tag("result", result)
+                .register(registry);
+    }
+}

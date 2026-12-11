@@ -1,0 +1,91 @@
+package com.spring.cloud.point.service.adjust;
+
+import com.spring.cloud.point.service.dto.PointAdjustResult;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.util.List;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Repository;
+
+/**
+ * 调账的 SQL 层：审计表、账户行锁、余额写入、流水。
+ */
+@Repository
+public class PointAdjustRepository {
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public PointAdjustRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    /**
+     * 按幂等键查审计记录，没有返回 null。
+     */
+    public PointAdjustResult findByAdjustNo(String adjustNo) {
+        List<PointAdjustResult> rows = jdbcTemplate.query("""
+                SELECT adjust_no, point_code, count, balance_before, balance_after
+                FROM point_adjust WHERE adjust_no = ?""",
+                (rs, rowNum) -> new PointAdjustResult(rs.getString("adjust_no"), rs.getString("point_code"),
+                        rs.getInt("count"), rs.getInt("balance_before"), rs.getInt("balance_after"), false),
+                adjustNo);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * 锁住账户行并读余额，账户不存在返回 null。必须在事务内调用。
+     */
+    public Integer lockBalance(String pointCode) {
+        List<Integer> rows = jdbcTemplate.queryForList(
+                "SELECT count FROM point_tbl WHERE point_code = ? FOR UPDATE", Integer.class, pointCode);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
+    /**
+     * 写余额。持有行锁时写绝对值是安全的，不用 {@code count = count + ?} 是因为要同时拿到改前改后。
+     */
+    public void saveBalance(String pointCode, int balance) {
+        jdbcTemplate.update("""
+                INSERT INTO point_tbl(point_code, count) VALUES (?, ?)
+                ON DUPLICATE KEY UPDATE count = ?""", pointCode, balance, balance);
+    }
+
+    /**
+     * 写审计记录。撞 {@code uk_adjust_no} 抛 {@link org.springframework.dao.DuplicateKeyException}，
+     * 由 service 判断是并发同号请求。
+     */
+    public void insertAdjust(PointAdjustResult result, String reason, String operator) {
+        jdbcTemplate.update("""
+                INSERT INTO point_adjust(adjust_no, point_code, count, balance_before, balance_after, reason,
+                                         operator, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                result.adjustNo(), result.pointCode(), result.count(), result.balanceBefore(),
+                result.balanceAfter(), reason, operator, LocalDateTime.now(ZONE));
+    }
+
+    /**
+     * 写调账流水。这里不吞 {@code DuplicateKeyException}：同号调账应该在审计表那一步就被挡住。
+     */
+    public void insertFlow(String adjustNo, String pointCode, int count) {
+        jdbcTemplate.update("""
+                INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
+                VALUES (?, ?, ?, NULL, ?)""", "point-adjust:" + adjustNo, pointCode, count, LocalDateTime.now(ZONE));
+    }
+
+    /**
+     * 某账户的流水合计，REPAIR 模式的唯一依据。
+     */
+    public int flowTotal(String pointCode) {
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(count), 0) FROM point_flow WHERE point_code = ?", Integer.class, pointCode);
+        return total == null ? 0 : total;
+    }
+
+    public int countAdjust(String adjustNo) {
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_adjust WHERE adjust_no = ?", Integer.class, adjustNo);
+        return total == null ? 0 : total;
+    }
+}

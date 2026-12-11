@@ -32,6 +32,9 @@ athena:
     # 只消费不发消息，不起 outbox 投递定时器
     dispatch-enabled: false
   point:
+    adjust:
+      # 高危写接口：默认不装配，路径直接 404；生产按需打开并确保网关不暴露
+      enabled: false
     reconcile:
       # 对账是全表扫描，默认关闭；生产按天打开
       enabled: false
