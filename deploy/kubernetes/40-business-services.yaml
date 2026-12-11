@@ -35,6 +35,7 @@ spec:
               path: /actuator/health/liveness
               port: 8041
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 24
           readinessProbe:
             httpGet:
@@ -113,6 +114,7 @@ spec:
               path: /actuator/health/liveness
               port: 8011
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 24
           readinessProbe:
             httpGet:
@@ -191,6 +193,7 @@ spec:
               path: /actuator/health/liveness
               port: 8031
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 24
           readinessProbe:
             httpGet:
@@ -269,6 +272,7 @@ spec:
               path: /actuator/health/liveness
               port: 8021
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 24
           readinessProbe:
             httpGet:

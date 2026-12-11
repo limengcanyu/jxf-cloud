@@ -36,6 +36,7 @@ spec:
               path: /actuator/health/liveness
               port: 8091
             periodSeconds: 5
+            timeoutSeconds: 3
             failureThreshold: 24
           readinessProbe:
             httpGet:

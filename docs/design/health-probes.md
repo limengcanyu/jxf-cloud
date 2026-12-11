@@ -79,6 +79,7 @@ management:
 | --- | --- | --- |
 | `startupProbe.httpGet.path` | `/actuator/health/liveness` | 启动期只验证端点活着，不验证依赖 |
 | `startupProbe.periodSeconds` / `failureThreshold` | `5` / `24` | 最多给 120 秒启动；超时才重启 |
+| `startupProbe.timeoutSeconds` | `3` | 与另两段探针一致；早期漏配，默认 1 秒在启动期 CPU 争抢下会误判启动失败，被 `verify.sh` 的结构校验抓出 |
 | `readinessProbe.timeoutSeconds` | `3` | 默认 1 秒对 JVM 太紧 |
 | `readinessProbe.failureThreshold` | `3` | 连续 3 次（约 30 秒）才摘流量，避免瞬时抖动 |
 | `livenessProbe.initialDelaySeconds` | `10` | 启动由 startupProbe 把关，liveness 不需要长延迟 |

@@ -244,6 +244,8 @@ docker compose up -d
 
 网关与 Eureka 的 readiness 只有 `readinessState`（网关无数据库，Redis 限流是 fail-open，不该因此摘掉入口）；alert-service 有消费去重表，readiness 含 `db`。
 
+清单与整体回归用 `./scripts/verify.sh` 一条命令跑完（全量构建 + 全部用例 + 清单校验，失败只打摘要），只改清单时用 `./scripts/verify.sh --k8s-only`；细节见 `TESTING.md`。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
