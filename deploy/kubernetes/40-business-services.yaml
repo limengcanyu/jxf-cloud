@@ -188,6 +188,10 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          env:
+            # 幂等表归档：不写进共享 ConfigMap，只在这个 Deployment 打开
+            - name: ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED
+              value: "true"
           startupProbe:
             httpGet:
               path: /actuator/health/liveness

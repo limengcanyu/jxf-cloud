@@ -78,9 +78,15 @@ curl -X POST http://localhost:8091/user/login \
 | `ATHENA_POINT_EXPIRY_ENABLED=true` | 每小时清理到期批次的剩余积分，写 `point-expire:<lotId>` 负流水 | 已跑过 `45-point-backfill.yaml` |
 | `ATHENA_POINT_RECONCILE_ENABLED=true` | 每天比对余额与流水、余额与批次合计，只报告不修复 | 同上；不一致会打 ERROR 日志并触发 `AthenaPointBalanceMismatch` |
 
+`athena-stock` 打开一个：
+
+| 开关 | 作用 | 前置条件 |
+| --- | --- | --- |
+| `ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED=true` | 每小时删掉 30 天前的库存幂等记录（`stock_deduct`），单轮最多 20 批 × 1000 行 | 无；但保留窗口必须长于扣减最晚可能被重放的间隔，不然迟到的重试会重复扣 |
+
 `ATHENA_RELIABLE_MESSAGE_KAFKA_LAG_ENABLED` 在 `athena-point`、`athena-alert` 的清单里是**注释掉的**：本清单不含 Kafka，没有 broker 时采集只会每分钟刷错误指标并触发 `AthenaConsumerLagCollectFailed`。集群里接了 Kafka 再取消注释。
 
-这些开关有 `PointDeploymentSwitchTest` 盯着：清单里漏开、或把服务专属开关写进共享 ConfigMap、或默认打开 lag 采集，构建就会失败。
+这些开关有 `PointDeploymentSwitchTest`、`StockDeploymentSwitchTest` 盯着：清单里漏开、或把服务专属开关写进共享 ConfigMap、或默认打开 lag 采集，构建就会失败。
 
 ## 探针
 
