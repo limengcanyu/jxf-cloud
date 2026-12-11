@@ -31,6 +31,26 @@ spring:
           discovery:
             locator:
               lower-case-service-id: true
+          # 路由表放在主配置里，dev / k8s 两个 profile 共用一份：
+          # 之前两个 profile 各抄一遍，加服务时漏改一个 profile 就到线上才暴露
+          routes:
+            - id: order-service
+              uri: lb://spring-cloud-order-service
+              # 不剥前缀：下游控制器自己就映射在 /order、/point 上，剥掉会 404
+              predicates:
+                - Path=/order/**
+            - id: stock-service
+              uri: lb://spring-cloud-stock-service
+              predicates:
+                - Path=/stock/**
+            - id: point-service
+              uri: lb://spring-cloud-point-service
+              predicates:
+                - Path=/point/**
+            - id: user-service
+              uri: lb://spring-cloud-user-service
+              predicates:
+                - Path=/user/**
 
 # 网关层限流：按「用户优先、IP 兜底」的维度扣 Redis 令牌桶
 athena:

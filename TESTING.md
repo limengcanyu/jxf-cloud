@@ -108,7 +108,9 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 `ConsumerLagCollectorIntegrationTest` 用真实 `apache/kafka:3.9.1`：造 3 条消息并把 offset 提交到 0 后关闭消费者（有已提交位点、没有成员，正是停摆现场）→ `lag=3` 且 `members=0`；追平到 latest → `lag=0`；topic 前缀不匹配不产出任何行；broker 不可达整体抛出交给调用方标 unknown。
 
 
-`GatewayRouteHealthIntegrationTest` / `GatewayRouteHealthEmptyRoutesIntegrationTest`（athena-gateway）真实启动网关验分组接线：dev 配置有路由时 `/actuator/health/readiness` 返回 200 `UP`、`/liveness` 也 200；切到没有路由的 profile 后 readiness 转 **503 `DOWN`**，而 liveness 仍 200 `UP`——空路由表是配置问题，重启解决不了，不能连带触发重启。
+`GatewayRouteHealthIntegrationTest` / `GatewayServiceRouteIntegrationTest`（athena-gateway）用真实网关 + JDK `HttpServer` 桩下游，通过 `spring.cloud.discovery.client.simple.instances` 把 `lb://spring-cloud-point-service`／`-stock-service` 指到桩端口，断言下游收到的是 `GET /point/lot?pointCode=U1&limit=5`、`POST /stock/deduct`——**路径与 query 原样到达**。这条用例拦的是 `StripPrefix`：原先四条路由都带 `StripPrefix=1`，而下游控制器自己映射在 `/point`、`/stock` 上，剥掉前缀后实际转发成 `/lot`、`/deduct`，线上必 404。另有「未配路由的 `/alert/notify` 返 404 且不打到下游」。`GatewayRouteTableTest`（athena-gateway）不起 Spring，读 `application.yml` 与 `deploy/kubernetes/40-business-services.yaml`：每个业务 Deployment（排除 alert、api-docs）必须有同名前缀路由、uri 为 `lb://spring-cloud-<name>-service`、predicates 恰为 `Path=/<name>/**` 且**没有 filters 段**；dev / k8s 两个 profile 不得再各自声明路由；路由 id 恰好四个。清单加服务而路由没加，这里直接红。
+
+`GatewayRouteHealthEmptyRoutesIntegrationTest`（athena-gateway）真实启动网关验分组接线：dev 配置有路由时 `/actuator/health/readiness` 返回 200 `UP`、`/liveness` 也 200；切到没有路由的 profile 后 readiness 转 **503 `DOWN`**，而 liveness 仍 200 `UP`——空路由表是配置问题，重启解决不了，不能连带触发重启。
 
 
 `PointDeductServiceTest`（athena-point-service）在真实 MySQL 上钉住扣减的两条硬约束：**不能扣成负数**、**同号只能扣一次**。用例覆盖正常扣减写负流水、余额恰好扣光、余额 10 扣 11 返回 409 且不留任何流水、同号重试与两线程并发同号都只扣一次、余额 10 时两笔不同号各扣 10 并发只有一个成功且余额为 0（不是 -10）、参数校验全部 400 且 `rejected` 计数为 7、扣减后对账仍为 0。`PointDeductHttpTest` 起真实 Tomcat 验 200/409/400，并断言 `/point/flow` 里能看到 `point-deduct:<deductNo>` 这条负值流水；`PointDeductControllerToggleTest` 验开关不开时控制器不装配。

@@ -3,22 +3,7 @@ spring:
   cloud:
     sentinel:
       enabled: false
-    gateway:
-      server:
-        webflux:
-          routes:
-            - id: order-service
-              uri: lb://spring-cloud-order-service
-              predicates:
-                - Path=/order/**
-              filters:
-                - StripPrefix=1
-            - id: user-service
-              uri: lb://spring-cloud-user-service
-              predicates:
-                - Path=/user/**
-              filters:
-                - StripPrefix=1
+    # 路由表统一放 application.yml（含 order / stock / point / user 四条），这里不再重复声明
 
 eureka:
   instance:

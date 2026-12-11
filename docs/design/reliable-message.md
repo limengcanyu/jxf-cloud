@@ -281,7 +281,7 @@ Actuator 端点默认没有业务用户上下文，硬造一个「操作人」�
 
 1. `athena.reliable-message.admin.enabled` 默认 `false`，不开就没有这个 Bean。
 2. actuator 本身要 `management.endpoints.web.exposure.include` 显式列出 `outbox` 才可访问；现有默认是 `health,info,metrics,prometheus`（见 `athena-common.yml`），不含 `outbox`。
-3. **网关这条不用改**。核对了网关配置：`AuthGlobalFilter`、`GatewayRateLimitFilter` 都是 `GlobalFilter`，只在命中路由的交换上执行；而路由是按业务前缀显式配的（`/order/**` → order-service、`StripPrefix=1` 等），没有一条覆盖 `/actuator/**`。所以 `/actuator/outbox` 经网关根本匹配不到路由，直接 404，`gateway.auth.whitelist` 里的 `/actuator/**` 是一条从未生效的配置。
+3. **网关这条不用改**。核对了网关配置：`AuthGlobalFilter`、`GatewayRateLimitFilter` 都是 `GlobalFilter`，只在命中路由的交换上执行；而路由是按业务前缀显式配的（`/order/**` → order-service 等四条，见 [网关路由](gateway-routes.md)），没有一条覆盖 `/actuator/**`。所以 `/actuator/outbox` 经网关根本匹配不到路由，直接 404，`gateway.auth.whitelist` 里的 `/actuator/**` 是一条从未生效的配置。
 
 结论：**不动白名单**。改它没有安全收益，反而会让「哪些 actuator 路径需要 token」变成一个新的、没人验证过的行为。真正的保护靠第 1、2 道闸。
 

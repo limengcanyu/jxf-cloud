@@ -13,7 +13,7 @@ import java.net.http.HttpResponse;
 import static org.assertj.core.api.Assertions.assertThat;
 
 /**
- * 切到一个没有路由配置的 profile（不存在对应的 application-*.yml，路由表为空），
+ * 切到 {@code empty-routes} profile（测试资源里把 {@code routes} 覆盖成空列表），
  * 验证 readiness 会转成 503 —— 即「进程活着但没有路由」的网关不会继续接流量。
  *
  * <p>liveness 不跟着 DOWN：路由表为空是配置问题，重启解决不了，只会让入口反复重启。</p>

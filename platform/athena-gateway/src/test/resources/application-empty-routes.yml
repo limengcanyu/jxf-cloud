@@ -1,0 +1,8 @@
+# 仅测试用 profile：路由表在 application.yml 里统一声明，这里显式覆盖成空列表，
+# 用来验证「进程活着但没有路由」时 readiness 会转 503
+spring:
+  cloud:
+    gateway:
+      server:
+        webflux:
+          routes: []

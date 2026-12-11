@@ -136,7 +136,7 @@ spring:
 
 免鉴权路径通过 `gateway.auth.whitelist` 配置，默认包含 `/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`。
 
-网关路由写在 `application-dev.yml` / `application-k8s.yml`，Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。
+网关路由统一写在 `platform/athena-gateway/src/main/resources/application.yml`（order、stock、point、user 四条，`lb://` 走服务发现），dev / k8s 两个 profile 只保留注册中心地址等差异项，不再各自声明路由；路由**不剥路径前缀**，`/point/lot` 原样转给下游的 `/point` 映射。Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。
 
 生成 RSA 密钥（Base64 后写入环境变量，注意去掉换行）：
 

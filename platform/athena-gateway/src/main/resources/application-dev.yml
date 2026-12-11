@@ -31,19 +31,4 @@ spring:
       transport:
         port: 8719
         dashboard: localhost:8720
-    gateway:
-      server:
-        webflux:
-          routes:
-            - id: order-service
-              uri: lb://spring-cloud-order-service
-              predicates:
-                - Path=/order/**
-              filters:
-                - StripPrefix=1
-            - id: user-service
-              uri: lb://spring-cloud-user-service
-              predicates:
-                - Path=/user/**
-              filters:
-                - StripPrefix=1
+    # 路由表统一放 application.yml，这里不再重复声明（曾因两份配置漏改而丢路由）
