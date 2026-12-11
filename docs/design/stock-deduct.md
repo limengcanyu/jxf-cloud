@@ -48,7 +48,7 @@ WHERE commodity_code = #{commodityCode} AND count >= #{count}
 
 **事务边界很关键**：幂等记录和库存扣减在同一个事务里。库存不足抛 409 时事务回滚，那条幂等记录一起消失——库存不足不是「已经扣过」，补货之后同一个 `deductNo` 必须还能重试。如果记录留下来了，这个 `deductNo` 就被永久烧掉，调用方只能换号，账就对不上了。
 
-老路径 `GET /stock/deduct` 保留只为兼容：order-service 的 `StockFeignClient` 已切到 POST（见[下单链路接入库存幂等键](order-stock-deduct.md)），现在它**没有任何调用方**。它没有幂等键，重发就是重复扣，属于应删除的死代码。
+扣减只有 POST 一个入口（见第 8 节）；`GET /stock/deduct` 的老路径已经删掉了。
 
 ## 3. 错误码
 
@@ -60,6 +60,7 @@ WHERE commodity_code = #{commodityCode} AND count >= #{count}
 | 请求体缺失 | 400 | `Result`，`code` 为 `"400"`（controller 的 `@RequestBody(required=false)` 兜住） |
 | 商品不存在 | 404 | `Result`，`code` 为 `"404"` |
 | 库存不足 | 409 | `Result`，`code` 为 `"409"`，`message` 带当前库存；幂等记录随事务回滚 |
+| 用 `GET` 调 `/stock/deduct` | 405 | 老路径已删除，请求进不到业务方法 |
 
 ## 4. 表结构
 
@@ -87,12 +88,12 @@ CREATE TABLE IF NOT EXISTS stock_deduct (
 - 参数矩阵（缺参、`null`、`0`、负数、空白、超长）全部 400，且库存不动；
 - **并发**：库存 10、两个线程各扣 6 同时发起，只有一个成功、另一个 409，最终库存 4；
 - 绕过应用直接 `UPDATE ... SET count = -1` 被数据库 CHECK 拒绝；
-- HTTP 层：成功返回 `data=true`，400/404/409 三档状态码；
+- HTTP 层：成功返回 `data.applied=true`，400/404/409 三档状态码；
 - **幂等**：同一个 `deductNo` 发两次，第一次 `applied=true` / `remaining=97`，第二次 `applied=false` / 库存仍是 97，`stock_deduct` 只有一行；
 - **并发同号**：两个线程同时提交同一个 `deductNo` 各扣 30，结果恰好一个 `applied`、一个幂等命中，库存 70；
 - **409 不烧号**：库存 2 时扣 5 拿 409，`stock_deduct` 零行；补到 10 后同一个 `deductNo` 重试成功，库存 5；
 - **deductNo 校验**：`null`、空白、65 字符都 400，库存不动；
-- **GET 不幂等**：同一个 GET 发两次扣两次（把这条差异钉在用例里，避免以后有人以为两条路径行为一样）。
+- **GET 已删除**：`GET /stock/deduct` 拿 405，库存与 `stock_deduct` 都不动——这条用例钉住「没有不带幂等键的入口」，谁把 GET 加回来就变红。
 
 两条有效性的实测都做过：
 
@@ -117,7 +118,22 @@ curl -s -X POST localhost:8031/stock/deduct -H 'Content-Type: application/json' 
 curl -s -X POST localhost:8031/stock/deduct -H 'Content-Type: application/json' \
   -d '{"deductNo":"D-1","commodityCode":"product-1","count":3}'    # applied=false，库存不变
 
-# 老路径仍可用
-curl -s 'localhost:8031/stock/deduct?commodityCode=product-1&count=3'
-curl -s -o /dev/null -w '%{http_code}\n' 'localhost:8031/stock/deduct?commodityCode=product-1&count=99999'   # 409
+# 库存不足
+curl -s -X POST localhost:8031/stock/deduct -H 'Content-Type: application/json' \
+  -d '{"deductNo":"D-2","commodityCode":"product-1","count":99999}'    # 409
+
+# 老 GET 路径已删除
+curl -s -o /dev/null -w '%{http_code}\n' 'localhost:8031/stock/deduct?commodityCode=product-1&count=3'   # 405
 ```
+
+## 8. 删除 `GET /stock/deduct`
+
+**为什么删**：这个接口把「改状态」放在 GET 上，本身就不幂等——浏览器预取、代理重放、客户端超时重试都会把一批货扣两次，而且扣完账面上看不出异常。它早期的唯一调用方是 order-service 的 `StockFeignClient`，后者已经切到 `POST` + `deductNo`（见[下单链路接入库存幂等键](order-stock-deduct.md)），删之前确认过仓库内再无调用方（`grep -rn "stock/deduct"` 只剩订单服务的 POST 与 stub）。
+
+**删了什么**：
+
+- `StockController.deduct(String, Integer)` 与 `@GetMapping` 导入；
+- `StockService` 的两个重载收成一个 `deduct(StockDeductRequest)`，`StockServiceImpl` 里 `apply(..., deductNo)` 的私有方法随之折叠进主方法，`deductNo` 不再允许为 `null`；
+- 测试里所有走 GET 的调用改走 POST，`statusOf`/`deductQuietly` 这两个 helper 补上幂等键；原「GET 不幂等」用例换成「GET 拿 405」。
+
+**保留的兼容痕迹**：只剩文档与 405 这一条用例。若集群里还有老客户端（比如仓库外的脚本）在调 GET，它会拿到 405——这是有意的：静默接受一条不幂等的扣减比报错危险得多。

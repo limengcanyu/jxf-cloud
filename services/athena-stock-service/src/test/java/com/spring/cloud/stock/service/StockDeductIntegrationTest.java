@@ -106,7 +106,7 @@ class StockDeductIntegrationTest {
     void deductsStock() {
         seed(PRODUCT, 100);
 
-        stockService.deduct(PRODUCT, 30);
+        stockService.deduct(new StockDeductRequest("T-basic", PRODUCT, 30));
 
         assertEquals(70, stock());
     }
@@ -116,7 +116,7 @@ class StockDeductIntegrationTest {
     void deductsExactlyToZero() {
         seed(PRODUCT, 10);
 
-        stockService.deduct(PRODUCT, 10);
+        stockService.deduct(new StockDeductRequest("T-zero", PRODUCT, 10));
 
         assertEquals(0, stock());
     }
@@ -126,7 +126,7 @@ class StockDeductIntegrationTest {
     void rejectsInsufficientStock() {
         seed(PRODUCT, 5);
 
-        ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(PRODUCT, 6));
+        ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(new StockDeductRequest("T-insufficient", PRODUCT, 6)));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatus());
         assertTrue(exception.getMessage().contains("当前 5"));
@@ -136,7 +136,7 @@ class StockDeductIntegrationTest {
     @Test
     @DisplayName("商品不存在返回 404，不是 500")
     void rejectsUnknownCommodity() {
-        ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct("product-x", 1));
+        ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(new StockDeductRequest("T-missing", "product-x", 1)));
 
         assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
     }
@@ -160,7 +160,9 @@ class StockDeductIntegrationTest {
     void survivesConcurrentDeducts() throws Exception {
         seed(PRODUCT, 10);
 
-        List<String> results = runConcurrently(List.of(() -> deductQuietly(6), () -> deductQuietly(6)));
+        List<String> results = runConcurrently(List.of(
+                () -> deductQuietly("T-conc-1", 6),
+                () -> deductQuietly("T-conc-2", 6)));
 
         assertEquals(1, results.stream().filter("ok" ::equals).count(), results.toString());
         assertEquals(1, results.stream().filter("conflict" ::equals).count(), results.toString());
@@ -182,13 +184,13 @@ class StockDeductIntegrationTest {
     void httpStatusCodes() throws Exception {
         seed(PRODUCT, 5);
 
-        JSONObject ok = JSON.parseObject(send("/stock/deduct?commodityCode=" + PRODUCT + "&count=2").body());
+        JSONObject ok = postDeduct("T-http-ok", PRODUCT, 2);
         assertEquals("0", ok.getString("code"));
-        assertTrue(ok.getBooleanValue("data"));
+        assertTrue(ok.getJSONObject("data").getBooleanValue("applied"));
 
-        assertEquals(400, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=0").statusCode());
-        assertEquals(404, send("/stock/deduct?commodityCode=product-x&count=1").statusCode());
-        assertEquals(409, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=99").statusCode());
+        assertEquals(400, post("/stock/deduct", body("T-http-zero", PRODUCT, 0)).statusCode());
+        assertEquals(404, post("/stock/deduct", body("T-http-miss", "product-x", 1)).statusCode());
+        assertEquals(409, post("/stock/deduct", body("T-http-over", PRODUCT, 99)).statusCode());
         assertEquals(3, stock());
     }
 
@@ -252,14 +254,13 @@ class StockDeductIntegrationTest {
     }
 
     @Test
-    @DisplayName("老 GET 路径不做幂等：同样的请求发两次就扣两次")
-    void legacyGetIsNotIdempotent() throws Exception {
+    @DisplayName("老 GET 路径已删除：GET 拿 405，库存不动")
+    void legacyGetIsGone() throws Exception {
         seed(PRODUCT, 10);
 
-        assertEquals(200, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=4").statusCode());
-        assertEquals(200, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=4").statusCode());
-
-        assertEquals(2, stock());
+        assertEquals(405, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=4").statusCode());
+        assertEquals(10, stock(), "405 说明请求根本没进业务方法");
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM stock_deduct", Integer.class));
     }
 
     private String deductIdempotently(String deductNo, String commodityCode, int count) {
@@ -289,9 +290,9 @@ class StockDeductIntegrationTest {
         return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
-    private String deductQuietly(int count) {
+    private String deductQuietly(String deductNo, int count) {
         try {
-            stockService.deduct(PRODUCT, count);
+            stockService.deduct(new StockDeductRequest(deductNo, PRODUCT, count));
             return "ok";
         } catch (ApiException e) {
             return e.getStatus() == HttpStatus.CONFLICT ? "conflict" : "other";
@@ -320,7 +321,8 @@ class StockDeductIntegrationTest {
     }
 
     private HttpStatus statusOf(String commodityCode, Integer count) {
-        return assertThrows(ApiException.class, () -> stockService.deduct(commodityCode, count)).getStatus();
+        return assertThrows(ApiException.class,
+                () -> stockService.deduct(new StockDeductRequest("T-param", commodityCode, count))).getStatus();
     }
 
     private void seed(String commodityCode, int count) {

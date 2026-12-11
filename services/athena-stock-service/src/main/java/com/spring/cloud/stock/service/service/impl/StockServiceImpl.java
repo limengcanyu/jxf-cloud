@@ -61,27 +61,15 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
     @Autowired
     private StockDeductMapper stockDeductMapper;
 
-    /**
-     * 老路径：没有幂等键，重发会重复扣减。
-     */
-    @Transactional(rollbackFor = Exception.class)
-    @Override
-    public void deduct(String commodityCode, Integer count) {
-        apply(commodityCode, count, null);
-    }
-
     @Transactional(rollbackFor = Exception.class)
     @Override
     public StockDeductResult deduct(StockDeductRequest request) {
         if (request == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
         }
-        return apply(request.commodityCode(), request.count(),
-                requireText(request.deductNo(), "deductNo", MAX_DEDUCT_NO_LENGTH));
-    }
-
-    private StockDeductResult apply(String commodityCode, Integer count, String deductNo) {
-        String code = requireText(commodityCode, "commodityCode", MAX_COMMODITY_CODE_LENGTH);
+        String deductNo = requireText(request.deductNo(), "deductNo", MAX_DEDUCT_NO_LENGTH);
+        String code = requireText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH);
+        Integer count = request.count();
         if (count == null || count < 1) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "count 必须是正整数");
         }
@@ -94,7 +82,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
             throw new RuntimeException("异常: 模拟业务异常: stock branch exception");
         }
 
-        if (deductNo != null && !claim(deductNo, code, count)) {
+        if (!claim(deductNo, code, count)) {
             // 撞唯一键：这次请求之前已经扣过，返回上次的记录，库存一动不动
             StockDeduct recorded = findByDeductNo(deductNo);
             log.info("扣减幂等命中，未改动：deductNo={}, commodityCode={}, count={}",

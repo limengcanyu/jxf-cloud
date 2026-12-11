@@ -5,7 +5,6 @@ import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.service.StockService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -28,25 +27,10 @@ public class StockController {
     private StockService stockService;
 
     /**
-     * 减库存。
-     *
-     * <p>用 GET 是历史契约（order-service 的 Feign 客户端就是这么调的），它确实不是幂等操作，
-     * 但改方法会同时改掉两个服务的接口，留作已知问题；参数校验与状态码在 service 层统一处理：
-     * 400 参数非法、404 商品不存在、409 库存不足。</p>
-     *
-     * @param commodityCode 商品代码，必填
-     * @param count         扣减数量，必须为正整数
-     * @return {@code data=true} 表示扣减成功
-     */
-    @GetMapping(path = "/deduct")
-    public Result deduct(String commodityCode, Integer count) {
-        log.debug("StockController deduct ......");
-        stockService.deduct(commodityCode, count);
-        return Result.builder().code(Result.SUCCESS_CODE).message("ok").data(true).build();
-    }
-
-    /**
      * 减库存（幂等）。{@code deductNo} 由调用方生成，重复提交只扣一次。
+     *
+     * <p>只有 POST：老接口 {@code GET /stock/deduct} 没有幂等键、重发就重复扣，已删除
+     * （见 {@code docs/design/stock-deduct.md} 第 8 节）。</p>
      *
      * <p>返回体里带上扣减后的剩余库存；重复提交时 {@code applied=false}，库存不变。</p>
      *
