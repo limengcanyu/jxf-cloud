@@ -3,6 +3,8 @@ package com.spring.cloud.point.service.service.impl;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.credit.PointCreditRepository;
 import com.spring.cloud.point.service.dto.PointFlowSummary;
+import com.spring.cloud.point.service.dto.PointLotSummary;
+import com.spring.cloud.point.service.dto.PointLotView;
 import com.spring.cloud.point.service.entity.Point;
 import com.spring.cloud.point.service.lot.PointLotProperties;
 import com.spring.cloud.point.service.lot.PointLotRepository;
@@ -15,6 +17,11 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
+import java.util.List;
 
 /**
  * <p>
@@ -37,6 +44,21 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
      * 单次最多返回多少条，防止一次把整个账户的流水拉走。
      */
     private static final int MAX_FLOW_LIMIT = 100;
+
+    /**
+     * 不传 limit 时返回的批次条数。
+     */
+    private static final int DEFAULT_LOT_LIMIT = 50;
+
+    /**
+     * 单次最多返回多少条批次。
+     */
+    private static final int MAX_LOT_LIMIT = 200;
+
+    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private static final DateTimeFormatter TIME_FORMATTER =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     /**
      * 与 {@code point_flow.point_code} 字段长度保持一致。
@@ -105,4 +127,39 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
         return true;
     }
 
+
+    /**
+     * 只读查询。批次排序与扣减顺序一致，调用方看到的第一条就是下一笔会被消耗的批。
+     */
+    @Override
+    public PointLotSummary lots(String pointCode, Integer limit, Boolean includeExpired) {
+        if (!StringUtils.hasText(pointCode)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "pointCode 不能为空");
+        }
+        String code = pointCode.trim();
+        if (code.length() > MAX_POINT_CODE_LENGTH) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "pointCode 最长 " + MAX_POINT_CODE_LENGTH + " 个字符");
+        }
+        int size = limit == null ? DEFAULT_LOT_LIMIT : limit;
+        if (size < 1 || size > MAX_LOT_LIMIT) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "limit 取值范围 1~" + MAX_LOT_LIMIT);
+        }
+        boolean withExpired = Boolean.TRUE.equals(includeExpired);
+        LocalDateTime now = LocalDateTime.now(ZONE);
+        List<PointLotView> views = pointLotRepository.lots(code, now, withExpired, size).stream()
+                .map(lot -> new PointLotView(lot.messageId(), lot.count(), lot.remaining(),
+                        lot.expireAt() == null ? null : TIME_FORMATTER.format(lot.expireAt()),
+                        lot.createdAt() == null ? null : TIME_FORMATTER.format(lot.createdAt()),
+                        lot.expireAt() != null && !lot.expireAt().isAfter(now)))
+                .toList();
+        LocalDateTime nextExpireAt = pointLotRepository.nextExpireAt(code, now);
+        return new PointLotSummary(code,
+                pointCreditRepository.balance(code),
+                pointLotRepository.lotTotal(code),
+                pointLotRepository.availableRemaining(code, now),
+                pointLotRepository.availableLotCount(code, now),
+                pointLotRepository.expiredRemaining(code, now),
+                nextExpireAt == null ? null : TIME_FORMATTER.format(nextExpireAt),
+                views);
+    }
 }

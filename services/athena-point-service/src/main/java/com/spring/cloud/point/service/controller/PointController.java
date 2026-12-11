@@ -55,4 +55,21 @@ public class PointController {
                 .data(pointService.flows(pointCode, limit)).build();
     }
 
+    /**
+     * 查一个账户的积分批次：剩余明细与余额、批次合计、过期剩余汇总。
+     *
+     * <p>只读接口，不改余额也不触发过期清理。明细排序与扣减顺序一致，
+     * 返回的第一条就是下一笔扣减会先消耗的批次。</p>
+     *
+     * @param pointCode      积分账户，必填
+     * @param limit          明细条数，默认 50，范围 1~200
+     * @param includeExpired 是否带上「已过期但仍有剩余」的批次，默认 false
+     */
+    @GetMapping(path = "/lot")
+    public Result lot(@RequestParam(value = "pointCode", required = false) String pointCode,
+                      @RequestParam(value = "limit", required = false) Integer limit,
+                      @RequestParam(value = "includeExpired", required = false) Boolean includeExpired) {
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok")
+                .data(pointService.lots(pointCode, limit, includeExpired)).build();
+    }
 }

@@ -119,6 +119,88 @@ public class PointLotRepository {
         return rows.isEmpty() ? null : rows.get(0);
     }
 
+    /**
+     * 某账户的批次明细（只取有剩余的批）。
+     *
+     * <p>排序与 {@link #consumeFifo} 完全一致：返回的第一条就是下一笔扣减会先消耗的批次。</p>
+     *
+     * @param includeExpired 是否带上「已过期但仍有剩余」的批次；默认视图只看可用批次
+     */
+    public List<LotSnapshot> lots(String pointCode, LocalDateTime now, boolean includeExpired, int limit) {
+        String sql = includeExpired
+                ? """
+                SELECT id, message_id, count, remaining, expire_at, created_at FROM point_lot
+                WHERE point_code = ? AND remaining > 0
+                ORDER BY expire_at IS NULL, expire_at, id
+                LIMIT ?"""
+                : """
+                SELECT id, message_id, count, remaining, expire_at, created_at FROM point_lot
+                WHERE point_code = ? AND remaining > 0 AND (expire_at IS NULL OR expire_at > ?)
+                ORDER BY expire_at IS NULL, expire_at, id
+                LIMIT ?""";
+        Object[] args = includeExpired
+                ? new Object[]{pointCode, limit}
+                : new Object[]{pointCode, now, limit};
+        return jdbcTemplate.query(sql, (rs, rowNum) -> new LotSnapshot(
+                rs.getLong("id"),
+                rs.getString("message_id"),
+                rs.getInt("count"),
+                rs.getInt("remaining"),
+                rs.getObject("expire_at", LocalDateTime.class),
+                rs.getObject("created_at", LocalDateTime.class)), args);
+    }
+
+    /**
+     * 未过期且有剩余的批次数，不受明细 limit 影响。
+     */
+    public int availableLotCount(String pointCode, LocalDateTime now) {
+        Integer total = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM point_lot
+                WHERE point_code = ? AND remaining > 0 AND (expire_at IS NULL OR expire_at > ?)""",
+                Integer.class, pointCode, now);
+        return total == null ? 0 : total;
+    }
+
+    /**
+     * 未过期批次的剩余合计，即当前真正能用的积分。
+     */
+    public int availableRemaining(String pointCode, LocalDateTime now) {
+        Integer total = jdbcTemplate.queryForObject("""
+                SELECT COALESCE(SUM(remaining), 0) FROM point_lot
+                WHERE point_code = ? AND remaining > 0 AND (expire_at IS NULL OR expire_at > ?)""",
+                Integer.class, pointCode, now);
+        return total == null ? 0 : total;
+    }
+
+    /**
+     * 已过期但仍有剩余的合计。正常情况应为 0，大于 0 说明过期清理没跑。
+     */
+    public int expiredRemaining(String pointCode, LocalDateTime now) {
+        Integer total = jdbcTemplate.queryForObject("""
+                SELECT COALESCE(SUM(remaining), 0) FROM point_lot
+                WHERE point_code = ? AND remaining > 0 AND expire_at IS NOT NULL AND expire_at <= ?""",
+                Integer.class, pointCode, now);
+        return total == null ? 0 : total;
+    }
+
+    /**
+     * 最近一次到期时间，没有待到期批次返回 null。
+     */
+    public LocalDateTime nextExpireAt(String pointCode, LocalDateTime now) {
+        List<LocalDateTime> rows = jdbcTemplate.queryForList("""
+                SELECT MIN(expire_at) FROM point_lot
+                WHERE point_code = ? AND remaining > 0 AND expire_at > ?""",
+                LocalDateTime.class, pointCode, now);
+        return rows.isEmpty() ? null : rows.get(0);
+    }
+
     private record LotRow(long id, int remaining) {
+    }
+
+    /**
+     * 批次明细行，交给 service 组装成对外视图。
+     */
+    public record LotSnapshot(long id, String messageId, int count, int remaining,
+                              LocalDateTime expireAt, LocalDateTime createdAt) {
     }
 }

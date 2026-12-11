@@ -91,6 +91,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointLotTest`（athena-point-service）在真实 MySQL 上验批次模型本身，重点是 `ORDER BY expire_at IS NULL, expire_at, id` 在数据库里的真实行为：入账建批且到期时间约等于「现在 + ttl」、`ttl` 为 0 或负数时 `expire_at` 为 `NULL`、同一 `messageId` 重复建批撞 `uk_lot_message`、先到期先扣、永不过期批次排在最后（扣光其他批次才动它）、跨三批扣减、批次不够时返回实际消耗量而不抛异常。
 
+`PointLotQueryTest` / `PointLotQueryIntegrationTest`（athena-point-service）验批次查询：前者用 mock 仓储覆盖空/超长 `pointCode`、`limit` 0 与 201 的 400、默认 50 与 `includeExpired` 默认 false 的下传、边界 1/200，以及「时间格式化到毫秒」「永久批次 `expireAt` 为 null」「过期批次 `expired=true`」；后者用真实 MySQL + Tomcat 往 `point_lot` 直接种三种批次（已过期未清 20、未来到期 30、永久 40，余额 90），断言默认只返回两条且顺序是先到期再永久（与 `consumeFifo` 同一句排序，第一条就是下一笔扣减会先消耗的批），`expiredRemaining=20`、`nextExpireAt` 等于那条未来批次的到期时间、`balance` 与 `lotTotal` 同为 90；`includeExpired=true` 才出现第三条且按到期时间排在最前；`limit=1` 只截明细、不动 `availableLots`/`availableTotal`；无批次账户返回零值而不是 404。
+
 `PointDeductLotTest`（athena-point-service）验扣减与批次的联动：扣减先消耗最早到期批次、跨批继续消耗、永不过期最后扣、扣光后批次合计为 0；最关键的一条是**余额不足时 409 且批次消耗随事务回滚**——扣减的顺序是「写负流水 → 消耗批次 → 条件扣余额」，如果三步不在一个事务里，一次失败的扣减会白白吃掉用户的批次。
 
 `PointExpireSchedulerTest`（athena-point-service）验过期任务：到期批次清零、写 `point-expire:<lotId>` 负流水、余额同步减少，且余额与批次合计仍然相等；重复跑不重复冲减（流水唯一键）；**余额不足以冲减时整批回滚**——批次剩余保持原值、不留「只有流水没有余额变动」的记录、`failed` 指标 +1；`expire_at` 为 `NULL` 的永久批次不被处理；`batch-size=2` 时三轮只处理两批；调度器启停与「间隔为 0 / batch-size 为 0 直接抛异常」。`PointCreditConsumerIntegrationTest` 另加一条：`creditOnce` 入账后批次到期时间约 365 天，重复消息不会重复建批。

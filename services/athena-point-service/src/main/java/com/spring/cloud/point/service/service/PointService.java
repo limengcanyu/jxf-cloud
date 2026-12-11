@@ -1,6 +1,7 @@
 package com.spring.cloud.point.service.service;
 
 import com.spring.cloud.point.service.dto.PointFlowSummary;
+import com.spring.cloud.point.service.dto.PointLotSummary;
 import com.spring.cloud.point.service.entity.Point;
 import com.baomidou.mybatisplus.spring.service.IService;
 
@@ -33,5 +34,14 @@ public interface PointService extends IService<Point> {
      * @param limit     返回条数，null 取默认 20，合法范围 1~100
      */
     PointFlowSummary flows(String pointCode, Integer limit);
+
+    /**
+     * 查单个账户的积分批次：剩余明细 + 余额/批次合计/过期剩余汇总。
+     *
+     * @param pointCode      积分账户，必填，最长 64
+     * @param limit          明细条数，null 取默认 50，合法范围 1~200
+     * @param includeExpired 是否带上「已过期但仍有剩余」的批次，null 视为 false
+     */
+    PointLotSummary lots(String pointCode, Integer limit, Boolean includeExpired);
 
 }
