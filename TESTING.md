@@ -83,6 +83,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointFlowQueryIntegrationTest`（athena-point-service）用真实 MySQL + 真实 Tomcat 断言查询接口的 HTTP 响应：三笔入账后按时间倒序返回、余额与明细同响应、`limit=2` 只给最新两条、缺 `pointCode` 与 `limit=0` 都是 400 且响应体仍是 `Result`（controller 的两个参数都声明成可选，缺参也走 service 校验，避免同一个接口出现 ProblemDetail 与 Result 两套错误结构）；另有「账户没有流水返回空列表而不是 404」。`PointFlowQueryTest` 在不启容器的情况下覆盖空/超长 `pointCode`、`limit` 为 0/负数/101 的 400，以及默认 20 与边界 1/100。
 
+`PointBackfillSqlTest`（athena-point-service）在真实 MySQL 上跑部署清单里那段回填 SQL——**SQL 不抄到测试里**，直接从 `deploy/kubernetes/45-point-backfill.yaml` 的 ConfigMap 取，改了清单测试跟着变。三条断言：完全没有批次的账户按余额补一个永不过期批次、余额为 0 的账户不补；连跑两次仍只有一批（脚本按「账户没有任何批次」自幂等）；**已有批次但余额更多的账户一动不动**——那种是账已经不平，回填顺手补一批会把不平的账盖成平的。
+
 `PointDeploymentSwitchTest`（athena-point-service）不起 Spring，直接读 `deploy/kubernetes/` 清单，把「开关有没有真的打开」变成构建期约束：`athena-point` 的容器 env 必须含 `ATHENA_POINT_EXPIRY_ENABLED=true` 与 `ATHENA_POINT_RECONCILE_ENABLED=true`（漏了就是线上从不清理过期批次、对账从不跑）；共享 ConfigMap `athena-env` 里不得出现 `ATHENA_POINT_*`（共享 ConfigMap 会被网关、用户服务一起加载）；任何 Deployment 不得默认打开 `ATHENA_RELIABLE_MESSAGE_KAFKA_LAG_ENABLED`（集群没有 Kafka 时会持续触发采集失败告警）。实测把清单里的开关名改错，这条用例立刻报「过期任务没在集群里打开」。
 
 `PointReconcilerTest`（athena-point-service）直接用 Testcontainers 的 `mysql:8.4` + `JdbcTemplate` 跑对账，**不起 Spring 上下文**——对账只依赖三张表和 `MeterRegistry`，把 seata/eureka 拉起来只会更慢更脆。用例覆盖三类结果：正常账户零误报、余额偏大（`diff=+5`）与偏小（`diff=-6`）都能定位到账户、孤儿流水归到第二类且 `diff` 是负的流水合计、余额有而批次没有（`lotTotal=0`、`diff=30`）单独归到第三类；另有「按先到期先扣消耗批次后三条数仍然一致、对账为 0」，以及 `max-mismatch=1` 时只返回一条、Counter 跨两轮累计为 4、Gauge 只反映最近一轮（余额对流水与余额对批次各命中一次，所以是 2）——这条钉住「告警看 Gauge」，避免有人把 Gauge 写成累加。`PointReconcileConfigurationTest` 用 `ApplicationContextRunner` 验 `athena.point.reconcile.enabled` 不开时两个 bean 都不存在，开了之后 `interval`/`max-mismatch` 能绑定且调度器 `isRunning()` 为真。

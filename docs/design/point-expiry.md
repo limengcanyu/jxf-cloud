@@ -114,10 +114,12 @@ INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, creat
 SELECT p.point_code, CONCAT('point-backfill:', p.point_code), p.count, p.count, NULL, NOW(3)
 FROM point_tbl p
 WHERE p.count > 0
-  AND NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.message_id = CONCAT('point-backfill:', p.point_code));
+  AND NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.point_code = p.point_code);
 ```
 
-代价是老积分不再有「哪笔入账对应哪批」的粒度——它们本来也没有到期时间，用不上这个粒度。回填脚本放在 `docs/sql/point.sql` 末尾的注释里，由部署时手工执行一次，不放进应用启动流程：启动时跑 DML 会在滚动发布的每个实例上重复执行。
+注意条件按 **账户** 判断而不是按 `message_id` 判断：按 `message_id` 只挡得住「重复回填」，挡不住「有部分批次但余额更多」的账户——那种情况回填会凭空多出一批，把本来就不平的账盖成平的。只剩「完全没有批次的账户」才补，已经被对账报出来的差额交给人判断（`REPAIR` 只修余额对流水，不动批次）。
+
+代价是老积分不再有「哪笔入账对应哪批」的粒度——它们本来也没有到期时间，用不上这个粒度。回填的可执行版本是 `deploy/kubernetes/45-point-backfill.yaml`（ConfigMap 装 SQL + 一次性 Job），部署时 `kubectl apply` 跑一次，日志里会打印回填后仍无批次的账户数。不放进应用启动流程：滚动发布会重复执行。`PointBackfillSqlTest` 直接读清单里那段 SQL 在真实 MySQL 上验证「只补无批次账户、可重复执行、不碰已有批次」。
 
 ## 7. 对账扩展
 

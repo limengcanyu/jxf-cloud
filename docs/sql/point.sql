@@ -63,10 +63,6 @@ CREATE TABLE IF NOT EXISTS point_lot
 
 -- 存量回填：上线时 point_lot 为空，必须为已有余额补一个批次，否则对账第三条检查会全线告警。
 -- 不按流水逐条回填：有扣减的账户里「正流水合计」大于余额，回填后批次合计仍不等于余额。
--- 因此每个账户按当前余额建一个永不过期批次。脚本幂等，重复执行不会新增行。
--- 由部署时手工执行一次，不放进应用启动流程（滚动发布可能重复执行）。
--- INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at)
--- SELECT p.point_code, CONCAT('point-backfill:', p.point_code), p.count, p.count, NULL, NOW(3)
--- FROM point_tbl p
--- WHERE p.count > 0
---   AND NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.message_id = CONCAT('point-backfill:', p.point_code));
+-- 因此每个「完全没有批次」的账户按当前余额建一个永不过期批次。
+-- 可执行版本在 deploy/kubernetes/45-point-backfill.yaml（ConfigMap + 一次性 Job），由部署时执行一次，
+-- 不放进应用启动流程：滚动发布会重复执行。

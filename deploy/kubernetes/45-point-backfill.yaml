@@ -1,0 +1,98 @@
+# 积分批次回填：一次性 Job
+#
+# 背景：上线批次模型时 point_lot 是空表，point_tbl 里已有余额。不回填的话对账第三条检查
+# （余额 == 批次剩余合计）会全线告警，过期任务也没有批次可清。
+#
+# 用法（必须先把 docs/sql/point.sql 应用到 athena-mysql）：
+#   kubectl apply -f deploy/kubernetes/45-point-backfill.yaml
+#   kubectl -n athena logs job/athena-point-backfill
+#   kubectl -n athena delete job athena-point-backfill   # 重新执行前先删（Job 不可重跑）
+#
+# 脚本幂等，重复执行不会新增行；只给「完全没有批次的账户」补一个永不过期批次，
+# 有批次但余额多出来的账户不动——那种是数据已经不平，该走对账 + REPAIR 人工判断。
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: athena-point-backfill-sql
+  namespace: athena
+  labels:
+    app: athena-point-backfill
+data:
+  backfill.sql: |
+    -- 每个没有批次的账户按当前余额建一个永不过期批次
+    INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at)
+    SELECT p.point_code, CONCAT('point-backfill:', p.point_code), p.count, p.count, NULL, NOW(3)
+    FROM point_tbl p
+    WHERE p.count > 0
+      AND NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.point_code = p.point_code);
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: athena-point-backfill
+  namespace: athena
+  labels:
+    app: athena-point-backfill
+spec:
+  # Job 本身不能重跑，靠删除后重建；失败一次就停，避免反复打库
+  backoffLimit: 0
+  # 成功后一小时自动清理，日志在 Pod 里，别让它一直挂着
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: athena-point-backfill
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: backfill
+          image: mysql:8.4
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              mysql --default-character-set=utf8mb4 \
+                -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USERNAME" seata_point < /sql/backfill.sql
+              echo "== 回填后仍无批次的账户数（应为 0） =="
+              mysql --default-character-set=utf8mb4 \
+                -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USERNAME" seata_point \
+                -e "SELECT COUNT(*) AS pending FROM point_tbl p
+                    WHERE p.count > 0
+                      AND NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.point_code = p.point_code);"
+          env:
+            - name: DB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: athena-env
+                  key: DB_HOST
+            - name: DB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: athena-env
+                  key: DB_PORT
+            - name: DB_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: athena-secret
+                  key: DB_USERNAME
+            # 密码走 MYSQL_PWD，不出现在命令行与进程列表里
+            - name: MYSQL_PWD
+              valueFrom:
+                secretKeyRef:
+                  name: athena-secret
+                  key: DB_PASSWORD
+          volumeMounts:
+            - name: sql
+              mountPath: /sql
+              readOnly: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+      volumes:
+        - name: sql
+          configMap:
+            name: athena-point-backfill-sql
