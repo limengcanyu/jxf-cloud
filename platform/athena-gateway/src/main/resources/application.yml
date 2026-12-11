@@ -58,10 +58,12 @@ management:
       show-details: never
       group:
         liveness:
+          # 显式只含 livenessState：路由表重建、依赖抖动都不该触发重启
           include: livenessState
-        # 网关没有数据库；Redis 只用于限流且过滤器 fail-open，不该因为 Redis 抖动把唯一入口摘掉
+        # 网关没有数据库；Redis 只用于限流且过滤器 fail-open，不该因为 Redis 抖动把唯一入口摘掉。
+        # gatewayRoutes 只判断「路由表是否为空」，不探测下游实例，避免单个服务挂掉摘掉整个入口
         readiness:
-          include: readinessState
+          include: readinessState,gatewayRoutes
     shutdown:
       enabled: false
   metrics:

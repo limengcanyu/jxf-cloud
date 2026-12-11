@@ -164,7 +164,7 @@ platform/athena-gateway
 
 - **维度**：已登录请求按 `userId` 限流（`AuthGlobalFilter` 用 claims 覆盖过的头），白名单接口退化到客户端 IP。网关是入口，按用户限能挡住单个账号刷接口，按 IP 限能挡住未登录接口被批量打。
 - **顺序**：`-90`，晚于鉴权（`-100`）早于路由转发。放前面拿不到真实 userId，放后面已经打到下游了。
-- **不接 Gateway 自带的 `RequestRateLimiter`**：它的参数绑在路由 filter 上，而本项目路由一部分在 yml、一部分在 `GatewayFilterConfig` 里，逐个路由配阈值容易漏；而且它需要 `ConfigurationService`、`ConfigurationService` 的脚本 bean 等一串内部件。自研一个 GlobalFilter 只有 40 行，阈值集中在 `athena.gateway.ratelimit.*`。
+- **不接 Gateway 自带的 `RequestRateLimiter`**：它的参数绑在路由 filter 上，逐个路由配阈值容易漏（尤其是走服务发现自动生成的路由）；而且它需要 `ConfigurationService`、`ConfigurationService` 的脚本 bean 等一串内部件。自研一个 GlobalFilter 只有 40 行，阈值集中在 `athena.gateway.ratelimit.*`。
 - **fail-open**：Redis 异常时放行并记 warn，与接口级限流保持一致。
 - **429 响应**：`Result{code:"429"}` + `Retry-After: 1`，与接口级的 429 同形。
 

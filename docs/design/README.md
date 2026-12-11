@@ -19,7 +19,7 @@
 | 积分扣减 | `services/athena-point-service` | `POST /point/deduct`，`athena.point.deduct.enabled=true` 才装配 | `athena.point.deduct` | 关系库（流水 `uk_message_id` + 条件更新） | 唯一键互斥；`count >= ?` 挡超额 | 400 / 409 |
 | 积分有效期 | `services/athena-point-service` | 入账同事务建批；扣减消耗批次；`athena.point.expiry.enabled=true` 后定时清理到期批次 | `athena.point.lot` / `athena.point.expiry` | 关系库（`point_lot`：`uk_lot_message` + `ORDER BY expire_at IS NULL, expire_at, id FOR UPDATE`） | 过期流水 `point-expire:<lotId>` 幂等；条件更新挡负余额 | 后台任务，无对外错误码 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)、[健康检查与探针](health-probes.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)、[健康检查与探针](health-probes.md)、[网关路由表健康检查](gateway-route-health.md)。
 
 部署层的探针分组与优雅停机不属于某个服务组件：共享配置在 `athena-common-web` 的 `athena-common.yml`，网关 / Eureka / api-docs / admin / alert 各自维护，清单参数统一在 `deploy/kubernetes/`。
 

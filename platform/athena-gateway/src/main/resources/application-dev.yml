@@ -16,7 +16,6 @@ eureka:
     serviceUrl:
       defaultZone: http://localhost:8761/eureka/
 
-# GatewayFilterConfig 中配置 modifyRequestBody 后，这里不用再配置
 spring:
   cloud:
     # register using nacos
