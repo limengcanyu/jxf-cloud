@@ -7,6 +7,7 @@ import com.spring.cloud.order.service.entity.Order;
 import com.spring.cloud.order.service.event.OrderEventPublisher;
 import com.spring.cloud.order.service.feign.PointFeignClient;
 import com.spring.cloud.order.service.feign.StockFeignClient;
+import com.spring.cloud.order.service.feign.dto.StockDeductCommand;
 import com.spring.cloud.order.service.mapper.OrderMapper;
 import com.spring.cloud.order.service.service.OrderService;
 import io.seata.spring.annotation.GlobalTransactional;
@@ -50,7 +51,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         BigDecimal orderMoney = new BigDecimal(count).multiply(new BigDecimal(5));
         Order order = new Order().setUserId(userId).setCommodityCode(commodityCode).setCount(count).setMoney(orderMoney);
         orderMapper.insert(order);
-        Result result = requireSuccess(stockFeignClient.deduct(commodityCode, count));
+        Result result = requireSuccess(stockFeignClient.deduct(
+                new StockDeductCommand(orderDeductNo(order), commodityCode, count)));
         publishOrderCreated(order);
         return result;
     }
@@ -65,6 +67,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         Result result = requireSuccess(pointFeignClient.increase(pointCode, count));
         publishOrderCreated(order);
         return result;
+    }
+
+    /**
+     * 用订单主键做库存扣减的幂等键：Seata 分支重试、Feign 超时重发打回同一个订单时，
+     * 键相同，库存服务只会扣一次。
+     *
+     * <p>主键是自增列，{@code insert} 之后必须已回填；拿不到说明表定义或主键策略被改过，
+     * 此时宁可失败也不要在没有幂等键的情况下扣库存。</p>
+     */
+    private String orderDeductNo(Order order) {
+        if (order.getId() == null) {
+            throw new IllegalStateException("订单主键未回填，无法生成库存扣减幂等键");
+        }
+        return "order-" + order.getId();
     }
 
     /**

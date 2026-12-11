@@ -11,6 +11,6 @@ public class StockFallbackFactory extends ResultFallbackFactory<StockFeignClient
 
     @Override
     protected StockFeignClient fallback(Throwable cause) {
-        return (commodityCode, count) -> degrade(cause);
+        return command -> degrade(cause);
     }
 }

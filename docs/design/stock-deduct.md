@@ -48,7 +48,7 @@ WHERE commodity_code = #{commodityCode} AND count >= #{count}
 
 **事务边界很关键**：幂等记录和库存扣减在同一个事务里。库存不足抛 409 时事务回滚，那条幂等记录一起消失——库存不足不是「已经扣过」，补货之后同一个 `deductNo` 必须还能重试。如果记录留下来了，这个 `deductNo` 就被永久烧掉，调用方只能换号，账就对不上了。
 
-老路径 `GET /stock/deduct` 保留：order-service 的 `StockFeignClient` 是 `@GetMapping("stock/deduct")`，改方法要两个服务一起发。它没有幂等键，重发就是重复扣，这是明确的已知取舍。
+老路径 `GET /stock/deduct` 保留只为兼容：order-service 的 `StockFeignClient` 已切到 POST（见[下单链路接入库存幂等键](order-stock-deduct.md)），现在它**没有任何调用方**。它没有幂等键，重发就是重复扣，属于应删除的死代码。
 
 ## 3. 错误码
 

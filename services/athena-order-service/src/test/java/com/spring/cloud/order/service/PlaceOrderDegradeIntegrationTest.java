@@ -68,6 +68,11 @@ class PlaceOrderDegradeIntegrationTest {
 
     private static final AtomicInteger STOCK_HITS = new AtomicInteger();
 
+    /** 桩收到的最后一次请求，用来断言订单服务真的走 POST 且带上了幂等键。 */
+    private static volatile String lastMethod;
+
+    private static volatile String lastBody;
+
     private static final HttpServer STOCK = startStockStub();
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
@@ -116,6 +121,12 @@ class PlaceOrderDegradeIntegrationTest {
         assertEquals(200, response.statusCode());
         assertEquals("0", JSONObject.parseObject(response.body()).getString("code"));
         assertEquals(1, orderCount());
+
+        assertEquals("POST", lastMethod, "带幂等键的扣减必须走 POST");
+        JSONObject command = JSONObject.parseObject(lastBody);
+        assertEquals("order-" + maxOrderId(), command.getString("deductNo"), "幂等键必须用订单主键");
+        assertEquals("p1", command.getString("commodityCode"));
+        assertEquals(1, command.getIntValue("count"));
     }
 
     @Test
@@ -164,11 +175,19 @@ class PlaceOrderDegradeIntegrationTest {
         }
     }
 
+    private static int maxOrderId() {
+        return queryInt("SELECT COALESCE(MAX(id), 0) FROM order_tbl");
+    }
+
     private static int orderCount() {
+        return queryInt("SELECT COUNT(*) FROM order_tbl");
+    }
+
+    private static int queryInt(String sql) {
         try (Connection connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(),
                 MYSQL.getPassword())) {
             try (Statement statement = connection.createStatement()) {
-                var resultSet = statement.executeQuery("SELECT COUNT(*) FROM order_tbl");
+                var resultSet = statement.executeQuery(sql);
                 resultSet.next();
                 return resultSet.getInt(1);
             }
@@ -216,6 +235,8 @@ class PlaceOrderDegradeIntegrationTest {
             HttpServer server = HttpServer.create(new InetSocketAddress(0), 0);
             server.createContext("/stock/deduct", exchange -> {
                 STOCK_HITS.incrementAndGet();
+                lastMethod = exchange.getRequestMethod();
+                lastBody = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
                 int status = STOCK_FAILING.get() ? 500 : 200;
                 byte[] bytes = (STOCK_FAILING.get()
                         ? "{\"code\":\"500\",\"message\":\"库存服务内部错误\"}"
