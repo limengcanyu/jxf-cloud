@@ -97,6 +97,14 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `HealthProbeIntegrationTest`（athena-point-service）用真实 Tomcat + 真实 MySQL 验探针契约：`/actuator/health/readiness`、`/liveness`、整体 `/health` 都返回 200 且 `UP`；再直接读 `Environment` 断言 `server.shutdown=graceful`、`spring.lifecycle.timeout-per-shutdown-phase=20s`，以及 **readiness 分组含 `db`、liveness 分组只有 `livenessState`**。后一条是这套配置里最容易被后改坏的地方：`db` 一旦进了 liveness，数据库抖动就会变成全集群重启，所以用用例把它钉住。
 `GatewayRouteHealthIndicatorTest`（athena-gateway）验路由表判定：路由非空 → `UP` 且 detail 带 `routeCount`/`routeIds`；空表 → `DOWN` 并给出排查方向；`RouteLocator` 抛异常或挂住（`Flux.never()` + 50ms 超时）→ `DOWN` 带异常信息，不会把探针拖死；15 条路由时 detail 只列 10 个、`routeCount` 仍是 15；`athena.gateway.health.routes.enabled=false` 时不注册 Bean。
+`ConsumerLagCalculatorTest`（athena-component-reliable-message-kafka）钉住 lag 口径：正常差值、没提交过 offset 用 earliest 兜底、日志被清理时按 earliest 算、已提交 offset 超过 latest 时记 0 不报负数、按 topic/分区排序、topic 前缀过滤。
+
+`ConsumerLagMonitorTest` 验调度闭环：采集成功把分区 lag 与成员数写进指标、`success=1`；采集抛异常时 `success=0`、错误计数 +1 且**旧数据不被覆盖**；没有消费组不启动调度；间隔为 0 直接拒绝；`stop()` 关掉 AdminClient。
+
+`ConsumerLagAutoConfigurationTest` 验装配条件：默认关闭、打开后三个 Bean 齐全且随容器启动、`group-ids` 为空时回落到 `spring.kafka.consumer.group-id`、两个都没有时容器照常起但调度不启动、容器里没有 `MeterRegistry` 时不装配（`@ConditionalOnClass` 管不了这件事，必须 `@ConditionalOnBean` + `afterName` 才成立）。
+
+`ConsumerLagCollectorIntegrationTest` 用真实 `apache/kafka:3.9.1`：造 3 条消息并把 offset 提交到 0 后关闭消费者（有已提交位点、没有成员，正是停摆现场）→ `lag=3` 且 `members=0`；追平到 latest → `lag=0`；topic 前缀不匹配不产出任何行；broker 不可达整体抛出交给调用方标 unknown。
+
 
 `GatewayRouteHealthIntegrationTest` / `GatewayRouteHealthEmptyRoutesIntegrationTest`（athena-gateway）真实启动网关验分组接线：dev 配置有路由时 `/actuator/health/readiness` 返回 200 `UP`、`/liveness` 也 200；切到没有路由的 profile 后 readiness 转 **503 `DOWN`**，而 liveness 仍 200 `UP`——空路由表是配置问题，重启解决不了，不能连带触发重启。
 

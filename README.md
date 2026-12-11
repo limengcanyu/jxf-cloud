@@ -225,6 +225,7 @@ docker compose up -d
 - Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源，导入 Spring Boot 看板（ID `11378`）即可看图。
 - 消费侧指标：`athena_consumer_messages_total{consumer,result}` 与 `athena_consumer_duration_seconds`，由 `ReliableKafkaListener` 自动打点；告警规则见 `deploy/monitoring/prometheus/rules/athena-consumer.yml`（失败 / 重复率过高 / 处理变慢）。
 - 积分对账指标：`athena_point_reconcile_mismatch_total`（累计）与 `athena_point_reconcile_last_mismatch`（最近一轮），只在 point-service 打开 `athena.point.reconcile.enabled=true` 后出现；告警规则见 `deploy/monitoring/prometheus/rules/athena-point-reconcile.yml`（最近一轮不一致 > 0 持续 10 分钟）。
+- 消费积压：`athena_kafka_consumer_lag{group,topic,partition}`、`athena_kafka_consumer_members{group}`、`athena_kafka_consumer_collect_success`，由 `ConsumerLagMonitor` 用 `AdminClient` 定时采「已提交 offset vs 分区最新 offset」；只在打开 `athena.reliable-message.kafka.lag.enabled=true` 后出现（默认关），告警规则见 `deploy/monitoring/prometheus/rules/athena-kafka-lag.yml`（有积压且无消费者 / 积压过高 / 采集失败）。上面那组指标讲「处理得对不对」，这组讲「有没有在落后」。
 - 积分过期指标：`athena_point_expire_expired_total`（已过期积分总量）与 `athena_point_expire_failed_total`（失败批次数），只在打开 `athena.point.expiry.enabled=true` 后出现；失败批次的账已不平，由上面的对账告警兜住。
 - 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
 

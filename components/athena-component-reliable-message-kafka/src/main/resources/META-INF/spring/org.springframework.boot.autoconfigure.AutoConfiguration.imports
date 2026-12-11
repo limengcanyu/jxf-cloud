@@ -1,2 +1,3 @@
 com.spring.cloud.common.message.kafka.ReliableMessageKafkaAutoConfiguration
 com.spring.cloud.common.message.kafka.ReliableMessageKafkaConsumerAutoConfiguration
+com.spring.cloud.common.message.kafka.lag.ConsumerLagAutoConfiguration

@@ -1,0 +1,41 @@
+# 消费积压与停摆，指标来自 ConsumerLagMonitor（AdminClient 定时采 committed / latest）。
+#   athena.kafka.consumer.lag{group,topic,partition} → athena_kafka_consumer_lag
+#   athena.kafka.consumer.members{group}             → athena_kafka_consumer_members
+#   athena.kafka.consumer.collect.success            → athena_kafka_consumer_collect_success
+#
+# 与 athena-consumer.yml 的分工：那份管「处理得对不对」（失败、重复、变慢），这份管「有没有在落后」。
+# 所有规则都带 success == 1：采集自己挂了的时候不能拿过期数据判断业务，那种情况由第三条规则单独报。
+groups:
+  - name: athena-consumer-lag
+    rules:
+      - alert: AthenaConsumerStalled
+        expr: |
+          (sum by (group, topic) (athena_kafka_consumer_lag) > 0)
+            and on (group) (athena_kafka_consumer_members == 0)
+            and on () (athena_kafka_consumer_collect_success == 1)
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "消费停摆：有积压但没有活着的消费者"
+          description: "group {{ $labels.group }} 的 topic {{ $labels.topic }} 积压 {{ $value }} 条，组内成员数为 0；检查消费者容器是否在运行、是否订阅失败、是否卡在重平衡"
+
+      - alert: AthenaConsumerLagHigh
+        expr: |
+          (sum by (group, topic) (athena_kafka_consumer_lag) > 5000)
+            and on () (athena_kafka_consumer_collect_success == 1)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "消费积压持续偏高"
+          description: "group {{ $labels.group }} 的 topic {{ $labels.topic }} 积压 {{ $value }} 条且 15 分钟没降下来；先看单条处理耗时与下游，再考虑加实例或加分区"
+
+      - alert: AthenaConsumerLagCollectFailed
+        expr: athena_kafka_consumer_collect_success == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "lag 采集失败，积压数据不可信"
+          description: "最近一次采集失败已持续 10 分钟，前面的停摆/积压告警会被自动抑制；先查 broker 连通性与 ACL，再查消费组名是否写错"
