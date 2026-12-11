@@ -3,8 +3,12 @@ package com.spring.cloud.point.service.adjust;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.dto.PointAdjustRequest;
 import com.spring.cloud.point.service.dto.PointAdjustResult;
+import com.spring.cloud.point.service.dto.PointAdjustSummary;
+import com.spring.cloud.point.service.dto.PointAdjustView;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import lombok.extern.slf4j.Slf4j;
@@ -53,6 +57,10 @@ public class PointAdjustService {
      * 单次调账绝对值上限，防手滑多打一个零。
      */
     private static final int MAX_ADJUST_ABS = 1_000_000;
+
+    private static final int DEFAULT_ADJUST_LIMIT = 20;
+
+    private static final int MAX_ADJUST_LIMIT = 100;
 
     private final PointAdjustRepository repository;
 
@@ -118,6 +126,30 @@ public class PointAdjustService {
             noopCounter.increment();
         }
         return result;
+    }
+
+    /**
+     * 查某账户的调账记录，键集分页。多查一条来判断 {@code hasMore}，不做 COUNT。
+     *
+     * @param pointCode 积分账户，必填
+     * @param limit     单页条数，null 取 20，范围 1~100
+     * @param beforeId  游标，只返回 {@code id < beforeId}；首页传 null
+     */
+    public PointAdjustSummary adjusts(String pointCode, Integer limit, Long beforeId) {
+        String code = requireText(pointCode, "pointCode", MAX_POINT_CODE_LENGTH);
+        int size = limit == null ? DEFAULT_ADJUST_LIMIT : limit;
+        if (size < 1 || size > MAX_ADJUST_LIMIT) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "limit 取值范围 1~" + MAX_ADJUST_LIMIT);
+        }
+        if (beforeId != null && beforeId <= 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "beforeId 必须为正整数");
+        }
+        List<PointAdjustView> rows = repository.recentAdjusts(code, beforeId, size + 1);
+        boolean hasMore = rows.size() > size;
+        if (hasMore) {
+            rows = new ArrayList<>(rows.subList(0, size));
+        }
+        return new PointAdjustSummary(code, rows, hasMore);
     }
 
     private PointAdjustResult apply(PointAdjustRequest request) {

@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS point_adjust
     created_at     DATETIME(3)  NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_adjust_no (adjust_no),
-    KEY idx_point_code_created (point_code, created_at)
+    KEY idx_point_code_created (point_code, created_at),
+    KEY idx_point_code_id (point_code, id)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='积分人工调账审计';

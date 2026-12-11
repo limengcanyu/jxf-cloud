@@ -20,7 +20,9 @@ GET /point/adjust?pointCode=U-1&limit=20&beforeId=123
 
 响应 `data` 为 `PointAdjustSummary`：`pointCode`、`adjusts`（数组）、`hasMore`。
 
-单条 `PointAdjustView`：`adjustNo`、`count`、`balanceBefore`、`balanceAfter`、`reason`、`operator`、`createdAt`（`yyyy-MM-dd HH:mm:ss.SSS`，与流水查询同一格式）。
+单条 `PointAdjustView`：`id`、`adjustNo`、`count`、`balanceBefore`、`balanceAfter`、`reason`、`operator`、`createdAt`（`yyyy-MM-dd HH:mm:ss.SSS`，与流水查询同一格式）。
+
+`id` 必须回给调用方：它就是下一页的 `beforeId`，不给 `id` 调用方无法翻页。
 
 `hasMore` 的判定：多查一条（`limit + 1`），取到就说明还有下一页，返回前 `limit` 条并把 `hasMore` 置真。不用 `COUNT(*)`——审计表只增不减，全表计数只会越来越慢，而前端只需要知道「还有没有」。
 

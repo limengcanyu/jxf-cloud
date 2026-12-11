@@ -1,8 +1,13 @@
 package com.spring.cloud.point.service.adjust;
 
 import com.spring.cloud.point.service.dto.PointAdjustResult;
+import com.spring.cloud.point.service.dto.PointAdjustView;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
@@ -14,6 +19,9 @@ import org.springframework.stereotype.Repository;
 public class PointAdjustRepository {
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+
+    private static final DateTimeFormatter DISPLAY_FORMAT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS");
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -72,6 +80,32 @@ public class PointAdjustRepository {
         jdbcTemplate.update("""
                 INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
                 VALUES (?, ?, ?, NULL, ?)""", "point-adjust:" + adjustNo, pointCode, count, LocalDateTime.now(ZONE));
+    }
+
+    /**
+     * 某账户的调账记录，按 {@code id} 倒序，最多 {@code limit} 条。
+     *
+     * <p>{@code beforeId} 为空时走不带游标的 SQL：两条语句分开写，避免 {@code (? IS NULL OR id < ?)}
+     * 让优化器用不上 {@code idx_point_code_id}。
+     */
+    public List<PointAdjustView> recentAdjusts(String pointCode, Long beforeId, int limit) {
+        String baseSql = """
+                SELECT id, adjust_no, count, balance_before, balance_after, reason, operator, created_at
+                FROM point_adjust
+                WHERE point_code = ?""";
+        if (beforeId == null) {
+            return jdbcTemplate.query(baseSql + " ORDER BY id DESC LIMIT ?", this::mapView, pointCode, limit);
+        }
+        return jdbcTemplate.query(baseSql + " AND id < ? ORDER BY id DESC LIMIT ?", this::mapView,
+                pointCode, beforeId, limit);
+    }
+
+    private PointAdjustView mapView(ResultSet rs, int rowNum) throws SQLException {
+        Timestamp createdAt = rs.getTimestamp("created_at");
+        return new PointAdjustView(rs.getLong("id"), rs.getString("adjust_no"), rs.getInt("count"),
+                rs.getInt("balance_before"), rs.getInt("balance_after"), rs.getString("reason"),
+                rs.getString("operator"),
+                createdAt == null ? null : createdAt.toLocalDateTime().format(DISPLAY_FORMAT));
     }
 
     /**

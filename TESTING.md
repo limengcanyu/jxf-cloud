@@ -70,6 +70,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointAdjustServiceTest`（athena-point-service）先在真实 MySQL 上钉住一个容易被写错的事实：**同时改余额和流水的调账不改变两者的差额**，所以修账必须走 `REPAIR`（只改余额、以流水合计为准）。用例覆盖：加分建账户、扣分、扣成负数 409 且不留痕、同号重试与两线程并发同号只生效一次（余额只变一次、审计与流水各一条）、参数与 `mode` 校验、`COMPENSATE` 后差额不变、`REPAIR` 把差额清零且不新增流水、`REPAIR` 修孤儿流水（账户行不存在时按流水合计建行）、账已平时 `REPAIR` 返回 `applied=false` 且不写审计。`PointAdjustHttpTest` 起真实 Tomcat 验 200/400/409 与 `Result` 形状，并断言调账后 `/point/flow` 能看到 `point-adjust:<adjustNo>` 这一笔；`PointAdjustControllerToggleTest` 验开关不开时控制器压根不装配。
 
+`PointAdjustQueryTest` / `PointAdjustQueryIntegrationTest`（athena-point-service）验调账记录查询：前者用 mock 仓储覆盖参数校验（空/超长 `pointCode`、`limit` 0 与 101、`beforeId` 0 与负数）以及「多查一条判 `hasMore`」「不足一页时为假」「游标原样下传」；后者用真实 MySQL + Tomcat 走完整翻页：三笔调账倒序返回且 `balanceBefore/balanceAfter` 与写入顺序一致，`limit=2` 时 `hasMore=true`，用第一页最后一条的 `id` 作 `beforeId` 取第二页，两页拼起来正好三条、不重不漏——这条钉住键集分页的语义，offset 分页在有新记录插入时会重复或漏记。
+
 `ReliableKafkaListenerMetricsTest` / `MicrometerConsumerMetricsRecorderTest`（athena-component-reliable-message-kafka）守的是告警的「标尺」：`athena.consumer.messages` 靠 `result` 标签区分 processed/duplicate/failed，告警表达式写死了这些标签值，所以测试直接把标签值断言死；另有用例断言耗时只在真正执行的那次记录、不存在 `MeterRegistry` 时退化成 `NOOP` 不抛 NPE，以及业务异常既记 `failed` 又原样抛出（否则 offset 会被误提交）。
 
 `ConsumedMessageArchiverTest`（athena-component-reliable-message）在真实 MySQL 上验去重表归档：只删 `consumed_at` 早于保留窗口的行、窗口内一行不动；积压 5 条而单批 2 条时分多批删完；`max-batches=1` 时一轮只删一批（钉住「单轮总量有上限」）；同样重要的是语义用例——归档后同一个 `(consumer, message_id)` 再次 `markConsumed` 返回 true，说明去重表是滑动窗口而不是永久账本。`ConsumedMessageArchiveAutoConfigurationTest` 验默认不装配、`archive.enabled=true` 才装配，且 `retention`/`interval`/批大小绑定正确。
