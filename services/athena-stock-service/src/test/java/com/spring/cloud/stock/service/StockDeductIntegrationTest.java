@@ -1,0 +1,273 @@
+package com.spring.cloud.stock.service;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.stock.service.service.StockService;
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.mysql.MySQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 库存扣减的真实行为：真实 MySQL + 真实 Tomcat。
+ *
+ * <p>重点不是「能扣」，而是三件以前做不到的事：并发不丢更新、扣不成负数、错参数与不存在的商品
+ * 各自返回 400/404/409 而不是 500。</p>
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "spring.profiles.active=dev",
+        "eureka.client.enabled=false",
+        "spring.cloud.discovery.enabled=false",
+        "spring.cloud.service-registry.auto-registration.enabled=false",
+        "spring.cloud.nacos.config.enabled=false",
+        "spring.cloud.nacos.discovery.enabled=false",
+        "seata.enabled=false",
+        "logging.file.name=target/logs/stock-deduct-test.log"
+})
+class StockDeductIntegrationTest {
+
+    private static final String PRODUCT = "product-1";
+
+    private static final HttpClient CLIENT = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+
+    private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withDatabaseName("seata_stock")
+            .withUsername("test")
+            .withPassword("test");
+
+    static {
+        MYSQL.start();
+        initSchema();
+    }
+
+    @LocalServerPort
+    private int port;
+
+    @Autowired
+    private StockService stockService;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @DynamicPropertySource
+    static void overrides(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        registry.add("spring.datasource.username", MYSQL::getUsername);
+        registry.add("spring.datasource.password", MYSQL::getPassword);
+    }
+
+    @BeforeEach
+    void clean() {
+        jdbcTemplate.update("DELETE FROM stock_tbl");
+    }
+
+    @Test
+    @DisplayName("扣减成功，库存按数量减少")
+    void deductsStock() {
+        seed(PRODUCT, 100);
+
+        stockService.deduct(PRODUCT, 30);
+
+        assertEquals(70, stock());
+    }
+
+    @Test
+    @DisplayName("库存恰好扣光")
+    void deductsExactlyToZero() {
+        seed(PRODUCT, 10);
+
+        stockService.deduct(PRODUCT, 10);
+
+        assertEquals(0, stock());
+    }
+
+    @Test
+    @DisplayName("库存不足返回 409，且一行都不改")
+    void rejectsInsufficientStock() {
+        seed(PRODUCT, 5);
+
+        ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(PRODUCT, 6));
+
+        assertEquals(HttpStatus.CONFLICT, exception.getStatus());
+        assertTrue(exception.getMessage().contains("当前 5"));
+        assertEquals(5, stock());
+    }
+
+    @Test
+    @DisplayName("商品不存在返回 404，不是 500")
+    void rejectsUnknownCommodity() {
+        ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct("product-x", 1));
+
+        assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+    }
+
+    @Test
+    @DisplayName("参数非法一律 400：缺参、0、负数、空白、超长都不碰数据库")
+    void rejectsInvalidParameters() {
+        seed(PRODUCT, 10);
+
+        assertEquals(HttpStatus.BAD_REQUEST, statusOf(null, 1));
+        assertEquals(HttpStatus.BAD_REQUEST, statusOf(PRODUCT, null));
+        assertEquals(HttpStatus.BAD_REQUEST, statusOf(PRODUCT, 0));
+        assertEquals(HttpStatus.BAD_REQUEST, statusOf(PRODUCT, -5));
+        assertEquals(HttpStatus.BAD_REQUEST, statusOf("   ", 1));
+        assertEquals(HttpStatus.BAD_REQUEST, statusOf("x".repeat(65), 1));
+        assertEquals(10, stock(), "参数校验失败不该改动库存");
+    }
+
+    @Test
+    @DisplayName("并发扣减不丢更新：库存 10、两笔各扣 6，只有一笔成功，剩 4")
+    void survivesConcurrentDeducts() throws Exception {
+        seed(PRODUCT, 10);
+
+        List<String> results = runConcurrently(List.of(() -> deductQuietly(6), () -> deductQuietly(6)));
+
+        assertEquals(1, results.stream().filter("ok" ::equals).count(), results.toString());
+        assertEquals(1, results.stream().filter("conflict" ::equals).count(), results.toString());
+        assertEquals(4, stock(), "两次都读到 10 各自写回 4 的丢失更新会让这里变成 4 以外的值");
+    }
+
+    @Test
+    @DisplayName("数据库 CHECK 兜底：直接写成负数会被拒绝")
+    void databaseRejectsNegativeStock() {
+        seed(PRODUCT, 1);
+
+        assertThrows(Exception.class,
+                () -> jdbcTemplate.update("UPDATE stock_tbl SET count = -1 WHERE commodity_code = ?", PRODUCT));
+        assertEquals(1, stock());
+    }
+
+    @Test
+    @DisplayName("HTTP：成功返回 Result data=true，失败返回 400/404/409")
+    void httpStatusCodes() throws Exception {
+        seed(PRODUCT, 5);
+
+        JSONObject ok = JSON.parseObject(send("/stock/deduct?commodityCode=" + PRODUCT + "&count=2").body());
+        assertEquals("0", ok.getString("code"));
+        assertTrue(ok.getBooleanValue("data"));
+
+        assertEquals(400, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=0").statusCode());
+        assertEquals(404, send("/stock/deduct?commodityCode=product-x&count=1").statusCode());
+        assertEquals(409, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=99").statusCode());
+        assertEquals(3, stock());
+    }
+
+    private String deductQuietly(int count) {
+        try {
+            stockService.deduct(PRODUCT, count);
+            return "ok";
+        } catch (ApiException e) {
+            return e.getStatus() == HttpStatus.CONFLICT ? "conflict" : "other";
+        }
+    }
+
+    private static List<String> runConcurrently(List<Callable<String>> tasks) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
+        CyclicBarrier barrier = new CyclicBarrier(tasks.size());
+        try {
+            List<Future<String>> futures = new ArrayList<>();
+            for (Callable<String> task : tasks) {
+                futures.add(pool.submit(() -> {
+                    barrier.await(5, TimeUnit.SECONDS);
+                    return task.call();
+                }));
+            }
+            List<String> results = new ArrayList<>();
+            for (Future<String> future : futures) {
+                results.add(future.get(10, TimeUnit.SECONDS));
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private HttpStatus statusOf(String commodityCode, Integer count) {
+        return assertThrows(ApiException.class, () -> stockService.deduct(commodityCode, count)).getStatus();
+    }
+
+    private void seed(String commodityCode, int count) {
+        jdbcTemplate.update("INSERT INTO stock_tbl(commodity_code, count) VALUES (?, ?)", commodityCode, count);
+    }
+
+    private int stock() {
+        Integer count = jdbcTemplate.queryForObject(
+                "SELECT count FROM stock_tbl WHERE commodity_code = ?", Integer.class, PRODUCT);
+        return count == null ? -1 : count;
+    }
+
+    private HttpResponse<String> send(String path) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path)).GET().build();
+        return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+    }
+
+    private static void initSchema() {
+        String schema = readScript("docs/sql/stock.sql");
+        try (Connection connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(),
+                MYSQL.getPassword());
+             Statement statement = connection.createStatement()) {
+            for (String rawSql : schema.split(";")) {
+                String sql = Arrays.stream(rawSql.split("\n"))
+                        .filter(line -> !line.trim().startsWith("--"))
+                        .collect(Collectors.joining("\n"))
+                        .trim();
+                if (!sql.isEmpty()) {
+                    statement.execute(sql);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("初始化库存表失败", e);
+        }
+    }
+
+    private static String readScript(String relativePath) {
+        Path[] candidates = {Path.of(relativePath), Path.of("../../" + relativePath),
+                Path.of("../../../" + relativePath)};
+        for (Path candidate : candidates) {
+            if (Files.exists(candidate)) {
+                try {
+                    return Files.readString(candidate);
+                } catch (IOException e) {
+                    throw new IllegalStateException("读取 " + candidate + " 失败", e);
+                }
+            }
+        }
+        throw new IllegalStateException("未找到 " + relativePath);
+    }
+}

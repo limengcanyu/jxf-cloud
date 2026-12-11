@@ -79,6 +79,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `OrderCreatedConsumerTest` / `OrderCreatedConsumerIntegrationTest`（athena-alert-service）是消费侧的第一个真实使用方：单元用例钉住「坏消息必须抛出」——解析失败若被吞掉，监听器会把去重标记当成功保留，通知就永久补不回来；集成用例用 Testcontainers 起 `mysql:8.4`（脚本读 `docs/sql/reliable-message.sql`）与 `apache/kafka:3.9.1`，用原生 producer 发一条带 `athena-message-id` 头的 `order.created`，断言消费者只执行一次、去重表恰好一行 `spring-cloud-alert-service:order-created-notice`；再发同一条等 3 秒，处理计数与行数都不涨。另一个用例断言 `athena.reliable-message.dispatch-enabled=false` 时上下文里没有 `OutboxDispatchScheduler`——只消费的服务不该每 5 秒空扫一遍 outbox 表。
 
+`StockDeductIntegrationTest`（athena-stock-service）用真实 MySQL + 真实 Tomcat 把库存扣减钉住：扣减与扣光、库存不足 409 且**一行都不改**、商品不存在 404（不是 NPE 500）、参数矩阵（缺参、`null`、0、负数、空白、超长）全 400 且库存不动、绕过应用直接 `UPDATE ... SET count = -1` 被数据库 `CHECK` 拒绝。最关键的一条是并发：库存 10、两个线程各扣 6 同时发起，只有一个成功、另一个 409，最终库存 4——把实现换回「查出来减一遍再 updateById」，这条用例立刻报 `[ok, ok] expected: <1> but was: <2>`，正是超卖的样子。
+
 `PointCreditConsumerIntegrationTest`（athena-point-service）测的是账务类消费最关键的一件事：**去重键被归档之后，钱还会不会多算**。Testcontainers 起 `mysql:8.4`（`point.sql` + `reliable-message.sql` 同库）与 `apache/kafka:3.9.1`，发一条事件后断言余额与流水各就位；重发同一条被去重表挡下；然后**手工删掉 `athena_consumed_message` 里那一行再重发**，断言余额与流水仍只有一份——这条用例钉住 `point_flow.uk_message_id` 的必要性，否则归档窗口一过就会重复加分。另一个用例直接调 `creditOnce` 验证新用户首次入账自动建账户。`PointRewardRuleTest` 与 `OrderCreatedPointConsumerTest` 覆盖金额取整、缺字段抛出、金额不足 1 元不入账。
 
 `PointFlowQueryIntegrationTest`（athena-point-service）用真实 MySQL + 真实 Tomcat 断言查询接口的 HTTP 响应：三笔入账后按时间倒序返回、余额与明细同响应、`limit=2` 只给最新两条、缺 `pointCode` 与 `limit=0` 都是 400 且响应体仍是 `Result`（controller 的两个参数都声明成可选，缺参也走 service 校验，避免同一个接口出现 ProblemDetail 与 Result 两套错误结构）；另有「账户没有流水返回空列表而不是 404」。`PointFlowQueryTest` 在不启容器的情况下覆盖空/超长 `pointCode`、`limit` 为 0/负数/101 的 400，以及默认 20 与边界 1/100。

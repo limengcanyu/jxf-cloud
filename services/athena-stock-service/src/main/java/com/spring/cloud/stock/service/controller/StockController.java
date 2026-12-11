@@ -25,11 +25,15 @@ public class StockController {
     private StockService stockService;
 
     /**
-     * 减库存
+     * 减库存。
      *
-     * @param commodityCode 商品代码
-     * @param count         数量
-     * @return
+     * <p>用 GET 是历史契约（order-service 的 Feign 客户端就是这么调的），它确实不是幂等操作，
+     * 但改方法会同时改掉两个服务的接口，留作已知问题；参数校验与状态码在 service 层统一处理：
+     * 400 参数非法、404 商品不存在、409 库存不足。</p>
+     *
+     * @param commodityCode 商品代码，必填
+     * @param count         扣减数量，必须为正整数
+     * @return {@code data=true} 表示扣减成功
      */
     @GetMapping(path = "/deduct")
     public Result deduct(String commodityCode, Integer count) {

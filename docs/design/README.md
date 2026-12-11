@@ -18,9 +18,10 @@
 | 调账记录查询 | `services/athena-point-service` | `GET /point/adjust`，与调账共用开关 | 同上 | 关系库（`idx_point_code_id` 键集分页） | 只读，`limit + 1` 判 `hasMore` | 400 |
 | 积分扣减 | `services/athena-point-service` | `POST /point/deduct`，`athena.point.deduct.enabled=true` 才装配 | `athena.point.deduct` | 关系库（流水 `uk_message_id` + 条件更新） | 唯一键互斥；`count >= ?` 挡超额 | 400 / 409 |
 | 积分有效期 | `services/athena-point-service` | 入账同事务建批；扣减消耗批次；`athena.point.expiry.enabled=true` 后定时清理到期批次 | `athena.point.lot` / `athena.point.expiry` | 关系库（`point_lot`：`uk_lot_message` + `ORDER BY expire_at IS NULL, expire_at, id FOR UPDATE`） | 过期流水 `point-expire:<lotId>` 幂等；条件更新挡负余额 | 后台任务，无对外错误码 |
+| 库存扣减 | `services/athena-stock-service` | `GET /stock/deduct`（历史契约） | — | 关系库（`stock_tbl` + `CHECK count >= 0`） | 条件更新 `count >= ?` 挡超卖；参数在 service 校验 | 400 / 404 / 409 |
 | 批次查询 | `services/athena-point-service` | `GET /point/lot` | `athena.point.lot` | 关系库（`idx_point_expire`，与扣减同一排序） | 只读；默认只返回可用批次，`includeExpired=true` 才带过期未清的 | 400 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)、[批次查询](point-lot-query.md)、[健康检查与探针](health-probes.md)、[网关路由表健康检查](gateway-route-health.md)、[网关服务路由](gateway-routes.md)、[消费停摆检测](consumer-lag.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)、[批次查询](point-lot-query.md)、[库存扣减](stock-deduct.md)、[健康检查与探针](health-probes.md)、[网关路由表健康检查](gateway-route-health.md)、[网关服务路由](gateway-routes.md)、[消费停摆检测](consumer-lag.md)。
 
 部署层的探针分组与优雅停机不属于某个服务组件：共享配置在 `athena-common-web` 的 `athena-common.yml`，网关 / Eureka / api-docs / admin / alert 各自维护，清单参数统一在 `deploy/kubernetes/`。
 
@@ -50,6 +51,7 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | reliable-message-kafka | 45 | 阻塞等 ack、消息头去重、异常 rethrow、装配顺序（顶掉默认日志投递）、真实 Kafka + MySQL 端到端、消费侧指标三种结果与 NOOP 退化 |
 | gateway | 33 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由、路由表静态约束、四条服务路由的路径原样转发 |
 | order-service | 6 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游；下单后 outbox 投递到真实 Kafka |
+| stock-service | 8 | 扣减成功与扣光、库存不足 409 一行不改、商品不存在 404、参数矩阵 400、并发两笔各扣 6 只成一笔、数据库 CHECK 拒绝负数、HTTP 状态码 |
 | alert-service | 5 | 消费侧模板：坏消息必须抛出、真实 Kafka + MySQL 只处理一次、重复消息被去重表挡下、只消费不发时不起投递定时器 |
 | point-service | 110 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户、流水查询排序/limit/400、批次建批与 ttl、先到期先扣与跨批扣减、扣减失败批次回滚、过期任务幂等/余额不足回滚/批次大小截断、对账三类结果与指标（含余额对批次）、调账两种模式（补偿不改变差额 / 修复清零并补齐批次）、调账并发同号只生效一次、调账接口 400/409/404、调账记录键集翻页不重不漏、扣减不超额与同号幂等、批次查询默认只看可用批次与过期标记、部署清单里后台开关必须打开、回填 SQL 只补无批次账户且可重跑 |
 
