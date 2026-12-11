@@ -33,6 +33,7 @@ docker build -t athena/athena-gateway:1.0.0-SNAPSHOT \
 | MySQL | `seata_user` / `seata_order` / `seata_stock` / `seata_point` 四个 schema | `athena-mysql:3306` |
 | Nacos | Seata Server 的注册中心，order/stock/point 需要 | `athena-nacos:8848` |
 | Seata Server | 分布式事务，order/stock/point 需要 | 通过 Nacos 发现 |
+| Kafka | point / alert 消费 `order.created`，以及可选的消费 lag 采集 | 由 `spring.kafka.bootstrap-servers` 指定 |
 | Prometheus + Grafana | 指标看板与告警 | 见 `deploy/monitoring` |
 
 只跑网关 + 用户服务时，MySQL 之外都不需要；`deploy/monitoring` 的 compose 可以直接跑在宿主机。
@@ -61,6 +62,21 @@ curl -X POST http://localhost:8091/user/login \
 ```
 
 `athena-admin-server` 的账号密码仍是 `application.yml` 里的默认值 `user/password`，正式环境请一并替换。
+
+## 后台任务开关
+
+服务级开关不放进共享的 ConfigMap `athena-env`（那会让网关、用户服务也带上无关配置），而是写在各自 Deployment 的容器 `env` 里。
+
+`athena-point` 默认打开两个：
+
+| 开关 | 作用 | 前置条件 |
+| --- | --- | --- |
+| `ATHENA_POINT_EXPIRY_ENABLED=true` | 每小时清理到期批次的剩余积分，写 `point-expire:<lotId>` 负流水 | 已执行 `docs/sql/point.sql` 末尾的批次回填 |
+| `ATHENA_POINT_RECONCILE_ENABLED=true` | 每天比对余额与流水、余额与批次合计，只报告不修复 | 同上；不一致会打 ERROR 日志并触发 `AthenaPointBalanceMismatch` |
+
+`ATHENA_RELIABLE_MESSAGE_KAFKA_LAG_ENABLED` 在 `athena-point`、`athena-alert` 的清单里是**注释掉的**：本清单不含 Kafka，没有 broker 时采集只会每分钟刷错误指标并触发 `AthenaConsumerLagCollectFailed`。集群里接了 Kafka 再取消注释。
+
+这些开关有 `PointDeploymentSwitchTest` 盯着：清单里漏开、或把服务专属开关写进共享 ConfigMap、或默认打开 lag 采集，构建就会失败。
 
 ## 探针
 

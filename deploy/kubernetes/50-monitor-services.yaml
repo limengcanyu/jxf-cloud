@@ -188,6 +188,10 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          # 消费 lag 采集默认关：没有 Kafka broker 的集群打开它只会每 30s 刷 errors 指标，
+          # 并触发 AthenaConsumerLagCollectFailed 告警
+          # - name: ATHENA_RELIABLE_MESSAGE_KAFKA_LAG_ENABLED
+          #   value: "true"
           startupProbe:
             httpGet:
               path: /actuator/health/liveness

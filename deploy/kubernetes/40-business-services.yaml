@@ -267,6 +267,17 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          # 后台任务只在这个服务上打开：athena-env 是所有服务共享的，写进去会让网关/用户服务
+          # 也带上无关开关。过期任务会改余额，前提是已按 docs/sql/point.sql 末尾的脚本回填批次
+          env:
+            - name: ATHENA_POINT_EXPIRY_ENABLED
+              value: "true"
+            - name: ATHENA_POINT_RECONCILE_ENABLED
+              value: "true"
+            # 集群里接了 Kafka 再打开消费 lag 采集；没有 broker 时它每 30s 刷 errors 指标，
+            # 并触发 AthenaConsumerLagCollectFailed（Prometheus 规则见 deploy/monitoring）
+            # - name: ATHENA_RELIABLE_MESSAGE_KAFKA_LAG_ENABLED
+            #   value: "true"
           startupProbe:
             httpGet:
               path: /actuator/health/liveness

@@ -82,6 +82,8 @@ athena:
         interval: 30s
 ```
 
+k8s 清单里这一行是**注释掉的**：仓库的部署清单不包含 Kafka，没有 broker 的集群打开它只会每 30s 刷 `collect.errors` 并触发 `AthenaConsumerLagCollectFailed`。接了 Kafka 再在 `athena-point` / `athena-alert` 的容器 env 里加 `ATHENA_RELIABLE_MESSAGE_KAFKA_LAG_ENABLED=true`。
+
 没有可观测的消费组时监控器只打一条 warn 不启动调度——配错了能在启动日志里看见，但不影响服务。
 
 生命周期沿用 `SmartLifecycle`：`start()` 创建 `AdminClient` 与单线程调度器，`stop()` 先停调度再关客户端；采集异常只记日志与指标，不抛到调度线程外面。

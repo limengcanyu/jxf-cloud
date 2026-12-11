@@ -93,6 +93,8 @@ FOR UPDATE
 | `athena.point.expiry.batch-size` | `200` | 单轮最多处理多少批 |
 | `athena.point.lot.ttl` | `365d` | 新入账积分的有效期，`<=0` 表示永久（独立于本任务开关） |
 
+部署：k8s 清单里 `athena-point` 的容器 env 显式打开 `ATHENA_POINT_EXPIRY_ENABLED=true`（与对账一起），没写进共享 ConfigMap `athena-env`——那会让网关、用户服务也带上无关开关。打开前必须完成第 6 节的批次回填，否则余额有、批次没有的账户会被对账第三条检查持续报出来。
+
 指标：`athena.point.expire.expired{lot}`（Counter，过期扣掉的积分总量）与 `athena.point.expire.failed`（Counter，条件更新未命中）。前者用于观察「过期是不是突然变多」，后者大于 0 说明账已经不平，靠对账告警。
 
 ## 6. 存量兼容
