@@ -1,9 +1,14 @@
 server:
   port: 8085
+  # SIGTERM 后在途请求处理完再退出
+  shutdown: graceful
 
 spring:
   application:
     name: spring-cloud-alert-service
+  lifecycle:
+    # 必须小于清单里的 terminationGracePeriodSeconds（40s）
+    timeout-per-shutdown-phase: 20s
   # 消费 order.created 需要用消费去重表（athena_consumed_message）持久化 messageId
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/alert?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
@@ -43,6 +48,12 @@ management:
   endpoint:
     health:
       show-details: never
+      group:
+        liveness:
+          include: livenessState
+        # 消费去重表在 MySQL 里，库不可用时应该摘流量
+        readiness:
+          include: readinessState,db
     shutdown:
       enabled: false
   metrics:

@@ -16,6 +16,8 @@ spec:
       labels:
         app: athena-user
     spec:
+      # 20s 停机窗 + 20s 余量，必须大于 spring.lifecycle.timeout-per-shutdown-phase
+      terminationGracePeriodSeconds: 40
       containers:
         - name: app
           image: athena/athena-user-service:1.0.0-SNAPSHOT
@@ -28,18 +30,28 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8041
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
               port: 8041
-            initialDelaySeconds: 30
+            initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
               port: 8041
-            initialDelaySeconds: 60
+            initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 250m
@@ -82,6 +94,8 @@ spec:
       labels:
         app: athena-order
     spec:
+      # 20s 停机窗 + 20s 余量，必须大于 spring.lifecycle.timeout-per-shutdown-phase
+      terminationGracePeriodSeconds: 40
       containers:
         - name: app
           image: athena/athena-order-service:1.0.0-SNAPSHOT
@@ -94,18 +108,28 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8011
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
               port: 8011
-            initialDelaySeconds: 30
+            initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
               port: 8011
-            initialDelaySeconds: 60
+            initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 250m
@@ -148,6 +172,8 @@ spec:
       labels:
         app: athena-stock
     spec:
+      # 20s 停机窗 + 20s 余量，必须大于 spring.lifecycle.timeout-per-shutdown-phase
+      terminationGracePeriodSeconds: 40
       containers:
         - name: app
           image: athena/athena-stock-service:1.0.0-SNAPSHOT
@@ -160,18 +186,28 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8031
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
               port: 8031
-            initialDelaySeconds: 30
+            initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
               port: 8031
-            initialDelaySeconds: 60
+            initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 250m
@@ -214,6 +250,8 @@ spec:
       labels:
         app: athena-point
     spec:
+      # 20s 停机窗 + 20s 余量，必须大于 spring.lifecycle.timeout-per-shutdown-phase
+      terminationGracePeriodSeconds: 40
       containers:
         - name: app
           image: athena/athena-point-service:1.0.0-SNAPSHOT
@@ -226,18 +264,28 @@ spec:
                 name: athena-env
             - secretRef:
                 name: athena-secret
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8021
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
               port: 8021
-            initialDelaySeconds: 30
+            initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
               port: 8021
-            initialDelaySeconds: 60
+            initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 250m

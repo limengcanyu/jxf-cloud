@@ -2,10 +2,15 @@ logging.level.com.spring.cloud: DEBUG
 
 server:
   port: 8762
+  # SIGTERM 后在途请求处理完再退出
+  shutdown: graceful
 
 spring:
   application:
     name: spring-cloud-admin-server
+  lifecycle:
+    # 必须小于清单里的 terminationGracePeriodSeconds（40s）
+    timeout-per-shutdown-phase: 20s
   boot:
     admin:
       context-path: "/admin"
@@ -34,6 +39,11 @@ management:
   endpoint:
     health:
       show-details: never
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
     shutdown:
       enabled: false
   metrics:

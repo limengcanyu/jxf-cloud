@@ -1,6 +1,10 @@
 # 服务共享默认配置
 # 由各服务的 application.yml 通过 spring.config.import: classpath:athena-common.yml 引入
 # 引入后优先级低于服务自身的 application.yml，服务可按需覆盖
+server:
+  # 收到 SIGTERM 后先停止接新请求、等在途请求处理完再退出；滚动发布不丢请求靠它
+  shutdown: graceful
+
 logging:
   pattern:
     console: "${CONSOLE_LOG_PATTERN:-%clr(%d{${LOG_DATEFORMAT_PATTERN:-yyyy-MM-dd HH:mm:ss.SSS}}){faint} %clr(${LOG_LEVEL_PATTERN:-%5p}) %clr(${PID:- }){magenta} %clr(---){faint} %clr([%15.15t]){faint} %clr(%-40.40logger{39}){cyan} %line %clr(:){faint} %m%n${LOG_EXCEPTION_CONVERSION_WORD:-%wEx}}"
@@ -18,6 +22,13 @@ management:
     health:
       # 不向外暴露组件级细节，需要时用 /actuator/health/{component} 单独查
       show-details: never
+      group:
+        # 显式写出来是一道护栏：liveness 加任何外部依赖，都会让「库挂了」变成「应用被重启」
+        liveness:
+          include: livenessState
+        # 数据库只进 readiness：不可用时摘流量等人修，而不是重启整个集群
+        readiness:
+          include: readinessState,db
     shutdown:
       # 显式关闭：远程关闭服务必须单独开启并加鉴权
       enabled: false
@@ -26,6 +37,9 @@ management:
       application: ${spring.application.name}
 
 spring:
+  lifecycle:
+    # 必须小于 k8s 的 terminationGracePeriodSeconds（清单里配 40s）
+    timeout-per-shutdown-phase: 20s
   cloud:
     openfeign:
       client:

@@ -78,6 +78,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointExpireSchedulerTest`（athena-point-service）验过期任务：到期批次清零、写 `point-expire:<lotId>` 负流水、余额同步减少，且余额与批次合计仍然相等；重复跑不重复冲减（流水唯一键）；**余额不足以冲减时整批回滚**——批次剩余保持原值、不留「只有流水没有余额变动」的记录、`failed` 指标 +1；`expire_at` 为 `NULL` 的永久批次不被处理；`batch-size=2` 时三轮只处理两批；调度器启停与「间隔为 0 / batch-size 为 0 直接抛异常」。`PointCreditConsumerIntegrationTest` 另加一条：`creditOnce` 入账后批次到期时间约 365 天，重复消息不会重复建批。
 
+`HealthProbeIntegrationTest`（athena-point-service）用真实 Tomcat + 真实 MySQL 验探针契约：`/actuator/health/readiness`、`/liveness`、整体 `/health` 都返回 200 且 `UP`；再直接读 `Environment` 断言 `server.shutdown=graceful`、`spring.lifecycle.timeout-per-shutdown-phase=20s`，以及 **readiness 分组含 `db`、liveness 分组只有 `livenessState`**。后一条是这套配置里最容易被后改坏的地方：`db` 一旦进了 liveness，数据库抖动就会变成全集群重启，所以用用例把它钉住。
+
 `PointDeductServiceTest`（athena-point-service）在真实 MySQL 上钉住扣减的两条硬约束：**不能扣成负数**、**同号只能扣一次**。用例覆盖正常扣减写负流水、余额恰好扣光、余额 10 扣 11 返回 409 且不留任何流水、同号重试与两线程并发同号都只扣一次、余额 10 时两笔不同号各扣 10 并发只有一个成功且余额为 0（不是 -10）、参数校验全部 400 且 `rejected` 计数为 7、扣减后对账仍为 0。`PointDeductHttpTest` 起真实 Tomcat 验 200/409/400，并断言 `/point/flow` 里能看到 `point-deduct:<deductNo>` 这条负值流水；`PointDeductControllerToggleTest` 验开关不开时控制器不装配。
 
 `ReliableKafkaListenerMetricsTest` / `MicrometerConsumerMetricsRecorderTest`（athena-component-reliable-message-kafka）守的是告警的「标尺」：`athena.consumer.messages` 靠 `result` 标签区分 processed/duplicate/failed，告警表达式写死了这些标签值，所以测试直接把标签值断言死；另有用例断言耗时只在真正执行的那次记录、不存在 `MeterRegistry` 时退化成 `NOOP` 不抛 NPE，以及业务异常既记 `failed` 又原样抛出（否则 offset 会被误提交）。

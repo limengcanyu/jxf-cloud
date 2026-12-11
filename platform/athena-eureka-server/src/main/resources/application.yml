@@ -1,9 +1,23 @@
 server:
   port: 8761
+  shutdown: graceful
+
+management:
+  endpoint:
+    health:
+      show-details: never
+      group:
+        liveness:
+          include: livenessState
+        # 注册中心没有数据库，也不该用下游状态判断自己能不能接流量
+        readiness:
+          include: readinessState
 
 spring:
   application:
     name: spring-cloud-eureka-server
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   profiles:
     active: eureka-server
 #    include: eureka-server # 优先级比active高

@@ -9,6 +9,8 @@ logging:
 
 server:
   port: 8061
+  # SIGTERM 后在途请求处理完再退出
+  shutdown: graceful
 
 eureka:
   instance:
@@ -34,10 +36,18 @@ management:
   endpoint:
     health:
       show-details: ALWAYS
+      group:
+        liveness:
+          include: livenessState
+        readiness:
+          include: readinessState
 
 spring:
   application:
     name: athena-api-docs
+  lifecycle:
+    # 必须小于清单里的 terminationGracePeriodSeconds（40s）
+    timeout-per-shutdown-phase: 20s
 #  rabbitmq:
 #    addresses: "amqp://admin:secret@localhost"
 #    template:

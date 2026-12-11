@@ -1,5 +1,7 @@
 server:
   port: 8091
+  # WebFlux 同样支持优雅停机：先停在途请求再退出，滚动发布不丢请求
+  shutdown: graceful
 
 spring:
   application:
@@ -54,6 +56,12 @@ management:
   endpoint:
     health:
       show-details: never
+      group:
+        liveness:
+          include: livenessState
+        # 网关没有数据库；Redis 只用于限流且过滤器 fail-open，不该因为 Redis 抖动把唯一入口摘掉
+        readiness:
+          include: readinessState
     shutdown:
       enabled: false
   metrics:

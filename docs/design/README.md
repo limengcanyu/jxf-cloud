@@ -21,6 +21,8 @@
 
 对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)、[健康检查与探针](health-probes.md)。
 
+部署层的探针分组与优雅停机不属于某个服务组件：共享配置在 `athena-common-web` 的 `athena-common.yml`，网关 / Eureka / api-docs / admin / alert 各自维护，清单参数统一在 `deploy/kubernetes/`。
+
 ## 执行顺序与叠加关系
 
 同一个接口同时挂幂等和限流时，切面顺序是限流 → 幂等 → 业务（`RateLimitAspect` 为 `HIGHEST_PRECEDENCE + 50`，`IdempotentAspect` 为 `+ 100`）。即先判断「这个租户/接口是不是超配额」，再判断「这次请求是不是重复」。这样超量请求不会白占一次幂等 key，重复请求也不会白扣一个令牌。
@@ -48,7 +50,7 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 6 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游；下单后 outbox 投递到真实 Kafka |
 | alert-service | 5 | 消费侧模板：坏消息必须抛出、真实 Kafka + MySQL 只处理一次、重复消息被去重表挡下、只消费不发时不起投递定时器 |
-| point-service | 88 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户、流水查询排序/limit/400、批次建批与 ttl、先到期先扣与跨批扣减、扣减失败批次回滚、过期任务幂等/余额不足回滚/批次大小截断、对账三类结果与指标（含余额对批次）、调账两种模式（补偿不改变差额 / 修复清零并补齐批次）、调账并发同号只生效一次、调账接口 400/409/404、调账记录键集翻页不重不漏、扣减不超额与同号幂等 |
+| point-service | 92 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户、流水查询排序/limit/400、批次建批与 ttl、先到期先扣与跨批扣减、扣减失败批次回滚、过期任务幂等/余额不足回滚/批次大小截断、对账三类结果与指标（含余额对批次）、调账两种模式（补偿不改变差额 / 修复清零并补齐批次）、调账并发同号只生效一次、调账接口 400/409/404、调账记录键集翻页不重不漏、扣减不超额与同号幂等 |
 
 集成测试统一用 Testcontainers（`mysql:8.4`、`redis:7.4-alpine`、`apache/kafka:3.9.1`）或 JDK `HttpServer` 桩，跑真实 HTTP；断言的是中间件/下游的真实状态，不用 mock 顶替。详细范式见仓库根目录 `TESTING.md`。
 

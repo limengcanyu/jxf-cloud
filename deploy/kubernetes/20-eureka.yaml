@@ -17,6 +17,8 @@ spec:
       labels:
         app: athena-eureka
     spec:
+      # 20s 停机窗 + 20s 余量，必须大于 spring.lifecycle.timeout-per-shutdown-phase
+      terminationGracePeriodSeconds: 40
       containers:
         - name: app
           image: athena/athena-eureka-server:1.0.0-SNAPSHOT
@@ -31,18 +33,28 @@ spec:
           envFrom:
             - configMapRef:
                 name: athena-env
+          startupProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8761
+            periodSeconds: 5
+            failureThreshold: 24
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
               port: 8761
-            initialDelaySeconds: 20
+            initialDelaySeconds: 5
             periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
               port: 8761
-            initialDelaySeconds: 40
+            initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 100m

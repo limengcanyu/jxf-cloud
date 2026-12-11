@@ -235,6 +235,15 @@ docker compose up -d
 
 ## kubernetes
 
+九个 Deployment（eureka、gateway、user、order、stock、point、api-docs、admin、alert）统一配三段探针：
+
+- `startupProbe` 打 `/actuator/health/liveness`，每 5 秒一次、最多 24 次（120 秒启动窗口），慢启动不会被 liveness 误杀；
+- `readinessProbe` 打 `/actuator/health/readiness`，连续 3 次失败才摘流量，`timeoutSeconds: 3` 给 JVM 留出 GC 停顿余量；
+- `livenessProbe` 只依赖 `livenessState`，**数据库只在 readiness 分组里**：库挂了摘流量等人修，不重启整个集群；
+- `terminationGracePeriodSeconds: 40` 配 `server.shutdown=graceful` + `spring.lifecycle.timeout-per-shutdown-phase: 20s`，滚动发布不丢在途请求。
+
+网关与 Eureka 的 readiness 只有 `readinessState`（网关无数据库，Redis 限流是 fail-open，不该因此摘掉入口）；alert-service 有消费去重表，readiness 含 `db`。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
