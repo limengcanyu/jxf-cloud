@@ -3,6 +3,8 @@ package com.spring.cloud.stock.service;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.stock.service.dto.StockDeductRequest;
+import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.service.StockService;
 import java.io.IOException;
 import java.net.URI;
@@ -41,6 +43,7 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -95,6 +98,7 @@ class StockDeductIntegrationTest {
     @BeforeEach
     void clean() {
         jdbcTemplate.update("DELETE FROM stock_tbl");
+        jdbcTemplate.update("DELETE FROM stock_deduct");
     }
 
     @Test
@@ -186,6 +190,103 @@ class StockDeductIntegrationTest {
         assertEquals(404, send("/stock/deduct?commodityCode=product-x&count=1").statusCode());
         assertEquals(409, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=99").statusCode());
         assertEquals(3, stock());
+    }
+
+    @Test
+    @DisplayName("同一 deductNo 重复提交只扣一次，第二次 applied=false")
+    void sameDeductNoOnlyAppliesOnce() throws Exception {
+        seed(PRODUCT, 100);
+
+        JSONObject first = postDeduct("D-1", PRODUCT, 3);
+        JSONObject second = postDeduct("D-1", PRODUCT, 3);
+
+        assertTrue(first.getJSONObject("data").getBooleanValue("applied"));
+        assertEquals(97, first.getJSONObject("data").getIntValue("remaining"));
+        assertFalse(second.getJSONObject("data").getBooleanValue("applied"), "第二次应该是幂等命中");
+        assertEquals(97, second.getJSONObject("data").getIntValue("remaining"));
+        assertEquals(97, stock());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM stock_deduct WHERE deduct_no = 'D-1'", Integer.class));
+    }
+
+    @Test
+    @DisplayName("并发同号只扣一次：两个线程同时提交同一个 deductNo")
+    void concurrentSameDeductNoAppliesOnce() throws Exception {
+        seed(PRODUCT, 100);
+
+        List<String> results = runConcurrently(List.of(
+                () -> deductIdempotently("D-concurrent", PRODUCT, 30),
+                () -> deductIdempotently("D-concurrent", PRODUCT, 30)));
+
+        assertEquals(1, results.stream().filter("applied" ::equals).count(), results.toString());
+        assertEquals(1, results.stream().filter("duplicate" ::equals).count(), results.toString());
+        assertEquals(70, stock());
+    }
+
+    @Test
+    @DisplayName("库存不足时不留幂等记录：补货后同一个 deductNo 还能重试成功")
+    void insufficientDoesNotBurnDeductNo() throws Exception {
+        seed(PRODUCT, 2);
+
+        assertEquals(409, post("/stock/deduct", body("D-retry", PRODUCT, 5)).statusCode());
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM stock_deduct", Integer.class),
+                "409 会回滚事务，幂等记录不能留下");
+        assertEquals(2, stock());
+
+        jdbcTemplate.update("UPDATE stock_tbl SET count = 10 WHERE commodity_code = ?", PRODUCT);
+        JSONObject retry = postDeduct("D-retry", PRODUCT, 5);
+
+        assertTrue(retry.getJSONObject("data").getBooleanValue("applied"));
+        assertEquals(5, stock());
+    }
+
+    @Test
+    @DisplayName("deductNo 缺失、空白、超长一律 400")
+    void rejectsInvalidDeductNo() throws Exception {
+        seed(PRODUCT, 10);
+
+        assertEquals(400, post("/stock/deduct", body(null, PRODUCT, 1)).statusCode());
+        assertEquals(400, post("/stock/deduct", body("   ", PRODUCT, 1)).statusCode());
+        assertEquals(400, post("/stock/deduct", body("x".repeat(65), PRODUCT, 1)).statusCode());
+        assertEquals(10, stock());
+    }
+
+    @Test
+    @DisplayName("老 GET 路径不做幂等：同样的请求发两次就扣两次")
+    void legacyGetIsNotIdempotent() throws Exception {
+        seed(PRODUCT, 10);
+
+        assertEquals(200, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=4").statusCode());
+        assertEquals(200, send("/stock/deduct?commodityCode=" + PRODUCT + "&count=4").statusCode());
+
+        assertEquals(2, stock());
+    }
+
+    private String deductIdempotently(String deductNo, String commodityCode, int count) {
+        StockDeductResult result = stockService.deduct(new StockDeductRequest(deductNo, commodityCode, count));
+        return result.applied() ? "applied" : "duplicate";
+    }
+
+    private JSONObject postDeduct(String deductNo, String commodityCode, int count) throws Exception {
+        HttpResponse<String> response = post("/stock/deduct", body(deductNo, commodityCode, count));
+        assertEquals(200, response.statusCode(), response.body());
+        return JSON.parseObject(response.body());
+    }
+
+    private static String body(String deductNo, String commodityCode, Integer count) {
+        java.util.Map<String, Object> payload = new java.util.LinkedHashMap<>();
+        payload.put("deductNo", deductNo);
+        payload.put("commodityCode", commodityCode);
+        payload.put("count", count);
+        return JSON.toJSONString(payload);
+    }
+
+    private HttpResponse<String> post(String path, String json) throws IOException, InterruptedException {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json, StandardCharsets.UTF_8))
+                .build();
+        return CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
     }
 
     private String deductQuietly(int count) {

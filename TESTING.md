@@ -81,6 +81,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `StockDeductIntegrationTest`（athena-stock-service）用真实 MySQL + 真实 Tomcat 把库存扣减钉住：扣减与扣光、库存不足 409 且**一行都不改**、商品不存在 404（不是 NPE 500）、参数矩阵（缺参、`null`、0、负数、空白、超长）全 400 且库存不动、绕过应用直接 `UPDATE ... SET count = -1` 被数据库 `CHECK` 拒绝。最关键的一条是并发：库存 10、两个线程各扣 6 同时发起，只有一个成功、另一个 409，最终库存 4——把实现换回「查出来减一遍再 updateById」，这条用例立刻报 `[ok, ok] expected: <1> but was: <2>`，正是超卖的样子。
 
+幂等那几条（`POST /stock/deduct` + `deductNo`）钉的是「重发」这个更难发现的问题：同一个 `deductNo` 发两次，第一次 `applied=true`、第二次 `applied=false` 且库存仍是 97、`stock_deduct` 只有一行；两个线程同时提交同号各扣 30，恰好一个生效一个幂等命中、库存 70；库存 2 时扣 5 拿 409 后 `stock_deduct` 是零行，补到 10 后同一个号重试成功、库存 5——**409 不能把幂等号烧掉**，否则补货后调用方只能换号，账就对不上了。最后一条把两条路径的差异写死：老 `GET /stock/deduct` 发两次就扣两次。把 `claim` 的撞键分支临时改成 `return true`（等于关掉幂等），前两条立刻报 `expected: <false> but was: <true>` 与 `[applied, applied] expected: <1> but was: <2>`。
+
 `PointCreditConsumerIntegrationTest`（athena-point-service）测的是账务类消费最关键的一件事：**去重键被归档之后，钱还会不会多算**。Testcontainers 起 `mysql:8.4`（`point.sql` + `reliable-message.sql` 同库）与 `apache/kafka:3.9.1`，发一条事件后断言余额与流水各就位；重发同一条被去重表挡下；然后**手工删掉 `athena_consumed_message` 里那一行再重发**，断言余额与流水仍只有一份——这条用例钉住 `point_flow.uk_message_id` 的必要性，否则归档窗口一过就会重复加分。另一个用例直接调 `creditOnce` 验证新用户首次入账自动建账户。`PointRewardRuleTest` 与 `OrderCreatedPointConsumerTest` 覆盖金额取整、缺字段抛出、金额不足 1 元不入账。
 
 `PointFlowQueryIntegrationTest`（athena-point-service）用真实 MySQL + 真实 Tomcat 断言查询接口的 HTTP 响应：三笔入账后按时间倒序返回、余额与明细同响应、`limit=2` 只给最新两条、缺 `pointCode` 与 `limit=0` 都是 400 且响应体仍是 `Result`（controller 的两个参数都声明成可选，缺参也走 service 校验，避免同一个接口出现 ProblemDetail 与 Result 两套错误结构）；另有「账户没有流水返回空列表而不是 404」。`PointFlowQueryTest` 在不启容器的情况下覆盖空/超长 `pointCode`、`limit` 为 0/负数/101 的 400，以及默认 20 与边界 1/100。
