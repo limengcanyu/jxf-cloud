@@ -18,7 +18,7 @@
 | 调账记录查询 | `services/athena-point-service` | `GET /point/adjust`，与调账共用开关 | 同上 | 关系库（`idx_point_code_id` 键集分页） | 只读，`limit + 1` 判 `hasMore` | 400 |
 | 积分扣减 | `services/athena-point-service` | `POST /point/deduct`，`athena.point.deduct.enabled=true` 才装配 | `athena.point.deduct` | 关系库（流水 `uk_message_id` + 条件更新） | 唯一键互斥；`count >= ?` 挡超额 | 400 / 409 |
 
-对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)。
+对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)。
 
 ## 执行顺序与叠加关系
 
