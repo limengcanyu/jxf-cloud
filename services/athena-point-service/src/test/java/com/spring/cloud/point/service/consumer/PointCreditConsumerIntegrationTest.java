@@ -13,6 +13,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -42,6 +43,8 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -111,6 +114,7 @@ class PointCreditConsumerIntegrationTest {
     void clean() {
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
         jdbcTemplate.update("DELETE FROM athena_consumed_message");
     }
 
@@ -166,6 +170,41 @@ class PointCreditConsumerIntegrationTest {
         // 再来一笔，累加到同一账户
         assertTrue(pointService.creditOnce("order-created:" + orderId + "-2", userId, 3, orderId));
         assertEquals(10, balance(userId));
+    }
+
+    @Test
+    @DisplayName("入账同时建批：到期时间按 ttl 计算，重复入账不重复建批")
+    void createsLotWithTtlOnCredit() {
+        int orderId = Math.abs(UUID.randomUUID().hashCode() % 1_000_000);
+        String userId = "LOT-" + orderId;
+        String messageId = "order-created:" + orderId;
+
+        assertTrue(pointService.creditOnce(messageId, userId, 5, orderId));
+
+        assertEquals(1, lotCount(userId));
+        assertEquals(5, lotTotal(userId));
+        LocalDateTime expireAt = jdbcTemplate.queryForObject(
+                "SELECT expire_at FROM point_lot WHERE message_id = ?", LocalDateTime.class, messageId);
+        assertNotNull(expireAt, "默认 ttl=365d，应算出到期时间");
+        long days = Duration.between(LocalDateTime.now(), expireAt).toDays();
+        assertTrue(days >= 364 && days <= 365, "到期时间应约为 365 天后，实际 " + days + " 天");
+
+        assertFalse(pointService.creditOnce(messageId, userId, 5, orderId), "重复消息不应再次入账");
+        assertEquals(1, lotCount(userId), "重复消息不应重复建批");
+        assertEquals(5, lotTotal(userId));
+        assertEquals(5, balance(userId));
+    }
+
+    private int lotCount(String userId) {
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_lot WHERE point_code = ?", Integer.class, userId);
+        return total == null ? 0 : total;
+    }
+
+    private int lotTotal(String userId) {
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COALESCE(SUM(remaining), 0) FROM point_lot WHERE point_code = ?", Integer.class, userId);
+        return total == null ? 0 : total;
     }
 
     private int balance(String userId) {

@@ -66,11 +66,17 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointFlowQueryIntegrationTest`（athena-point-service）用真实 MySQL + 真实 Tomcat 断言查询接口的 HTTP 响应：三笔入账后按时间倒序返回、余额与明细同响应、`limit=2` 只给最新两条、缺 `pointCode` 与 `limit=0` 都是 400 且响应体仍是 `Result`（controller 的两个参数都声明成可选，缺参也走 service 校验，避免同一个接口出现 ProblemDetail 与 Result 两套错误结构）；另有「账户没有流水返回空列表而不是 404」。`PointFlowQueryTest` 在不启容器的情况下覆盖空/超长 `pointCode`、`limit` 为 0/负数/101 的 400，以及默认 20 与边界 1/100。
 
-`PointReconcilerTest`（athena-point-service）直接用 Testcontainers 的 `mysql:8.4` + `JdbcTemplate` 跑对账，**不起 Spring 上下文**——对账只依赖两张表和 `MeterRegistry`，把 seata/eureka 拉起来只会更慢更脆。用例覆盖四类结果：正常账户零误报、余额偏大（`diff=+5`）与偏小（`diff=-6`）都能定位到账户、孤儿流水归到第二类且 `diff` 是负的流水合计；另有 `max-mismatch=1` 时只返回一条，以及同一 `MeterRegistry` 上 Counter 跨两轮累计为 2、Gauge 只反映最近一轮（第一轮 1、修好后 0）——这条钉住「告警看 Gauge」，避免有人把 Gauge 写成累加。`PointReconcileConfigurationTest` 用 `ApplicationContextRunner` 验 `athena.point.reconcile.enabled` 不开时两个 bean 都不存在，开了之后 `interval`/`max-mismatch` 能绑定且调度器 `isRunning()` 为真。
+`PointReconcilerTest`（athena-point-service）直接用 Testcontainers 的 `mysql:8.4` + `JdbcTemplate` 跑对账，**不起 Spring 上下文**——对账只依赖三张表和 `MeterRegistry`，把 seata/eureka 拉起来只会更慢更脆。用例覆盖三类结果：正常账户零误报、余额偏大（`diff=+5`）与偏小（`diff=-6`）都能定位到账户、孤儿流水归到第二类且 `diff` 是负的流水合计、余额有而批次没有（`lotTotal=0`、`diff=30`）单独归到第三类；另有「按先到期先扣消耗批次后三条数仍然一致、对账为 0」，以及 `max-mismatch=1` 时只返回一条、Counter 跨两轮累计为 4、Gauge 只反映最近一轮（余额对流水与余额对批次各命中一次，所以是 2）——这条钉住「告警看 Gauge」，避免有人把 Gauge 写成累加。`PointReconcileConfigurationTest` 用 `ApplicationContextRunner` 验 `athena.point.reconcile.enabled` 不开时两个 bean 都不存在，开了之后 `interval`/`max-mismatch` 能绑定且调度器 `isRunning()` 为真。
 
 `PointAdjustServiceTest`（athena-point-service）先在真实 MySQL 上钉住一个容易被写错的事实：**同时改余额和流水的调账不改变两者的差额**，所以修账必须走 `REPAIR`（只改余额、以流水合计为准）。用例覆盖：加分建账户、扣分、扣成负数 409 且不留痕、同号重试与两线程并发同号只生效一次（余额只变一次、审计与流水各一条）、参数与 `mode` 校验、`COMPENSATE` 后差额不变、`REPAIR` 把差额清零且不新增流水、`REPAIR` 修孤儿流水（账户行不存在时按流水合计建行）、账已平时 `REPAIR` 返回 `applied=false` 且不写审计。`PointAdjustHttpTest` 起真实 Tomcat 验 200/400/409 与 `Result` 形状，并断言调账后 `/point/flow` 能看到 `point-adjust:<adjustNo>` 这一笔；`PointAdjustControllerToggleTest` 验开关不开时控制器压根不装配。
 
 `PointAdjustQueryTest` / `PointAdjustQueryIntegrationTest`（athena-point-service）验调账记录查询：前者用 mock 仓储覆盖参数校验（空/超长 `pointCode`、`limit` 0 与 101、`beforeId` 0 与负数）以及「多查一条判 `hasMore`」「不足一页时为假」「游标原样下传」；后者用真实 MySQL + Tomcat 走完整翻页：三笔调账倒序返回且 `balanceBefore/balanceAfter` 与写入顺序一致，`limit=2` 时 `hasMore=true`，用第一页最后一条的 `id` 作 `beforeId` 取第二页，两页拼起来正好三条、不重不漏——这条钉住键集分页的语义，offset 分页在有新记录插入时会重复或漏记。
+
+`PointLotTest`（athena-point-service）在真实 MySQL 上验批次模型本身，重点是 `ORDER BY expire_at IS NULL, expire_at, id` 在数据库里的真实行为：入账建批且到期时间约等于「现在 + ttl」、`ttl` 为 0 或负数时 `expire_at` 为 `NULL`、同一 `messageId` 重复建批撞 `uk_lot_message`、先到期先扣、永不过期批次排在最后（扣光其他批次才动它）、跨三批扣减、批次不够时返回实际消耗量而不抛异常。
+
+`PointDeductLotTest`（athena-point-service）验扣减与批次的联动：扣减先消耗最早到期批次、跨批继续消耗、永不过期最后扣、扣光后批次合计为 0；最关键的一条是**余额不足时 409 且批次消耗随事务回滚**——扣减的顺序是「写负流水 → 消耗批次 → 条件扣余额」，如果三步不在一个事务里，一次失败的扣减会白白吃掉用户的批次。
+
+`PointExpireSchedulerTest`（athena-point-service）验过期任务：到期批次清零、写 `point-expire:<lotId>` 负流水、余额同步减少，且余额与批次合计仍然相等；重复跑不重复冲减（流水唯一键）；**余额不足以冲减时整批回滚**——批次剩余保持原值、不留「只有流水没有余额变动」的记录、`failed` 指标 +1；`expire_at` 为 `NULL` 的永久批次不被处理；`batch-size=2` 时三轮只处理两批；调度器启停与「间隔为 0 / batch-size 为 0 直接抛异常」。`PointCreditConsumerIntegrationTest` 另加一条：`creditOnce` 入账后批次到期时间约 365 天，重复消息不会重复建批。
 
 `PointDeductServiceTest`（athena-point-service）在真实 MySQL 上钉住扣减的两条硬约束：**不能扣成负数**、**同号只能扣一次**。用例覆盖正常扣减写负流水、余额恰好扣光、余额 10 扣 11 返回 409 且不留任何流水、同号重试与两线程并发同号都只扣一次、余额 10 时两笔不同号各扣 10 并发只有一个成功且余额为 0（不是 -10）、参数校验全部 400 且 `rejected` 计数为 7、扣减后对账仍为 0。`PointDeductHttpTest` 起真实 Tomcat 验 200/409/400，并断言 `/point/flow` 里能看到 `point-deduct:<deductNo>` 这条负值流水；`PointDeductControllerToggleTest` 验开关不开时控制器不装配。
 

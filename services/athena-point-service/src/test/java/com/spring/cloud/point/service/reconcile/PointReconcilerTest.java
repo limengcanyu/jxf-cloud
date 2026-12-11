@@ -56,6 +56,7 @@ class PointReconcilerTest {
         jdbcTemplate = new JdbcTemplate(dataSource);
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
 
         registry = new SimpleMeterRegistry();
         reconciler = new PointReconciler(new PointReconcileRepository(jdbcTemplate), registry, 20);
@@ -91,6 +92,41 @@ class PointReconcilerTest {
         BalanceMismatch less = mismatches.stream().filter(m -> m.pointCode().equals("U-less")).findFirst().orElseThrow();
         assertEquals(5, more.diff());
         assertEquals(-6, less.diff());
+    }
+
+    @Test
+    @DisplayName("余额有、批次没有：抓出没有批次支撑的余额")
+    void findsBalanceWithoutLots() {
+        credit("m-1", "U-nolot", 30);
+        jdbcTemplate.update("DELETE FROM point_lot WHERE point_code = 'U-nolot'");
+
+        PointReconciler.ReconcileResult result = reconciler.reconcileOnce();
+
+        assertEquals(0, result.balanceMismatches(), "余额与流水仍是平的");
+        assertEquals(1, result.lotMismatches());
+        LotMismatch mismatch = new PointReconcileRepository(jdbcTemplate).findLotMismatches(20).get(0);
+        assertEquals("U-nolot", mismatch.pointCode());
+        assertEquals(30, mismatch.balance());
+        assertEquals(0, mismatch.lotTotal());
+        assertEquals(30, mismatch.diff());
+    }
+
+    @Test
+    @DisplayName("按先到期先扣消耗批次后，对账仍然为 0")
+    void staysBalancedAfterLotConsumption() {
+        credit("m-1", "U-deduct", 10);
+        credit("m-2", "U-deduct", 5);
+        // 模拟扣掉 13：先扣光先到期那批，再扣 3。扣减同时写负流水，三条数才都等于 2
+        jdbcTemplate.update("UPDATE point_lot SET remaining = 0 WHERE message_id = 'm-1'");
+        jdbcTemplate.update("UPDATE point_lot SET remaining = 2 WHERE message_id = 'm-2'");
+        jdbcTemplate.update("""
+                INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
+                VALUES ('point-deduct:reconcile', 'U-deduct', -13, NULL, NOW(3))""");
+        jdbcTemplate.update("UPDATE point_tbl SET count = 2 WHERE point_code = 'U-deduct'");
+
+        PointReconciler.ReconcileResult result = reconciler.reconcileOnce();
+
+        assertEquals(0, result.total());
     }
 
     @Test
@@ -133,18 +169,22 @@ class PointReconcilerTest {
         jdbcTemplate.update("UPDATE point_tbl SET count = 20 WHERE point_code = 'U-x'");
 
         reconciler.reconcileOnce();
-        assertEquals(1, gauge());
+        // 余额被改大后，余额对流水、余额对批次两条检查都会命中同一账户
+        assertEquals(2, gauge());
         reconciler.reconcileOnce();
-        assertEquals(1, gauge(), "gauge 是最近一轮，不是累计");
+        assertEquals(2, gauge(), "gauge 是最近一轮，不是累计");
 
         Counter counter = registry.find(PointReconciler.MISMATCH_METRIC).counter();
-        assertTrue(counter != null && counter.count() == 2, "counter 应累计两轮各一条");
+        assertTrue(counter != null && counter.count() == 4, "counter 应累计两轮各两条");
     }
 
     private void credit(String messageId, String pointCode, int count) {
         jdbcTemplate.update("""
                 INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
                 VALUES (?, ?, ?, NULL, NOW(3))""", messageId, pointCode, count);
+        jdbcTemplate.update("""
+                INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at)
+                VALUES (?, ?, ?, ?, NULL, NOW(3))""", pointCode, messageId, count, count);
         jdbcTemplate.update("""
                 INSERT INTO point_tbl(point_code, count) VALUES (?, ?)
                 ON DUPLICATE KEY UPDATE count = count + ?""", pointCode, count, count);

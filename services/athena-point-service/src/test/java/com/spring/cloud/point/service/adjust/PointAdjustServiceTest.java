@@ -2,6 +2,8 @@ package com.spring.cloud.point.service.adjust;
 
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.dto.PointAdjustRequest;
+import com.spring.cloud.point.service.lot.PointLotProperties;
+import com.spring.cloud.point.service.lot.PointLotRepository;
 import com.spring.cloud.point.service.dto.PointAdjustResult;
 import com.spring.cloud.point.service.reconcile.PointReconcileRepository;
 import com.spring.cloud.point.service.reconcile.PointReconciler;
@@ -74,11 +76,18 @@ class PointAdjustServiceTest {
         jdbcTemplate.update("DELETE FROM point_adjust");
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
 
         registry = new SimpleMeterRegistry();
         adjustRepository = new PointAdjustRepository(jdbcTemplate);
-        service = new PointAdjustService(adjustRepository,
-                new DataSourceTransactionManager(dataSource), registry);
+        service = new PointAdjustService(adjustRepository, new PointLotRepository(jdbcTemplate),
+                lotProperties(), new DataSourceTransactionManager(dataSource), registry);
+    }
+
+    private PointLotProperties lotProperties() {
+        PointLotProperties properties = new PointLotProperties();
+        properties.setTtl(java.time.Duration.ofDays(365));
+        return properties;
     }
 
     @Test
@@ -202,13 +211,14 @@ class PointAdjustServiceTest {
         // 模拟有人手工把余额改大 7，此时账不平
         jdbcTemplate.update("UPDATE point_tbl SET count = 107 WHERE point_code = ?", ACCOUNT);
         PointReconciler reconciler = new PointReconciler(new PointReconcileRepository(jdbcTemplate), registry, 20);
-        assertEquals(1, reconciler.reconcileOnce().total());
+        // 手工改大余额：余额对流水、余额对批次两条检查都会命中同一个差额
+        assertEquals(2, reconciler.reconcileOnce().total());
 
         service.adjust(request("A-9b", -7));
 
         assertEquals(100, balance());
         assertEquals(93, flowSum());
-        assertEquals(1, reconciler.reconcileOnce().total(), "两边同时动，差额不变");
+        assertEquals(2, reconciler.reconcileOnce().total(), "两边同时动，差额不变，两条检查都还差 7");
     }
 
     @Test
@@ -217,7 +227,7 @@ class PointAdjustServiceTest {
         credit("order-created:1", 100);
         jdbcTemplate.update("UPDATE point_tbl SET count = 107 WHERE point_code = ?", ACCOUNT);
         PointReconciler reconciler = new PointReconciler(new PointReconcileRepository(jdbcTemplate), registry, 20);
-        assertEquals(1, reconciler.reconcileOnce().total());
+        assertEquals(2, reconciler.reconcileOnce().total());
 
         PointAdjustResult result = service.adjust(repair("A-10"));
 
@@ -274,6 +284,9 @@ class PointAdjustServiceTest {
         jdbcTemplate.update("""
                 INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
                 VALUES (?, ?, ?, NULL, NOW(3))""", messageId, ACCOUNT, count);
+        jdbcTemplate.update("""
+                INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at)
+                VALUES (?, ?, ?, ?, NULL, NOW(3))""", ACCOUNT, messageId, count, count);
         jdbcTemplate.update("""
                 INSERT INTO point_tbl(point_code, count) VALUES (?, ?)
                 ON DUPLICATE KEY UPDATE count = count + ?""", ACCOUNT, count, count);

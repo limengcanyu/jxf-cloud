@@ -3,6 +3,7 @@ package com.spring.cloud.point.service.deduct;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.dto.PointDeductRequest;
 import com.spring.cloud.point.service.dto.PointDeductResult;
+import com.spring.cloud.point.service.lot.PointLotRepository;
 import com.spring.cloud.point.service.reconcile.PointReconcileRepository;
 import com.spring.cloud.point.service.reconcile.PointReconciler;
 import io.micrometer.core.instrument.Counter;
@@ -71,9 +72,11 @@ class PointDeductServiceTest {
         jdbcTemplate.update("DELETE FROM point_adjust");
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
 
         registry = new SimpleMeterRegistry();
         service = new PointDeductService(new PointDeductRepository(jdbcTemplate),
+                new PointLotRepository(jdbcTemplate),
                 new DataSourceTransactionManager(dataSource), registry);
     }
 
@@ -248,6 +251,10 @@ class PointDeductServiceTest {
         jdbcTemplate.update("""
                 INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
                 VALUES ('order-created:seed', ?, ?, NULL, NOW(3))""", ACCOUNT, count);
+        // 按真实入账路径同时建批，否则对账的「余额对批次」会多报一条
+        jdbcTemplate.update("""
+                INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at)
+                VALUES (?, 'order-created:seed', ?, ?, NULL, NOW(3))""", ACCOUNT, count, count);
         jdbcTemplate.update("""
                 INSERT INTO point_tbl(point_code, count) VALUES (?, ?)
                 ON DUPLICATE KEY UPDATE count = count + ?""", ACCOUNT, count, count);

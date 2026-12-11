@@ -6,6 +6,8 @@ import com.spring.cloud.point.service.dto.PointAdjustView;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.ArrayList;
 import java.util.List;
+import com.spring.cloud.point.service.lot.PointLotProperties;
+import com.spring.cloud.point.service.lot.PointLotRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -34,7 +36,10 @@ class PointAdjustQueryTest {
     @BeforeEach
     void setUp() {
         repository = mock(PointAdjustRepository.class);
-        service = new PointAdjustService(repository, mock(PlatformTransactionManager.class), new SimpleMeterRegistry());
+        PointLotProperties properties = new PointLotProperties();
+        properties.setTtl(java.time.Duration.ofDays(365));
+        service = new PointAdjustService(repository, mock(PointLotRepository.class), properties,
+                mock(PlatformTransactionManager.class), new SimpleMeterRegistry());
     }
 
     @Test

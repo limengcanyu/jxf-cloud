@@ -32,6 +32,14 @@ athena:
     # 只消费不发消息，不起 outbox 投递定时器
     dispatch-enabled: false
   point:
+    lot:
+      # 新入账积分有效期，从入账时间起算；<=0 表示永不过期
+      ttl: 365d
+    expiry:
+      # 过期任务会改余额，默认关闭；打开前必须先执行 docs/sql/point.sql 里的批次回填
+      enabled: false
+      interval: 1h
+      batch-size: 200
     deduct:
       # 业务扣减直接减少用户积分，接入前必须先约定幂等键，默认关闭
       enabled: false

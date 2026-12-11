@@ -50,7 +50,9 @@ CREATE TABLE IF NOT EXISTS point_lot
 2. `INSERT point_lot(message_id, count, remaining = count, expire_at = now + ttl)`；
 3. `increaseBalance`。
 
-`expire_at` 由配置 `athena.point.expiry.ttl` 决定（默认 `365d`），`ttl <= 0` 表示永久。用「入账时间 + ttl」而不是「自然年年底」，是因为前者可解释、可测；按自然年会让 12 月 31 日入账的积分第二天就过期。
+`expire_at` 由配置 `athena.point.lot.ttl` 决定（默认 `365d`），`ttl <= 0` 表示永久。用「入账时间 + ttl」而不是「自然年年底」，是因为前者可解释、可测；按自然年会让 12 月 31 日入账的积分第二天就过期。
+
+ttl 放在 `athena.point.lot` 而不是 `athena.point.expiry`：它是批次的属性，入账时就要用，与过期任务是否开启无关——过期任务默认关闭时，批次照样按 ttl 生成。
 
 ## 4. 扣减改造
 
@@ -89,7 +91,7 @@ FOR UPDATE
 | `athena.point.expiry.enabled` | `false` | 过期任务开关，默认不动数据 |
 | `athena.point.expiry.interval` | `1h` | 扫描间隔 |
 | `athena.point.expiry.batch-size` | `200` | 单轮最多处理多少批 |
-| `athena.point.expiry.ttl` | `365d` | 新入账积分的有效期，`<=0` 表示永久 |
+| `athena.point.lot.ttl` | `365d` | 新入账积分的有效期，`<=0` 表示永久（独立于本任务开关） |
 
 指标：`athena.point.expire.expired{lot}`（Counter，过期扣掉的积分总量）与 `athena.point.expire.failed`（Counter，条件更新未命中）。前者用于观察「过期是不是突然变多」，后者大于 0 说明账已经不平，靠对账告警。
 
@@ -97,12 +99,23 @@ FOR UPDATE
 
 上线时 `point_lot` 是空表，而 `point_tbl` 已有余额。两种做法：
 
-- 按历史流水回填批次：`INSERT ... SELECT point_code, message_id, count, count, NULL FROM point_flow`。回填的批次 `expire_at` 一律 `NULL`（永不过期），因为已经在线上的积分不能因为上线新功能就被清掉。
+- 按历史流水逐条回填批次：`INSERT ... SELECT point_code, message_id, count, count, NULL FROM point_flow`。
+- 每个账户按当前余额建一个批次。
 - 不回填，只对上线后新入账建批。
 
-选回填：否则 `SUM(remaining) = 0` 而余额是 300，对账第三条检查立刻全线告警。回填脚本放在 `docs/sql/point.sql` 的末尾注释里，由部署时手工执行一次，不放进应用启动流程——启动时跑 DML 容易在滚动发布中重复执行。
+必须回填：否则 `SUM(remaining) = 0` 而余额是 300，对账第三条检查立刻全线告警。
 
-回填脚本必须幂等：`INSERT ... SELECT ... WHERE NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.message_id = f.message_id)`。
+但**不能逐条回填流水**：账户只要发生过一次扣减，正流水合计就大于余额（入 100 扣 30，正流水合计 100、余额 70），回填后批次合计 100 与余额 70 仍然对不上。所以按账户建一个 `remaining = 余额` 的永不过期批次：
+
+```sql
+INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at)
+SELECT p.point_code, CONCAT('point-backfill:', p.point_code), p.count, p.count, NULL, NOW(3)
+FROM point_tbl p
+WHERE p.count > 0
+  AND NOT EXISTS (SELECT 1 FROM point_lot l WHERE l.message_id = CONCAT('point-backfill:', p.point_code));
+```
+
+代价是老积分不再有「哪笔入账对应哪批」的粒度——它们本来也没有到期时间，用不上这个粒度。回填脚本放在 `docs/sql/point.sql` 末尾的注释里，由部署时手工执行一次，不放进应用启动流程：启动时跑 DML 会在滚动发布的每个实例上重复执行。
 
 ## 7. 对账扩展
 
@@ -119,15 +132,26 @@ LIMIT ?
 
 复用现有指标与告警：多一条检查只是让 `athena_point_reconcile_last_mismatch` 更容易大于 0，不新增告警规则。错误日志里要区分「余额与流水不符」和「余额与批次不符」，否则排查时不知道先看哪张表。
 
+### 调账与批次
+
+批次不参与对外语义，但余额一变，批次必须跟着变，否则第三条检查立刻报警。已实现的对齐方式：
+
+- `COMPENSATE`：加分按 ttl 建一个新批次（`point-adjust:<adjustNo>`），扣分走先到期先扣；
+- `REPAIR`：余额按流水重算后，把批次合计对齐到重算结果——多出来的先到期先扣掉，不够的补一个永不过期批次（`point-repair:<adjustNo>`）。
+
+已知缺口：`REPAIR` 只在余额确实被改动时对齐批次。如果余额本来等于流水合计、只是批次被人手工改乱，`REPAIR` 会返回 `applied=false`，此时差异留在对账里由人工处理。
+
+另外，上线后尚未执行回填的存量账户（`point_lot` 里没有它的行）在扣减时按「无批次」处理：照常扣余额，只打 debug 日志。这类账户的批次差异由对账暴露，回填脚本执行后自愈。
+
 ## 8. 测试与验收
 
 | 测试类 | 覆盖点 |
 | --- | --- |
 | `PointLotTest`（真实 MySQL） | 入账建批、`expire_at = now + ttl`、`ttl <= 0` 时 NULL、重复入账不重复建批 |
-| `PointDeductLotTest` | 先到期先扣、永不过期最后扣、跨批扣减、批次合计始终等于余额 |
-| `PointExpireSchedulerTest` | 到期批次被清零并写 `point-expire:<id>` 负流水、余额同步减少、重复跑不重复冲减、余额不足时跳过并记 failed 指标 |
+| `PointDeductLotTest` | 先到期先扣、永不过期最后扣、跨批扣减、余额不足时批次回滚、批次合计始终等于余额 |
+| `PointExpireSchedulerTest` | 到期批次被清零并写 `point-expire:<id>` 负流水、余额同步减少、重复跑不重复冲减、余额不足时整批回滚并记 failed 指标、`batch-size` 截断、调度器启停 |
 | `PointReconcilerTest`（扩展） | 第三条检查能发现「余额 300 但批次合计 200」 |
-| 存量回填 | 脚本对已有流水回填一次后 `SUM(remaining) = balance`，重复执行不新增行 |
+| 存量回填 | 脚本执行一次后 `SUM(remaining) = balance`，重复执行不新增行 |
 
 验收标准：
 

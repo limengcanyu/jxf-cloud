@@ -5,6 +5,8 @@ import com.spring.cloud.point.service.dto.PointAdjustRequest;
 import com.spring.cloud.point.service.dto.PointAdjustResult;
 import com.spring.cloud.point.service.dto.PointAdjustSummary;
 import com.spring.cloud.point.service.dto.PointAdjustView;
+import com.spring.cloud.point.service.lot.PointLotProperties;
+import com.spring.cloud.point.service.lot.PointLotRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.ArrayList;
@@ -64,6 +66,10 @@ public class PointAdjustService {
 
     private final PointAdjustRepository repository;
 
+    private final PointLotRepository lotRepository;
+
+    private final PointLotProperties lotProperties;
+
     private final TransactionTemplate transactionTemplate;
 
     private final Counter appliedCounter;
@@ -74,9 +80,12 @@ public class PointAdjustService {
 
     private final Counter rejectedCounter;
 
-    public PointAdjustService(PointAdjustRepository repository, PlatformTransactionManager transactionManager,
+    public PointAdjustService(PointAdjustRepository repository, PointLotRepository lotRepository,
+                              PointLotProperties lotProperties, PlatformTransactionManager transactionManager,
                               MeterRegistry meterRegistry) {
         this.repository = repository;
+        this.lotRepository = lotRepository;
+        this.lotProperties = lotProperties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.appliedCounter = counter(meterRegistry, "applied");
         this.duplicateCounter = counter(meterRegistry, "duplicate");
@@ -171,6 +180,13 @@ public class PointAdjustService {
         repository.saveBalance(request.pointCode(), (int) after);
         repository.insertAdjust(result, request.reason(), request.operator());
         repository.insertFlow(request.adjustNo(), request.pointCode(), request.count());
+        // 余额动了批次也得动，否则「余额 = 批次合计」当场失衡：加分建批（按 ttl），扣分先到期先扣
+        if (request.count() > 0) {
+            lotRepository.insertCreditLot(request.pointCode(), "point-adjust:" + request.adjustNo(),
+                    request.count(), lotProperties.getTtl());
+        } else {
+            lotRepository.consumeFifo(request.pointCode(), -request.count());
+        }
         log.info("积分调账[补偿]：adjustNo={}, pointCode={}, count={}, before={}, after={}, operator={}, reason={}",
                 request.adjustNo(), request.pointCode(), request.count(), before, after,
                 request.operator(), request.reason());
@@ -193,10 +209,32 @@ public class PointAdjustService {
                 flowTotal - before, before, flowTotal, true);
         repository.saveBalance(request.pointCode(), flowTotal);
         repository.insertAdjust(result, request.reason(), request.operator());
+        // 余额按流水重算后，批次合计也要跟着对齐，否则对账第三条检查会立刻把这条修复记成新差异
+        alignLots(request.pointCode(), request.adjustNo(), flowTotal);
         log.info("积分调账[修复]：adjustNo={}, pointCode={}, before={}, after={}, diff={}, operator={}, reason={}",
                 request.adjustNo(), request.pointCode(), before, flowTotal, flowTotal - before,
                 request.operator(), request.reason());
         return result;
+    }
+
+    /**
+     * 把批次合计对齐到 {@code target}。多出来的批次先到期先扣掉，不够的补一个永不过期批次。
+     *
+     * <p>补的批次用 {@code point-repair:<adjustNo>} 做幂等键：调账审计表的唯一键保证只会补一次。
+     */
+    private void alignLots(String pointCode, String adjustNo, int target) {
+        int lotTotal = lotRepository.lotTotal(pointCode);
+        int delta = target - lotTotal;
+        if (delta == 0) {
+            return;
+        }
+        if (delta > 0) {
+            lotRepository.insertPermanentLot(pointCode, "point-repair:" + adjustNo, delta);
+            log.info("积分调账[修复] 补批次：pointCode={}, count={}", pointCode, delta);
+        } else {
+            lotRepository.consumeFifo(pointCode, -delta);
+            log.info("积分调账[修复] 消批次：pointCode={}, count={}", pointCode, -delta);
+        }
     }
 
     private void checkUpperBound(long after) {

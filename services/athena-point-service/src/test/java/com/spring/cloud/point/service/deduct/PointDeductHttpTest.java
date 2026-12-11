@@ -83,6 +83,7 @@ class PointDeductHttpTest {
         jdbcTemplate.update("DELETE FROM point_adjust");
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
         jdbcTemplate.update("""
                 INSERT INTO point_flow(message_id, point_code, count, order_id, created_at)
                 VALUES ('order-created:seed', ?, 100, NULL, NOW(3))""", ACCOUNT);

@@ -4,6 +4,7 @@ import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.deduct.PointDeductRepository.DeductedFlow;
 import com.spring.cloud.point.service.dto.PointDeductRequest;
 import com.spring.cloud.point.service.dto.PointDeductResult;
+import com.spring.cloud.point.service.lot.PointLotRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Objects;
@@ -40,6 +41,8 @@ public class PointDeductService {
 
     private final PointDeductRepository repository;
 
+    private final PointLotRepository lotRepository;
+
     private final TransactionTemplate transactionTemplate;
 
     private final Counter appliedCounter;
@@ -50,9 +53,10 @@ public class PointDeductService {
 
     private final Counter rejectedCounter;
 
-    public PointDeductService(PointDeductRepository repository, PlatformTransactionManager transactionManager,
-                              MeterRegistry meterRegistry) {
+    public PointDeductService(PointDeductRepository repository, PointLotRepository lotRepository,
+                              PlatformTransactionManager transactionManager, MeterRegistry meterRegistry) {
         this.repository = repository;
+        this.lotRepository = lotRepository;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.appliedCounter = counter(meterRegistry, "applied");
         this.duplicateCounter = counter(meterRegistry, "duplicate");
@@ -91,6 +95,8 @@ public class PointDeductService {
             return new PointDeductResult(request.deductNo(), flow.pointCode(), flow.count(),
                     repository.balance(flow.pointCode()), false);
         }
+        // 先消耗批次再扣余额：批次只是记账颗粒度，够不够仍由 point_tbl 的条件更新裁决
+        lotRepository.consumeFifo(request.pointCode(), request.count());
         if (repository.deductBalance(request.pointCode(), request.count()) == 0) {
             insufficientCounter.increment();
             throw new ApiException(HttpStatus.CONFLICT,

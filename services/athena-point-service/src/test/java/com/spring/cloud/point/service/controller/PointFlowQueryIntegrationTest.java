@@ -89,6 +89,7 @@ class PointFlowQueryIntegrationTest {
     void clean() {
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
     }
 
     @Test

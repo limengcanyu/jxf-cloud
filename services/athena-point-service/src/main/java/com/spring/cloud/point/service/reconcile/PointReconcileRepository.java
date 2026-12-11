@@ -5,7 +5,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
- * 对账查询。两条都是整表聚合，一条 SQL 拿全，而不是「先查所有账户再逐个 SUM」的 N+1。
+ * 对账查询。三条都是整表聚合，一条 SQL 拿全，而不是「先查所有账户再逐个 SUM」的 N+1。
  */
 @Repository
 public class PointReconcileRepository {
@@ -29,6 +29,22 @@ public class PointReconcileRepository {
                 LIMIT ?""",
                 (rs, rowNum) -> new BalanceMismatch(rs.getString("point_code"), rs.getInt("balance"),
                         rs.getInt("flow_total")),
+                limit);
+    }
+
+    /**
+     * 余额与批次剩余合计不一致的账户。余额是混合数时，过期任务无法判断该扣哪批，所以这条必须单独查。
+     */
+    public List<LotMismatch> findLotMismatches(int limit) {
+        return jdbcTemplate.query("""
+                SELECT p.point_code AS point_code, p.count AS balance, COALESCE(SUM(l.remaining), 0) AS lot_total
+                FROM point_tbl p
+                LEFT JOIN point_lot l ON l.point_code = p.point_code
+                GROUP BY p.point_code, p.count
+                HAVING p.count <> COALESCE(SUM(l.remaining), 0)
+                LIMIT ?""",
+                (rs, rowNum) -> new LotMismatch(rs.getString("point_code"), rs.getInt("balance"),
+                        rs.getInt("lot_total")),
                 limit);
     }
 

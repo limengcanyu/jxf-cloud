@@ -4,6 +4,8 @@ import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.credit.PointCreditRepository;
 import com.spring.cloud.point.service.dto.PointFlowSummary;
 import com.spring.cloud.point.service.entity.Point;
+import com.spring.cloud.point.service.lot.PointLotProperties;
+import com.spring.cloud.point.service.lot.PointLotRepository;
 import com.spring.cloud.point.service.mapper.PointMapper;
 import com.spring.cloud.point.service.service.PointService;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
@@ -47,6 +49,12 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
     @Autowired
     private PointCreditRepository pointCreditRepository;
 
+    @Autowired
+    private PointLotRepository pointLotRepository;
+
+    @Autowired
+    private PointLotProperties pointLotProperties;
+
     @Override
     public void increase(String pointCode, int count) {
         if (pointCode.equals("point-2")) {
@@ -58,8 +66,9 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
     }
 
     /**
-     * 先插流水再加余额，两件事在同一个本地事务里。
-     * 流水撞唯一键说明这条消息已经入过账，直接返回 false，余额一次都不会多改。
+     * 先插流水、再建批次、最后加余额，三件事在同一个本地事务里。
+     * 流水撞唯一键说明这条消息已经入过账，直接返回 false，余额与批次一次都不会多改。
+     * 建批与流水一一对应（{@code uk_lot_message}），批次剩余量之和随后与余额同步增长。
      */
     /**
      * 校验放在 service 层而不是 controller：不起 web 容器也能测到 400 的行为。
@@ -89,8 +98,10 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
             log.info("积分已入账，跳过重复消息：messageId={}, pointCode={}", messageId, pointCode);
             return false;
         }
+        pointLotRepository.insertCreditLot(pointCode, messageId, count, pointLotProperties.getTtl());
         pointCreditRepository.increaseBalance(pointCode, count);
-        log.info("积分入账：messageId={}, pointCode={}, count={}, orderId={}", messageId, pointCode, count, orderId);
+        log.info("积分入账：messageId={}, pointCode={}, count={}, orderId={}, ttl={}",
+                messageId, pointCode, count, orderId, pointLotProperties.getTtl());
         return true;
     }
 

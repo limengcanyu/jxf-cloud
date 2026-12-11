@@ -84,6 +84,7 @@ class PointAdjustHttpTest {
         jdbcTemplate.update("DELETE FROM point_adjust");
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
+        jdbcTemplate.update("DELETE FROM point_lot");
     }
 
     @Test

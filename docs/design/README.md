@@ -17,6 +17,7 @@
 | 人工调账 | `services/athena-point-service` | `POST /point/adjust`，`athena.point.adjust.enabled=true` 才装配 | `athena.point.adjust` | 关系库（`point_adjust` 审计） | `adjustNo` 幂等；COMPENSATE 动两边、REPAIR 只改余额 | 400 / 409 |
 | 调账记录查询 | `services/athena-point-service` | `GET /point/adjust`，与调账共用开关 | 同上 | 关系库（`idx_point_code_id` 键集分页） | 只读，`limit + 1` 判 `hasMore` | 400 |
 | 积分扣减 | `services/athena-point-service` | `POST /point/deduct`，`athena.point.deduct.enabled=true` 才装配 | `athena.point.deduct` | 关系库（流水 `uk_message_id` + 条件更新） | 唯一键互斥；`count >= ?` 挡超额 | 400 / 409 |
+| 积分有效期 | `services/athena-point-service` | 入账同事务建批；扣减消耗批次；`athena.point.expiry.enabled=true` 后定时清理到期批次 | `athena.point.lot` / `athena.point.expiry` | 关系库（`point_lot`：`uk_lot_message` + `ORDER BY expire_at IS NULL, expire_at, id FOR UPDATE`） | 过期流水 `point-expire:<lotId>` 幂等；条件更新挡负余额 | 后台任务，无对外错误码 |
 
 对应设计文档：[幂等](idempotency.md)、[限流](ratelimit.md)（含第 10 节网关限流）、[熔断](circuitbreaker.md)（含第 10 节接真实调用链）、[可靠消息](reliable-message.md)（含第 10 节死信重投端点）、[Kafka 桥接](reliable-message-kafka.md)（含第 11 节消费侧指标与告警）、[订单事件消费](order-created-consumer.md)、[积分入账](point-credit-consumer.md)、[流水查询](point-flow-query.md)、[积分对账](point-reconcile.md)、[人工调账](point-adjust.md)、[调账记录查询](point-adjust-query.md)、[积分扣减](point-deduct.md)、[积分有效期](point-expiry.md)。
 
@@ -47,13 +48,13 @@ Sentinel 版在 `extensions/` 下，需要 `-Pextensions` 才参与构建，默�
 | gateway | 17 | 令牌桶真实 Redis、429 + `Retry-After`、维度选择、fail-open、鉴权路由 |
 | order-service | 6 | 下单链路：正常落库、降级 503、事务回滚、熔断打开后不再打下游；下单后 outbox 投递到真实 Kafka |
 | alert-service | 5 | 消费侧模板：坏消息必须抛出、真实 Kafka + MySQL 只处理一次、重复消息被去重表挡下、只消费不发时不起投递定时器 |
-| point-service | 66 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户、流水查询排序/limit/400、对账四类结果与指标、调账两种模式（补偿不改变差额 / 修复清零）、调账并发同号只生效一次、调账接口 400/409/404、调账记录键集翻页不重不漏、扣减不超额与同号幂等 |
+| point-service | 88 | 积分规则取整、事件解析、幂等入账、去重键归档后重放仍不重复加分、新用户自动建账户、流水查询排序/limit/400、批次建批与 ttl、先到期先扣与跨批扣减、扣减失败批次回滚、过期任务幂等/余额不足回滚/批次大小截断、对账三类结果与指标（含余额对批次）、调账两种模式（补偿不改变差额 / 修复清零并补齐批次）、调账并发同号只生效一次、调账接口 400/409/404、调账记录键集翻页不重不漏、扣减不超额与同号幂等 |
 
 集成测试统一用 Testcontainers（`mysql:8.4`、`redis:7.4-alpine`、`apache/kafka:3.9.1`）或 JDK `HttpServer` 桩，跑真实 HTTP；断言的是中间件/下游的真实状态，不用 mock 顶替。详细范式见仓库根目录 `TESTING.md`。
 
 ## 建表脚本
 
-`docs/sql/reliable-message.sql`（outbox + 消费去重表）、`docs/sql/user.sql`、`docs/sql/order.sql`、`docs/sql/point.sql`（积分账户 + 流水）。服务不自动建表，测试与部署都复用这些脚本，避免 DDL 两份漂移。
+`docs/sql/reliable-message.sql`（outbox + 消费去重表）、`docs/sql/user.sql`、`docs/sql/order.sql`、`docs/sql/point.sql`（积分账户 + 流水 + 调账审计 + 批次）。服务不自动建表，测试与部署都复用这些脚本，避免 DDL 两份漂移。
 
 去重表带 `idx_consumed_at` 索引（归档按时间分批删时要它）。**存量环境不会自动加索引**，需要手工执行一次：
 
@@ -66,7 +67,7 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 ## 还没做的
 
 - 消费去重表归档已实现（`archive.enabled`，默认关闭），但只做删除、不做归档到历史表；保留窗口需要按各业务「重复入账」的容忍度单独调。
-- 消费侧已接 `alert-service`（通知日志）与 `point-service`（积分入账）；但通知没有真正的发送渠道（邮件/短信/webhook），`placePoint` 演示路径仍走同步 Feign；积分只做加分，扣减/过期/冻结没做。
+- 消费侧已接 `alert-service`（通知日志）与 `point-service`（积分入账）；但通知没有真正的发送渠道（邮件/短信/webhook），`placePoint` 演示路径仍走同步 Feign；积分已支持批次与过期，冻结未做。
 - 积分对账只报告不修复（无审计、无法判断该信谁）；人工调账（`point-adjust.md`）已实现：COMPENSATE 业务补偿、REPAIR 以流水为准修余额；仍不做审批流与「以余额为准补流水」。
 - RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补。
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。

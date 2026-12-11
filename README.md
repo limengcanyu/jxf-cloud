@@ -150,6 +150,8 @@ openssl rsa -in jwt_private.pem -pubout -outform DER | base64 | tr -d '\n'      
 
 order-service 的五个下单接口（`/order/placeOrder`、`/order/placeOrderCommit`、`/order/placeOrderRollback`、`/order/placePointCommit`、`/order/placePointRollback`）统一返回 `Result`；stock-service 的 `/stock/deduct`、point-service 的 `/point/increase` 也返回 `Result`（`data` 为 `true` 表示成功）；积分查询 `GET /point/flow?pointCode=...&limit=20` 一次返回余额与最近流水，`limit` 越界返回 400；人工调账 `POST /point/adjust` 默认关闭（`athena.point.adjust.enabled=true` 才装配，否则 404），`mode` 取 `COMPENSATE`（业务补偿，余额与流水同动）或 `REPAIR`（以流水为准修余额）；调账记录用 `GET /point/adjust?pointCode=...&limit=20&beforeId=...` 倒序翻页（键集分页，`hasMore` 表示还有下一页）；积分扣减 `POST /point/deduct` 同样默认关闭（`athena.point.deduct.enabled=true` 才装配），`count` 只收正数，余额不足返回 409，`deductNo` 作幂等键。
 
+积分余额由批次构成（`point_lot`）：每笔入账同事务建一个批次，到期时间 = 入账时间 + `athena.point.lot.ttl`（默认 `365d`，`<=0` 表示永不过期）；扣减按「先到期先扣」消耗批次，永不过期的批次排在最后；`athena.point.expiry.enabled=true` 后定时清理到期批次（写 `point-expire:<lotId>` 负流水并扣余额，余额不足则整批回滚并记 `athena.point.expire.failed`）。**上线前必须执行 `docs/sql/point.sql` 末尾的批次回填脚本**，否则存量余额没有批次支撑，对账会报「余额与批次合计不一致」。
+
 order 调用 stock / point 的 Feign 客户端挂了 `fallbackFactory`，下游 5xx 或超时按熔断组件策略降级：熔断打开返回 `503 下游服务已熔断，请稍后重试`，调用超时返回 `504`，其它异常返回 `503 下游服务暂不可用，请稍后重试`。降级由 `OrderServiceImpl` 转成 `ApiException`，本地订单事务随之回滚，不会出现「库存没扣、订单留下」。
 
 下单成功后会往 `order.created` 发一条事件：`OrderServiceImpl` 在库存/积分调用成功之后，把事件写进本地消息表 `athena_outbox_message`（与订单同一个事务），再由可靠消息组件投递到 Kafka；事件 key 是 `order-created:{订单id}`，payload 是 `OrderCreatedEvent` 的 JSON。Kafka 不可用不影响下单成功，消息会留在表里按退避重试。order-service 需要先执行 `docs/sql/order.sql` 与 `docs/sql/reliable-message.sql`。
@@ -223,9 +225,10 @@ docker compose up -d
 - Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源，导入 Spring Boot 看板（ID `11378`）即可看图。
 - 消费侧指标：`athena_consumer_messages_total{consumer,result}` 与 `athena_consumer_duration_seconds`，由 `ReliableKafkaListener` 自动打点；告警规则见 `deploy/monitoring/prometheus/rules/athena-consumer.yml`（失败 / 重复率过高 / 处理变慢）。
 - 积分对账指标：`athena_point_reconcile_mismatch_total`（累计）与 `athena_point_reconcile_last_mismatch`（最近一轮），只在 point-service 打开 `athena.point.reconcile.enabled=true` 后出现；告警规则见 `deploy/monitoring/prometheus/rules/athena-point-reconcile.yml`（最近一轮不一致 > 0 持续 10 分钟）。
+- 积分过期指标：`athena_point_expire_expired_total`（已过期积分总量）与 `athena_point_expire_failed_total`（失败批次数），只在打开 `athena.point.expiry.enabled=true` 后出现；失败批次的账已不平，由上面的对账告警兜住。
 - 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
 
-`athena-point-service` 是 `order.created` 的账务消费者：按订单金额（每 1 元 1 分，向下取整）给下单用户加积分，账户维度是 `userId`。它需要执行 `docs/sql/point.sql`（积分账户 + 流水 + 调账审计，流水上的 `uk_message_id` 是比去重表更长久的幂等键）与 `docs/sql/reliable-message.sql`。`placePoint` 演示接口仍走同步 Feign、按 `pointCode` 记账，两条路径账户不重叠。
+`athena-point-service` 是 `order.created` 的账务消费者：按订单金额（每 1 元 1 分，向下取整）给下单用户加积分，账户维度是 `userId`。它需要执行 `docs/sql/point.sql`（积分账户 + 流水 + 调账审计 + 批次，流水上的 `uk_message_id` 是比去重表更长久的幂等键）与 `docs/sql/reliable-message.sql`。`placePoint` 演示接口仍走同步 Feign、按 `pointCode` 记账，两条路径账户不重叠。
 
 `athena-alert-service` 同时是 `order.created` 的消费者（只打通知日志，用于验证消费模板）。它需要自己的 MySQL 库并在库里执行 `docs/sql/reliable-message.sql` 的 `athena_consumed_message`，连接信息走 `DB_HOST`/`DB_PORT`/`DB_USER`/`DB_PASSWORD`，Kafka 走 `KAFKA_BOOTSTRAP_SERVERS`。
 - Spring Boot Admin：http://localhost:8762，从 Eureka 发现服务后展示状态与日志。
