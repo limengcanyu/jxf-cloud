@@ -28,8 +28,8 @@ spring:
     gateway:
       server:
         webflux:
-          # 等下游响应最多 10s：不放这个值，下游挂住会拖到 TCP 超时（分钟级），
-          # 连接和排队一起被拉长；超时后由 DownstreamFailureFilter 统一转成 504
+          # 等下游响应最多 10s 作为兜底：per-route 用 metadata.response-timeout（毫秒）收紧，
+          # 没写 metadata 的路由退回这里；超时后由 DownstreamFailureFilter 统一转成 504
           httpclient:
             response-timeout: 10s
           discovery:
@@ -43,18 +43,31 @@ spring:
               # 不剥前缀：下游控制器自己就映射在 /order、/point 上，剥掉会 404
               predicates:
                 - Path=/order/**
+              metadata:
+                # 显式写 10s 而不是省略：placeOrder 含库存+积分两次 Feign 与 Seata 分支事务，
+                # 这里是刻意保持宽值，不是漏配
+                response-timeout: 10000
             - id: stock-service
               uri: lb://spring-cloud-stock-service
               predicates:
                 - Path=/stock/**
+              metadata:
+                # 单表单行操作，3s 没回就是故障，没必要拖满全局 10s 占着连接
+                response-timeout: 3000
             - id: point-service
               uri: lb://spring-cloud-point-service
               predicates:
                 - Path=/point/**
+              metadata:
+                # /point/reconcile 是全表扫描、/point/backfill 是回填 Job，收紧会误杀
+                response-timeout: 10000
             - id: user-service
               uri: lb://spring-cloud-user-service
               predicates:
                 - Path=/user/**
+              metadata:
+                # 登录 = 一次用户查询 + JWT 签名，毫秒级
+                response-timeout: 3000
 
 # 网关层限流：按「用户优先、IP 兜底」的维度扣 Redis 令牌桶
 athena:

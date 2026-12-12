@@ -1,0 +1,25 @@
+# 路由级超时告警，指标来自 DownstreamFailureMetrics：
+#   athena_gateway_downstream_failure_total{type="unavailable|timeout", route="<路由 id>"}
+# 与 athena-gateway-downstream.yml 的分工：那里看「入口整体在甩多少 5xx」，这里看「哪条路由在超时」。
+groups:
+  - name: athena-gateway-route-timeout
+    rules:
+      # 每条路由的超时值不同（stock/user 3s、order/point 10s），所以按 route 分开看：
+      # 某条持续超时说明该路由的超时值或下游容量需要复核。
+      - alert: AthenaGatewayRouteTimeouts
+        expr: sum by (route) (increase(athena_gateway_downstream_failure_total{type="timeout"}[10m])) > 5
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "网关路由 {{ $labels.route }} 持续超时"
+          description: "10 分钟内该路由超时 {{ $value }} 次；先确认超时值是否过紧（stock/user 是 3s），再看下游 P99"
+      # route=unknown 说明请求在匹配到路由之前就失败了，通常是 discovery/配置问题，不是下游慢。
+      - alert: AthenaGatewayRouteUnknownFailure
+        expr: increase(athena_gateway_downstream_failure_total{route="unknown"}[10m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "有请求在路由匹配前就失败"
+          description: "最近 10 分钟 {{ $value }} 次失败拿不到路由 id；检查注册中心里是否缺服务、以及路由表是否为空"

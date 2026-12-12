@@ -7,6 +7,8 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.cloud.gateway.filter.GatewayFilterChain;
 import org.springframework.cloud.gateway.filter.GlobalFilter;
+import org.springframework.cloud.gateway.route.Route;
+import org.springframework.cloud.gateway.support.ServerWebExchangeUtils;
 import org.springframework.core.Ordered;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -48,8 +50,10 @@ public class DownstreamFailureFilter implements GlobalFilter, Ordered {
         }
 
         String path = exchange.getRequest().getURI().getPath();
-        log.warn("下游调用失败，已转成 {}：{} {}", failure.status.value(), path, rootMessage(error));
-        record(failure);
+        String route = routeId(exchange);
+        log.warn("下游调用失败，已转成 {}：route={} path={} {}", failure.status.value(), route, path,
+                rootMessage(error));
+        record(failure, route);
 
         exchange.getResponse().setStatusCode(failure.status);
         Result body = Result.builder()
@@ -59,12 +63,21 @@ public class DownstreamFailureFilter implements GlobalFilter, Ordered {
         return ServerHttpUtil.writeResponse(exchange, body);
     }
 
-    private void record(Failure failure) {
+    private void record(Failure failure, String route) {
         if (failure == Failure.TIMEOUT) {
-            metrics.recordTimeout();
+            metrics.recordTimeout(route);
         } else {
-            metrics.recordUnavailable();
+            metrics.recordUnavailable(route);
         }
+    }
+
+    /**
+     * 路由 id：{@code RoutePredicateHandlerMapping} 在进入过滤器链之前写入属性，
+     * 极端情况下（还没匹配到路由就失败）取不到，交给指标类记成 {@code unknown}。
+     */
+    private static String routeId(ServerWebExchange exchange) {
+        Route route = exchange.getAttribute(ServerWebExchangeUtils.GATEWAY_ROUTE_ATTR);
+        return route == null ? null : route.getId();
     }
 
     /**

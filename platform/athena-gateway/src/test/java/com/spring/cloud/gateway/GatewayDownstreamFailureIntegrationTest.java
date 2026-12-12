@@ -1,6 +1,7 @@
 package com.spring.cloud.gateway;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.gateway.support.DownstreamFailureMetrics;
 import com.sun.net.httpserver.HttpServer;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -99,6 +100,8 @@ class GatewayDownstreamFailureIntegrationTest {
         assertEquals("下游服务不可用，请稍后重试", body.getString("message"));
         assertTrue(!response.body().contains("timestamp"), "不该再出现 Spring 默认错误体的字段：" + response.body());
         assertEquals(before + 1, unavailableCount(), "连不上必须计数，否则监控上看不出入口在往哪甩 503");
+        assertTrue(routeFailureCount("unavailable", "dead-api") > 0,
+                "计数要落在具体路由上，否则 per-route 告警没有数据可用");
     }
 
     @Test
@@ -113,6 +116,7 @@ class GatewayDownstreamFailureIntegrationTest {
         assertEquals("504", body.getString("code"));
         assertEquals("下游服务响应超时，请稍后重试", body.getString("message"));
         assertEquals(before + 1, timeoutCount());
+        assertTrue(routeFailureCount("timeout", "slow-api") > 0, "超时要能看出是哪条路由");
     }
 
     @Test
@@ -138,15 +142,26 @@ class GatewayDownstreamFailureIntegrationTest {
     }
 
     private double unavailableCount() {
-        return unavailable().count();
+        return failureCount("unavailable");
     }
 
     private double timeoutCount() {
-        return meterRegistry.get("athena.gateway.downstream.failure").tag("type", "timeout").counter().count();
+        return failureCount("timeout");
     }
 
-    private Counter unavailable() {
-        return meterRegistry.get("athena.gateway.downstream.failure").tag("type", "unavailable").counter();
+    /**
+     * 指标带 route 标签后没法再按 type 精确取一个 Counter，这里按 type 求和。
+     */
+    private double failureCount(String type) {
+        return meterRegistry.find(DownstreamFailureMetrics.NAME).tag("type", type).counters().stream()
+                .mapToDouble(Counter::count)
+                .sum();
+    }
+
+    private double routeFailureCount(String type, String route) {
+        Counter counter = meterRegistry.find(DownstreamFailureMetrics.NAME)
+                .tag("type", type).tag("route", route).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     private HttpResponse<String> get(String path) {
