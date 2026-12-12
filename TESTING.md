@@ -73,6 +73,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `OrderDeploymentSwitchTest`（athena-order-service，snakeyaml 读清单）：`athena-order` 容器打开了 `ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED`、共享 `athena-env` 里没有这条、别的 Deployment 也没带——归档默认关闭，开关漏了就是「有代码没在跑」。
 
+`OutboxPatrolTest`（athena-component-reliable-message）在真实 MySQL 上验巡检的两条超期线与只读性：`PENDING` 5 分钟前（正常退避上限内）不算、15/16 分钟前算；`SENDING` 1 分钟前（回收窗口内）不算、10 分钟前算僵死锁；死信滞留取**最老**那条（3 天前与 1 天前各一条 → 约 3 天，容差 120s），无死信时为 0 而不是缺值；跑完一轮后逐行 `status`/`updated_at` 快照完全一致，确认不重投、不改状态、不删数据；表名不存在时 `inspectSafely` 不抛出且 `failures` +1；`pending-stale <= max-backoff`、`sending-stale <= lock-timeout`、`interval=0` 一律拒绝构造；容器里没有 `MeterRegistry`（只引了 `micrometer-core` 没开 metrics 自动装配）时降级为只写日志，不抛异常也不丢失败轮数。有效性实测：把 `countStale` 的两个时间参数互换（等价于把两条超期线用反），`countsOnlyStalePending` 变红（`expected: <2> but was: <3>`）。
+
 `OutboxAdminEndpointTest`（athena-component-reliable-message）在真实 MySQL 上验死信重投的字段语义：`FAILED` 重投后 `retry_count=0`、`owner` 与 `last_error` 清空、`next_retry_at` 不晚于当前，紧接着用真实 `OutboxDispatcher` 投一次，断言状态到 `SENT`、Sender 收到——只改状态没被投出去不算通过。`OutboxAdminHttpTest` / `OutboxAdminHttpDisabledTest` 起随机端口的真实 Tomcat，验 `/actuator/outbox` 的 200 与默认 404（`admin.enabled` 不开即使 exposure 里写了 `outbox` 也不可达）。`ReliableMessageAdminAutoConfigurationTest` 用 `FilteredClassLoader` 分别隐藏 actuator 与 micrometer 包，验「缺依赖时静默跳过」。
 
 `GatewayRateLimitIntegrationTest`（gateway）用 Testcontainers 起 `redis:7.4-alpine`，把桶调成 `replenish-rate=1`、`burst-capacity=2`，经真实 Netty 连发 3 次：前两次 200、第三次 429 且响应体是 `Result{code:"429"}`、带 `Retry-After`；`GatewayRateLimitFilterTest` 覆盖维度选择与 fail-open，不需要容器。

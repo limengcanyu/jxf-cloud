@@ -190,6 +190,29 @@ public class JdbcOutboxStore implements OutboxStore {
                 args.toArray());
     }
 
+    @Override
+    public Map<OutboxStatus, Long> countStale(Instant pendingBefore, Instant sendingBefore) {
+        Map<OutboxStatus, Long> counts = new EnumMap<>(OutboxStatus.class);
+        counts.put(OutboxStatus.PENDING, 0L);
+        counts.put(OutboxStatus.SENDING, 0L);
+        jdbcTemplate.query("SELECT status, COUNT(*) AS total FROM " + table
+                        + " WHERE (status = 'PENDING' AND updated_at < ?)"
+                        + " OR (status = 'SENDING' AND updated_at < ?) GROUP BY status",
+                rs -> {
+                    counts.put(OutboxStatus.valueOf(rs.getString("status")), rs.getLong("total"));
+                },
+                Timestamp.from(pendingBefore), Timestamp.from(sendingBefore));
+        return counts;
+    }
+
+    @Override
+    public Optional<Instant> oldestDeadUpdatedAt() {
+        List<Timestamp> found = jdbcTemplate.query("SELECT MIN(updated_at) FROM " + table
+                        + " WHERE status = 'FAILED'",
+                (rs, rowNum) -> rs.getTimestamp(1));
+        return found.isEmpty() ? Optional.empty() : Optional.ofNullable(toInstant(found.get(0)));
+    }
+
     private static Instant toInstant(Timestamp timestamp) {
         return timestamp == null ? null : timestamp.toInstant();
     }

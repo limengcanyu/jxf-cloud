@@ -75,6 +75,11 @@ public class ReliableMessageProperties {
      */
     private Archive archive = new Archive();
 
+    /**
+     * 补偿巡检配置，默认开启：只读，能发现「指标全绿但消息不动」的盲区。
+     */
+    private Patrol patrol = new Patrol();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -163,6 +168,14 @@ public class ReliableMessageProperties {
         this.instanceId = instanceId;
     }
 
+    public Patrol getPatrol() {
+        return patrol;
+    }
+
+    public void setPatrol(Patrol patrol) {
+        this.patrol = patrol;
+    }
+
     public Archive getArchive() {
         return archive;
     }
@@ -221,6 +234,65 @@ public class ReliableMessageProperties {
 
         public void setReplayLimit(int replayLimit) {
             this.replayLimit = replayLimit;
+        }
+    }
+
+    /**
+     * outbox 补偿巡检：只读地发现「已经超期还没动」的消息。两条超期线必须分别大于
+     * {@code max-backoff} 与 {@code lock-timeout}，否则正常退避/正常锁定会被误报。
+     */
+    public static class Patrol {
+
+        /**
+         * 是否启用巡检。
+         */
+        private boolean enabled = true;
+
+        /**
+         * 扫描间隔。
+         */
+        private Duration interval = Duration.ofMinutes(1);
+
+        /**
+         * PENDING 超期线，必须大于 max-backoff（默认 5 分钟）。
+         */
+        private Duration pendingStale = Duration.ofMinutes(10);
+
+        /**
+         * SENDING 超期线，必须大于 lock-timeout（默认 60 秒）。
+         */
+        private Duration sendingStale = Duration.ofMinutes(5);
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public Duration getPendingStale() {
+            return pendingStale;
+        }
+
+        public void setPendingStale(Duration pendingStale) {
+            this.pendingStale = pendingStale;
+        }
+
+        public Duration getSendingStale() {
+            return sendingStale;
+        }
+
+        public void setSendingStale(Duration sendingStale) {
+            this.sendingStale = sendingStale;
         }
     }
 

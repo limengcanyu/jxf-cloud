@@ -72,4 +72,22 @@ public interface OutboxStore {
     default int replayDead(Collection<String> messageIds, Instant now) {
         throw new UnsupportedOperationException("当前 OutboxStore 实现不支持死信重投");
     }
+
+    /**
+     * 统计「滞留」条数：{@code PENDING} 最后动作早于 {@code pendingBefore}、
+     * {@code SENDING} 最后动作早于 {@code sendingBefore}。未出现的状态返回 0。
+     * <p>
+     * 用 {@code updated_at} 而不是 {@code next_retry_at}：退避中的行 {@code next_retry_at} 在未来是正常的，
+     * 只有「最后一次有人碰它」的时间能说明它是不是卡住了。
+     */
+    default Map<OutboxStatus, Long> countStale(Instant pendingBefore, Instant sendingBefore) {
+        throw new UnsupportedOperationException("当前 OutboxStore 实现不支持滞留统计");
+    }
+
+    /**
+     * 最老死信的 {@code updated_at}，没有死信时返回空。巡检拿它算「死信滞留了多久」。
+     */
+    default Optional<Instant> oldestDeadUpdatedAt() {
+        throw new UnsupportedOperationException("当前 OutboxStore 实现不支持死信时间查询");
+    }
 }

@@ -10,10 +10,14 @@ import com.spring.cloud.common.message.core.OutboxDispatchScheduler;
 import com.spring.cloud.common.message.core.OutboxDispatcher;
 import com.spring.cloud.common.message.core.OutboxMessagePublisher;
 import com.spring.cloud.common.message.metrics.OutboxMetrics;
+import com.spring.cloud.common.message.patrol.OutboxPatrol;
+import com.spring.cloud.common.message.patrol.OutboxPatrolMetrics;
+import com.spring.cloud.common.message.patrol.OutboxPatrolScheduler;
 import com.spring.cloud.common.message.store.JdbcOutboxStore;
 import com.spring.cloud.common.message.store.OutboxStore;
 import com.spring.cloud.common.message.transport.LoggingMessageSender;
 import com.spring.cloud.common.message.transport.MessageSender;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
@@ -21,6 +25,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.jdbc.autoconfigure.JdbcTemplateAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -144,6 +149,46 @@ public class ReliableMessageAutoConfiguration {
             ReliableMessageProperties.Archive archive = properties.getArchive();
             return new ConsumedMessageArchiveScheduler(archiver, archive.getRetention(),
                     archive.getInterval().toMillis());
+        }
+    }
+
+    /**
+     * 补偿巡检：默认开启，只读。要关掉（例如只在部分服务上跑）用
+     * {@code athena.reliable-message.patrol.enabled=false}。
+     * <p>
+     * classpath 没有 Micrometer 时整块不装配；有 Micrometer 但容器里没有 MeterRegistry
+     * （例如只引了 micrometer-core、没开 metrics 自动装配）时降级为只写日志，不让启动失败。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+    @ConditionalOnProperty(prefix = "athena.reliable-message.patrol", name = "enabled", havingValue = "true",
+            matchIfMissing = true)
+    static class OutboxPatrolConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxPatrolMetrics outboxPatrolMetrics(ObjectProvider<MeterRegistry> meterRegistries) {
+            MeterRegistry registry = meterRegistries.getIfAvailable();
+            if (registry == null) {
+                log.warn("没有可用的 MeterRegistry，outbox 巡检降级为只写日志、不出指标");
+            }
+            return new OutboxPatrolMetrics(registry);
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxPatrol outboxPatrol(OutboxStore outboxStore, OutboxPatrolMetrics metrics,
+                                  ReliableMessageProperties properties) {
+            ReliableMessageProperties.Patrol patrol = properties.getPatrol();
+            return new OutboxPatrol(outboxStore, metrics, patrol.getPendingStale(), patrol.getSendingStale(),
+                    properties.getMaxBackoff(), properties.getLockTimeout());
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxPatrolScheduler outboxPatrolScheduler(OutboxPatrol patrol, OutboxPatrolMetrics metrics,
+                                                    ReliableMessageProperties properties) {
+            return new OutboxPatrolScheduler(patrol, metrics, properties.getPatrol().getInterval().toMillis());
         }
     }
 

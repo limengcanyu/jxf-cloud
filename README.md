@@ -154,7 +154,7 @@ order-service 的下单接口统一返回 `Result`；下单入口只有 `POST /o
 
 order 调用 stock / point 的 Feign 客户端挂了 `fallbackFactory`，下游 5xx 或超时按熔断组件策略降级：熔断打开返回 `503 下游服务已熔断，请稍后重试`，调用超时返回 `504`，其它异常返回 `503 下游服务暂不可用，请稍后重试`。降级由 `OrderServiceImpl` 转成 `ApiException`，本地订单事务随之回滚，不会出现「库存没扣、订单留下」。
 
-下单成功后会往 `order.created` 发一条事件：`OrderServiceImpl` 在库存/积分调用成功之后，把事件写进本地消息表 `athena_outbox_message`（与订单同一个事务），再由可靠消息组件投递到 Kafka；事件 key 是 `order-created:{订单id}`，payload 是 `OrderCreatedEvent` 的 JSON。Kafka 不可用不影响下单成功，消息会留在表里按退避重试。order-service 需要先执行 `docs/sql/order.sql` 与 `docs/sql/reliable-message.sql`。
+下单成功后会往 `order.created` 发一条事件：`OrderServiceImpl` 在库存/积分调用成功之后，把事件写进本地消息表 `athena_outbox_message`（与订单同一个事务），再由可靠消息组件投递到 Kafka；事件 key 是 `order-created:{订单id}`，payload 是 `OrderCreatedEvent` 的 JSON。Kafka 不可用不影响下单成功，消息会留在表里按退避重试。可靠消息组件自带只读补偿巡检（`athena.reliable-message.patrol.*`，默认开、1 分钟一轮）：`athena.outbox.stale{status=pending|sending}` 是「超过超期线还没动」的条数，`athena.outbox.dead.age` 是最老死信滞留秒数，`athena.outbox.patrol.failures` 是巡检自身失败轮数；`pending-stale` 必须大于 `max-backoff`、`sending-stale` 必须大于 `lock-timeout`，配反了启动即失败。order-service 需要先执行 `docs/sql/order.sql` 与 `docs/sql/reliable-message.sql`。
 
 熔断默认策略（`athena.circuitbreaker.*`）：失败率 50%、最小调用 10 次、滑动窗口 20、打开 10s、超时 3s。本地要缩短演示时间可临时调小 `minimum-number-of-calls` 与 `sliding-window-size`。`Result` 需要保留无参构造（`@NoArgsConstructor`），否则 Feign 侧 Jackson 反序列化会失败并被当成下游异常处理。
 

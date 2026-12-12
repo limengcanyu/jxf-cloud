@@ -1,0 +1,44 @@
+# outbox 补偿巡检告警，指标来自 OutboxPatrolMetrics：
+#   athena_outbox_stale{status="pending|sending"}  （Gauge，超过超期线仍未动的条数）
+#   athena_outbox_dead_age                          （Gauge，最老死信滞留秒数，无死信为 0）
+#   athena_outbox_patrol_failures_total             （Counter，巡检自身失败轮数）
+# 与 athena-outbox.yml 的分工：那里看「有多少条、有没有死信」，这里看「有没有该动却没动的」。
+groups:
+  - name: athena-outbox-patrol
+    rules:
+      # 持续两轮以上才报：一次退避刚好跨过采样点不该叫人。
+      - alert: AthenaOutboxStalePending
+        expr: sum(athena_outbox_stale{status="pending"}) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "outbox 消息长期未被投递"
+          description: "{{ $value }} 条 PENDING 已超过 pending-stale（默认 10m）没被动过，通常是投递定时器没跑：检查该服务的 athena.reliable-message.dispatch-enabled，以及 OutboxDispatchScheduler 是否启动"
+      # 僵死锁不会自己好：claim 的回收条件失效或库时钟不对时，这些行既不重试也不死信。
+      - alert: AthenaOutboxStaleSending
+        expr: sum(athena_outbox_stale{status="sending"}) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "outbox 存在僵死锁"
+          description: "{{ $value }} 条 SENDING 已超过 sending-stale（默认 5m）仍被锁住，检查 lock-timeout 与数据库时钟是否一致；这些消息既不会重试也不会转死信"
+      # 和 AthenaOutboxDeadLetters（30 分钟内有死信）互补：那条说「有死信」，这条说「没人管」。
+      - alert: AthenaOutboxDeadAged
+        expr: max(athena_outbox_dead_age) > 86400
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "死信超过一天没人处理"
+          description: "最老死信已滞留 {{ $value }} 秒，确认原因后重投：POST /actuator/outbox {\"replayAllDead\":true}"
+      # 巡检自己坏掉等于观测全瞎，不能静默。
+      - alert: AthenaOutboxPatrolFailing
+        expr: increase(athena_outbox_patrol_failures_total[10m]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox 巡检自己失败"
+          description: "最近 10 分钟巡检失败 {{ $value }} 次；常见原因是表未建或数据库不可用，看日志「outbox 巡检失败」"

@@ -1,0 +1,102 @@
+package com.spring.cloud.common.message.patrol;
+
+import com.spring.cloud.common.message.model.OutboxStatus;
+import io.micrometer.core.instrument.FunctionCounter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * 巡检指标：
+ * <ul>
+ *   <li>{@code athena.outbox.stale{status=pending}} —— 超过 pending-stale 仍在等投递的条数；</li>
+ *   <li>{@code athena.outbox.stale{status=sending}} —— 超过 sending-stale 仍被锁住的条数（僵死锁）；</li>
+ *   <li>{@code athena.outbox.dead.age} —— 最老死信滞留秒数，没有死信为 0；</li>
+ *   <li>{@code athena.outbox.patrol.failures} —— 巡检自己失败的轮数。</li>
+ * </ul>
+ *
+ * <p>没有可用的 {@link MeterRegistry} 时降级为只写日志：巡检本身仍然跑，只是不出指标。
+ *
+ * <p>和 {@code athena.outbox.pending} 的区别：那个是「多少条在排队」，这个是「有多少条已经超期」。
+ * 量小但全超期，总数指标是绿的，滞留指标才是红的。</p>
+ */
+public class OutboxPatrolMetrics {
+
+    /**
+     * 滞留条数，按状态分。
+     */
+    public static final String STALE_METRIC = "athena.outbox.stale";
+
+    /**
+     * 最老死信滞留秒数。
+     */
+    public static final String DEAD_AGE_METRIC = "athena.outbox.dead.age";
+
+    /**
+     * 巡检失败轮数。
+     */
+    public static final String FAILURES_METRIC = "athena.outbox.patrol.failures";
+
+    private final AtomicLong stalePending = new AtomicLong();
+
+    private final AtomicLong staleSending = new AtomicLong();
+
+    private final AtomicLong deadAgeSeconds = new AtomicLong();
+
+    private final AtomicLong failures = new AtomicLong();
+
+    public OutboxPatrolMetrics(MeterRegistry registry) {
+        if (registry == null) {
+            return;
+        }
+        Gauge.builder(STALE_METRIC, stalePending, AtomicLong::doubleValue)
+                .tag("status", "pending")
+                .description("超过 pending-stale 仍在等投递的条数")
+                .register(registry);
+        Gauge.builder(STALE_METRIC, staleSending, AtomicLong::doubleValue)
+                .tag("status", "sending")
+                .description("超过 sending-stale 仍被锁住的条数")
+                .register(registry);
+        Gauge.builder(DEAD_AGE_METRIC, deadAgeSeconds, AtomicLong::doubleValue)
+                .description("最老死信滞留秒数，没有死信为 0")
+                .register(registry);
+        FunctionCounter.builder(FAILURES_METRIC, failures, AtomicLong::doubleValue)
+                .description("outbox 巡检失败轮数")
+                .register(registry);
+    }
+
+    /**
+     * 记录一轮滞留读数。
+     */
+    void record(long pending, long sending) {
+        stalePending.set(pending);
+        staleSending.set(sending);
+    }
+
+    /**
+     * 记录最老死信滞留秒数；没有死信传 0。
+     */
+    void recordDeadAge(double seconds) {
+        deadAgeSeconds.set(Math.max(0L, (long) seconds));
+    }
+
+    /**
+     * 记录一轮失败。
+     */
+    void recordFailure() {
+        failures.incrementAndGet();
+    }
+
+    long stale(OutboxStatus status) {
+        return status == OutboxStatus.SENDING ? staleSending.get() : stalePending.get();
+    }
+
+    long deadAgeSeconds() {
+        return deadAgeSeconds.get();
+    }
+
+    double failures() {
+        return failures.get();
+    }
+}
