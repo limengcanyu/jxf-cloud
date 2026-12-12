@@ -71,6 +71,8 @@ public class OutboxPatrolScheduler implements SmartLifecycle {
         } finally {
             // 用 nanoTime：currentTimeMillis 会被 NTP 校时拉回去，算出负数
             metrics.recordRunMillis(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
+            // 心跳：这一轮真跑完了，与成功失败无关
+            metrics.recordRun();
             // 失败轮也要写：否则 nextRunAt 停在过去，看起来像巡检死了
             metrics.recordNextRunAt(Instant.now().plusMillis(intervalMillis));
         }

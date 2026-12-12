@@ -32,7 +32,15 @@ Grafana 11.6 的 file provider 每 30 秒扫一次目录，改 JSON 无需重启
 | 库存拒绝 | 拒绝率（stat） | 拒绝 /（拒绝 + 真扣了），百分比，>20% 黄、>50% 红 |
 | 下游与消息 | 网关失败按 type | `sum by (type) (rate(athena_gateway_downstream_failure_total[5m]))` |
 | 下游与消息 | outbox 滞留与死信 | `athena_outbox_stale`（按 status）、`athena_outbox_dead` |
-| 下游与消息 | 巡检耗时 | `athena_outbox_patrol_duration_seconds`，30 秒阈值线 |
+| 下游与消息 | 网关失败按 type / outbox 滞留与死信 | 同上，两块各占半宽 |
+| outbox 巡检 | 最近一轮耗时（stat） | `max(athena_outbox_patrol_duration_seconds)`，30 秒橙、60 秒红 |
+| outbox 巡检 | 近 5 分钟轮数（stat） | `sum(increase(athena_outbox_patrol_runs_total[5m]))`，为 0 变红（停摆） |
+| outbox 巡检 | 巡检速率（轮/分） | `sum(rate(athena_outbox_patrol_runs_total[5m])) * 60`，正常≈1/interval |
+| outbox 巡检 | 巡检耗时趋势 | `athena_outbox_patrol_duration_seconds`，30 秒虚线阈值 |
+
+巡检这一行是单独拆出来的：上面那行答「消息有没有卡住」，这行答「巡检本身还活着吗」。
+停摆时滞留/死信/耗时都会冻在最后一轮的值上，只有轮数会露馅。见
+[巡检心跳](outbox-patrol-heartbeat.md)。
 
 ## 4. 「扣减生效」用哪个数
 

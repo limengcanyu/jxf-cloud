@@ -137,6 +137,7 @@ class OutboxPatrolTest {
         assertEquals(1.0, metrics.failures());
         assertEquals(1.0, registry.get(OutboxPatrolMetrics.FAILURES_METRIC).functionCounter().count());
         assertNotNull(metrics.snapshot().nextRunAt(), "失败轮也要写下一轮时间，否则看起来像巡检死了");
+        assertEquals(1L, metrics.runs(), "失败轮也是心跳：一直失败不能被误判成停摆，两者处置不同");
     }
 
     @Test
@@ -153,6 +154,9 @@ class OutboxPatrolTest {
         assertTrue(elapsed >= 250, "桩睡 300ms，实测应已接近，实际 " + elapsed);
         assertEquals(elapsed / 1000.0, registry.get(OutboxPatrolMetrics.DURATION_METRIC).gauge().value(), 0.001,
                 "指标以秒为单位，端点以毫秒为单位");
+        assertEquals(1L, metrics.runs());
+        assertEquals(1.0, registry.get(OutboxPatrolMetrics.RUNS_METRIC).functionCounter().count(),
+                "计数器导出为 athena_outbox_patrol_runs_total，停摆告警就靠它的增量");
     }
 
     @Test
@@ -168,6 +172,20 @@ class OutboxPatrolTest {
         assertEquals(1.0, metrics.failures());
         assertTrue(metrics.snapshot().lastRunMillis() >= 250,
                 "失败轮也要有耗时，实际 " + metrics.snapshot().lastRunMillis());
+    }
+
+    @Test
+    @DisplayName("心跳只数轮数：连跑三轮就是 3，与表里有没有超期行无关")
+    void countsEveryRoundAsHeartbeat() {
+        OutboxPatrolScheduler scheduler = new OutboxPatrolScheduler(patrol(), metrics, 60_000L);
+
+        scheduler.inspectSafely();
+        scheduler.inspectSafely();
+        scheduler.inspectSafely();
+
+        assertEquals(3L, metrics.runs());
+        assertEquals(3.0, registry.get(OutboxPatrolMetrics.RUNS_METRIC).functionCounter().count());
+        assertEquals(0L, metrics.stale(OutboxStatus.PENDING), "空表也要有心跳：巡检的活干的是「确认没有」");
     }
 
     @Test

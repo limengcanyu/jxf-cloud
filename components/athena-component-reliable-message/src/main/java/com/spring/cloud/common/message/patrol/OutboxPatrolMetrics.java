@@ -15,7 +15,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@code athena.outbox.stale{status=sending}} —— 超过 sending-stale 仍被锁住的条数（僵死锁）；</li>
  *   <li>{@code athena.outbox.dead.age} —— 最老死信滞留秒数，没有死信为 0；</li>
  *   <li>{@code athena.outbox.patrol.failures} —— 巡检自己失败的轮数；</li>
- *   <li>{@code athena.outbox.patrol.duration} —— 最近一轮巡检耗时（秒）。</li>
+ *   <li>{@code athena.outbox.patrol.duration} —— 最近一轮巡检耗时（秒）；</li>
+ *   <li>{@code athena.outbox.patrol.runs} —— 累计跑完的轮数（成功失败都算，用于判定「巡检还活着吗」）。</li>
  * </ul>
  *
  * <p>没有可用的 {@link MeterRegistry} 时降级为只写日志：巡检本身仍然跑，只是不出指标。
@@ -45,6 +46,14 @@ public class OutboxPatrolMetrics {
      */
     public static final String DURATION_METRIC = "athena.outbox.patrol.duration";
 
+    /**
+     * 累计跑完的轮数：单调递增，唯一用途是回答「巡检还活着吗」。
+     *
+     * <p>另外几个指标都是「最近一次读数」的 Gauge，巡检停摆时会冻在最后一轮的值上——
+     * 恰好那一轮是健康的，看板就一片绿。只有单调计数器能暴露「什么都没发生」。</p>
+     */
+    public static final String RUNS_METRIC = "athena.outbox.patrol.runs";
+
     private final AtomicLong stalePending = new AtomicLong();
 
     private final AtomicLong staleSending = new AtomicLong();
@@ -52,6 +61,11 @@ public class OutboxPatrolMetrics {
     private final AtomicLong deadAgeSeconds = new AtomicLong();
 
     private final AtomicLong failures = new AtomicLong();
+
+    /**
+     * 累计轮数；成功与失败轮都 +1（失败另有 failures 计数，这里只表达「跑了」）。
+     */
+    private final AtomicLong runs = new AtomicLong();
 
     /**
      * 最近一轮巡检耗时（毫秒）；端点直接给毫秒，指标转成秒。
@@ -83,6 +97,9 @@ public class OutboxPatrolMetrics {
                 .register(registry);
         Gauge.builder(DURATION_METRIC, lastRunMillis, millis -> millis.get() / 1000.0)
                 .description("最近一轮 outbox 巡检耗时（秒）")
+                .register(registry);
+        FunctionCounter.builder(RUNS_METRIC, runs, AtomicLong::doubleValue)
+                .description("outbox 巡检累计轮数，用于停摆检测")
                 .register(registry);
     }
 
@@ -116,6 +133,14 @@ public class OutboxPatrolMetrics {
     }
 
     /**
+     * 记录「跑完了一轮」。成功与失败都要记：失败轮同样证明调度器还活着，
+     * 那类问题由 {@code failures} 单独表达。
+     */
+    void recordRun() {
+        runs.incrementAndGet();
+    }
+
+    /**
      * 记录一轮失败。
      */
     void recordFailure() {
@@ -141,6 +166,10 @@ public class OutboxPatrolMetrics {
 
     double failures() {
         return failures.get();
+    }
+
+    long runs() {
+        return runs.get();
     }
 
     /**

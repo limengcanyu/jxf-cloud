@@ -3,6 +3,7 @@
 #   athena_outbox_dead_age                          （Gauge，最老死信滞留秒数，无死信为 0）
 #   athena_outbox_patrol_failures_total             （Counter，巡检自身失败轮数）
 #   athena_outbox_patrol_duration_seconds           （Gauge，最近一轮巡检耗时，秒）
+#   athena_outbox_patrol_runs_total                 （Counter，累计跑完的轮数，成功失败都算）
 # 与 athena-outbox.yml 的分工：那里看「有多少条、有没有死信」，这里看「有没有该动却没动的」。
 groups:
   - name: athena-outbox-patrol
@@ -44,6 +45,18 @@ groups:
         annotations:
           summary: "outbox 巡检单轮耗时过长"
           description: "最近一轮巡检耗时 {{ $value }} 秒（阈值 30s = 默认 interval 1m 的一半）。先确认 athena_outbox_message 的 idx_status_updated 是否还在、表有多大；改过 patrol.interval 的话这条阈值要同步改"
+      # 前三类指标都是「最近一次读数」：巡检停摆时会冻在最后一轮的值上，若那一轮恰好健康就看不出问题。
+      # 只有单调计数器能表达「什么都没发生」。窗口 5m 覆盖一次抖动与一次滚动发布（新副本首轮要等一个 interval），
+      # 再叠 for: 5m 等于连续 10 分钟零轮次才报。改 interval 要同步改窗口。
+      # 不加 or vector(0)：指标整体缺失意味着该服务没启用可靠消息组件（抓取层问题另算），加了解析式会对它们常亮。
+      - alert: AthenaOutboxPatrolStalled
+        expr: sum(increase(athena_outbox_patrol_runs_total[5m])) == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox 巡检停摆"
+          description: "最近 5 分钟零轮次（默认 interval 1m），而 stale/dead.age/耗时这些 Gauge 会停在最后一轮的值上，看起来一切正常。检查 athena.reliable-message.patrol.enabled、OutboxPatrolScheduler 是否启动（日志「outbox 补偿巡检已启动」）、该实例是否被缩容到没有定时任务"
       # 巡检自己坏掉等于观测全瞎，不能静默。
       - alert: AthenaOutboxPatrolFailing
         expr: increase(athena_outbox_patrol_failures_total[10m]) > 0

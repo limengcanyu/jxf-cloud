@@ -77,6 +77,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `OutboxAdminEndpointTest`（athena-component-reliable-message）在真实 MySQL 上验死信管理端点：概览给各状态计数与死信摘要且**不含 payload**（按 `DeadLetter` 的 record components 断言，防止以后加字段把 payload 带出来）；按 messageId 重投后字段归位、能被真实 `OutboxDispatcher` 送出去、重复重投返回 0；`replayAllDead` 只动死信；参数二义或缺参数抛 `InvalidEndpointRequestException`；存储实现不支持时降级 `supported=false` 而不抛异常。读数为空时 `patrol`/`archive` 是 `null`（「没开」不是「是 0」），两者装配时给出 `Snapshot`。配套断言：`OutboxPatrolTest`/`OutboxArchiveTest` 各校验 `snapshot()` 与指标同值，保证端点读的和监控看的是同一份数。有效性实测：把概览里的 `patrol.snapshot()` 改成写死 `null`，`overviewCarriesReadingsWhenAssembled` 与真实 Tomcat 的 `OutboxAdminHttpTest.readOperationExposed` 同时变红（响应体 `"patrol":null`），确认读到的是活数据而不是常量。
 
+`OutboxPatrolTest` 里还有三处钉住「巡检心跳」：空表连跑三轮后 `runs()==3`、`athena_outbox_patrol_runs_total` 计数同为 3，且 `stalePending` 仍是 0——巡检干的是「确认没有」，空表也算活着；跑一轮后计数为 1；`schedulerToleratesMissingTable`（表不存在、整轮抛异常）同样断言 `runs()==1`，因为失败轮也证明调度器在跑，把它算成停摆会让两类故障混在一起（失败看日志，停摆看调度器）。有效性实测：删掉 `inspectSafely` 里的 `metrics.recordRun()`，三处一起变红（`expected: <3> but was: <0>`）。
+
+`outbox-patrol-stalled.test.yml`（promtool）覆盖停摆告警三段：两个副本各每分钟一轮 → 不报；计数器冻在 500 不动 → 20 分钟时 `AthenaOutboxPatrolStalled` 触发（含完整 annotations 比对）；一个副本冻住、另一个正常 → 不报。第三段专门钉住表达式里的 `sum`：去掉后逐实例计算，冻住的那个实例 `increase=0` 会直接误报，实测打出两条多余告警。另用 `promtool check config` 确认整份规则集仍可加载。
+
 `OutboxPatrolTest` 另有两条耗时用例，用动态代理把 `OutboxStore` 包成「每次调用先睡 300ms」：跑一轮后 `lastRunMillis >= 250`（证明这个数是 `nanoTime` 真测出来的，不是写死的 0），且 `duration` Gauge 的秒值与毫秒读数一致；代理改成一睡完就抛异常，断言失败轮同样记耗时——否则「慢且一直失败」的巡检在监控上完全看不见。有效性实测：删掉 `inspectSafely` 里的 `recordRunMillis`，两条用例都变红（`实际 0`）。
 
 `OutboxPatrolTest` / `OutboxArchiveTest` 各加了一条 `nextRunAt` 用例：新建 metrics 时快照里的 `nextRunAt` 是 `null`（一次都没跑过，不能编一个时间出来），调度器跑一轮后落在「现在 + interval」附近（巡检 1 分钟给 ±5s 容差、归档 1 小时给 ±5 分钟容差）。`schedulerToleratesMissingTable` 里补断言：**失败轮也必须写 `nextRunAt`**——如果只在成功分支写，任务一直失败时这个时间会停在过去，看起来像「任务死了」而不是「任务在报错」。`OutboxAdminHttpTest` 断言响应体里出现 `"nextRunAt":`。有效性实测：把归档调度器的写入从 `finally` 挪到成功分支，`schedulerToleratesMissingTable` 变红。
