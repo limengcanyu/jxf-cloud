@@ -3,6 +3,8 @@ package com.spring.cloud.common.message.config;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 可靠消息配置，前缀 {@code athena.reliable-message}。
@@ -394,9 +396,16 @@ public class ReliableMessageProperties {
         private boolean enabled = false;
 
         /**
-         * 保留窗口，从投递成功（updated_at）算起。
+         * 默认保留窗口，从投递成功（updated_at）算起；只用于没有单独配置的 topic。
          */
         private Duration retention = Duration.ofDays(30);
+
+        /**
+         * 按 topic 覆盖保留窗口，可长可短。
+         * <p>
+         * 默认档删除时会排除这里列出的 topic——否则配了 90 天的 topic 也会在 30 天被清掉。
+         */
+        private Map<String, Duration> retentionByTopic = new LinkedHashMap<>();
 
         /**
          * 扫描间隔。
@@ -427,6 +436,14 @@ public class ReliableMessageProperties {
 
         public void setRetention(Duration retention) {
             this.retention = retention;
+        }
+
+        public Map<String, Duration> getRetentionByTopic() {
+            return retentionByTopic;
+        }
+
+        public void setRetentionByTopic(Map<String, Duration> retentionByTopic) {
+            this.retentionByTopic = retentionByTopic;
         }
 
         public Duration getInterval() {

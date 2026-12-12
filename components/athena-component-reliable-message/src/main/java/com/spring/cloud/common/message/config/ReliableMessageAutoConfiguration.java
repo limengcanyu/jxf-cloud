@@ -224,7 +224,7 @@ public class ReliableMessageAutoConfiguration {
         OutboxArchiver outboxArchiver(JdbcTemplate jdbcTemplate, ReliableMessageProperties properties) {
             ReliableMessageProperties.OutboxArchive archive = properties.getOutboxArchive();
             return new OutboxArchiver(jdbcTemplate, properties.getOutboxTable(),
-                    archive.getBatchLimit(), archive.getMaxBatches());
+                    archive.getBatchLimit(), archive.getMaxBatches(), archive.getRetentionByTopic());
         }
 
         @Bean

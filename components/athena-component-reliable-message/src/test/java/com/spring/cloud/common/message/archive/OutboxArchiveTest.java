@@ -13,6 +13,7 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -53,7 +54,7 @@ class OutboxArchiveTest {
         insert("sent-boundary", OutboxStatus.SENT, RETENTION.minusMinutes(1));
         insert("sent-recent", OutboxStatus.SENT, Duration.ofDays(10));
 
-        int deleted = archiver(10, 1).archiveOnce(cutoff());
+        int deleted = archiver(10, 1).archiveOnce(Instant.now(), RETENTION);
 
         assertEquals(1, deleted, "只有刚好越过 30 天的那条该被删");
         assertEquals(List.of("sent-boundary", "sent-recent"), remainingIds());
@@ -67,7 +68,7 @@ class OutboxArchiveTest {
         insert("failed-old", OutboxStatus.FAILED, Duration.ofDays(40));
         insert("sent-old", OutboxStatus.SENT, Duration.ofDays(40));
 
-        assertEquals(1, archiver(10, 1).archiveOnce(cutoff()), "只有那一条 SENT 该被删");
+        assertEquals(1, archiver(10, 1).archiveOnce(Instant.now(), RETENTION), "只有那一条 SENT 该被删");
         assertEquals(List.of("failed-old", "pending-old", "sending-old"), remainingIds());
     }
 
@@ -79,9 +80,9 @@ class OutboxArchiveTest {
         }
         OutboxArchiver archiver = archiver(2, 3);
 
-        assertEquals(6, archiver.archiveOnce(cutoff()), "单轮上限 = batch(2) × maxBatches(3)");
-        assertEquals(1, archiver.archiveOnce(cutoff()));
-        assertEquals(0, archiver.archiveOnce(cutoff()));
+        assertEquals(6, archiver.archiveOnce(Instant.now(), RETENTION), "单轮上限 = batch(2) × maxBatches(3)");
+        assertEquals(1, archiver.archiveOnce(Instant.now(), RETENTION));
+        assertEquals(0, archiver.archiveOnce(Instant.now(), RETENTION));
         assertTrue(remainingIds().isEmpty());
     }
 
@@ -90,7 +91,7 @@ class OutboxArchiveTest {
     void returnsZeroWhenNothingExpired() {
         insert("sent-recent", OutboxStatus.SENT, Duration.ofDays(5));
 
-        assertEquals(0, archiver(10, 20).archiveOnce(cutoff()));
+        assertEquals(0, archiver(10, 20).archiveOnce(Instant.now(), RETENTION));
         assertEquals(List.of("sent-recent"), remainingIds());
     }
 
@@ -151,6 +152,51 @@ class OutboxArchiveTest {
     }
 
     @Test
+    @DisplayName("分档：7 天窗口的 topic 提前删，其余 topic 仍按默认 30 天")
+    void deletesShortWindowTopicEarlier() {
+        insert("order-8d", OutboxStatus.SENT, Duration.ofDays(8), "order.created");
+        insert("order-5d", OutboxStatus.SENT, Duration.ofDays(5), "order.created");
+        insert("point-40d", OutboxStatus.SENT, Duration.ofDays(40), "point.flow");
+        insert("point-10d", OutboxStatus.SENT, Duration.ofDays(10), "point.flow");
+        OutboxArchiver archiver = new OutboxArchiver(jdbcTemplate, TABLE, 10, 20,
+                Map.of("order.created", Duration.ofDays(7)));
+
+        assertEquals(2, archiver.archiveOnce(Instant.now(), RETENTION), "order-8d 与 point-40d 各删一条");
+        assertEquals(List.of("order-5d", "point-10d"), remainingIds(),
+                "order-5d 在 7 天窗口内要留；point-10d 在默认 30 天窗口内也要留");
+    }
+
+    @Test
+    @DisplayName("分档：90 天窗口的 topic 不会被默认档在 30 天删掉")
+    void keepsLongWindowTopic() {
+        insert("audit-40d", OutboxStatus.SENT, Duration.ofDays(40), "audit.topic");
+        insert("order-40d", OutboxStatus.SENT, Duration.ofDays(40), "order.created");
+        OutboxArchiver archiver = new OutboxArchiver(jdbcTemplate, TABLE, 10, 20,
+                Map.of("audit.topic", Duration.ofDays(90)));
+
+        assertEquals(1, archiver.archiveOnce(Instant.now(), RETENTION), "只该删默认档里那条");
+        assertEquals(List.of("audit-40d"), remainingIds(),
+                "默认档如果没排除已配置的 topic，这条 40 天的审计凭证会被误删");
+    }
+
+    @Test
+    @DisplayName("预算是共享的：覆盖档吃完 maxBatches，默认档本轮不动、下一轮再删")
+    void sharesBatchBudgetAcrossTopics() {
+        for (int i = 0; i < 10; i++) {
+            insert("hot-" + i, OutboxStatus.SENT, Duration.ofDays(8), "order.created");
+        }
+        insert("cold-old", OutboxStatus.SENT, Duration.ofDays(40), "point.flow");
+        OutboxArchiver archiver = new OutboxArchiver(jdbcTemplate, TABLE, 10, 1,
+                Map.of("order.created", Duration.ofDays(7)));
+
+        assertEquals(10, archiver.archiveOnce(Instant.now(), RETENTION), "一轮只有 1 批，全给积压的热 topic");
+        assertEquals(List.of("cold-old"), remainingIds(), "默认档本轮没分到预算");
+
+        assertEquals(1, archiver.archiveOnce(Instant.now(), RETENTION));
+        assertTrue(remainingIds().isEmpty());
+    }
+
+    @Test
     @DisplayName("配置校验：批量、批数、保留窗口、间隔、表名非法一律拒绝构造")
     void rejectsMisconfiguredOptions() {
         assertTrue(assertThrows(IllegalArgumentException.class,
@@ -168,6 +214,16 @@ class OutboxArchiveTest {
         assertTrue(assertThrows(IllegalArgumentException.class,
                 () -> new OutboxArchiveScheduler(archiver, metrics, RETENTION, 0L))
                 .getMessage().contains("interval"));
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> new OutboxArchiver(jdbcTemplate, TABLE, 10, 20, Map.of(" ", Duration.ofDays(7))))
+                .getMessage().contains("topic"));
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> new OutboxArchiver(jdbcTemplate, TABLE, 10, 20,
+                        Map.of("order.created", Duration.ofHours(1))))
+                .getMessage().contains("retention-by-topic"));
+        assertTrue(assertThrows(IllegalArgumentException.class,
+                () -> archiver.archiveOnce(Instant.now(), Duration.ofHours(1)))
+                .getMessage().contains("retention"), "默认窗口的下限在调用时也要校验");
     }
 
     @Test
@@ -194,16 +250,16 @@ class OutboxArchiveTest {
         return new OutboxArchiveScheduler(archiver, metrics, RETENTION, Duration.ofHours(1).toMillis());
     }
 
-    private Instant cutoff() {
-        return Instant.now().minus(RETENTION);
+    private void insert(String messageId, OutboxStatus status, Duration ago) {
+        insert(messageId, status, ago, "topic");
     }
 
-    private void insert(String messageId, OutboxStatus status, Duration ago) {
+    private void insert(String messageId, OutboxStatus status, Duration ago, String topic) {
         LocalDateTime at = LocalDateTime.now(ZONE).minus(ago);
         jdbcTemplate.update("INSERT INTO athena_outbox_message(message_id, topic, payload, status, owner, "
                         + "retry_count, next_retry_at, last_error, created_at, updated_at) "
                         + "VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?)",
-                messageId, "topic", "{}", status.name(), at, at, at);
+                messageId, topic, "{}", status.name(), at, at, at);
     }
 
     private List<String> remainingIds() {

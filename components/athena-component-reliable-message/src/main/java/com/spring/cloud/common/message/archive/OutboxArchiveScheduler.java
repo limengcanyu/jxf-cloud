@@ -10,7 +10,8 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 /**
- * 归档定时器：单线程按 {@code interval} 跑一次 {@link OutboxArchiver#archiveOnce(Instant)}。
+ * 归档定时器：单线程按 {@code interval} 跑一次
+ * {@link OutboxArchiver#archiveOnce(Instant, Duration)}。
  * <p>
  * 与 {@code OutboxDispatchScheduler}、{@code ConsumedMessageArchiveScheduler} 同一套写法——不依赖
  * {@code @EnableScheduling}，单轮异常只记日志 + 计数，不让一次数据库抖动把任务打死。
@@ -75,7 +76,7 @@ public class OutboxArchiveScheduler implements SmartLifecycle {
      */
     void archiveSafely() {
         try {
-            int deleted = archiver.archiveOnce(Instant.now().minus(retention));
+            int deleted = archiver.archiveOnce(Instant.now(), retention);
             metrics.recordDeleted(deleted);
             metrics.recordRows(archiver.rowCount());
         } catch (Exception e) {
