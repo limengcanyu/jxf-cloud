@@ -54,6 +54,7 @@ public class OutboxArchiveScheduler implements SmartLifecycle {
     public void start() {
         executor.scheduleWithFixedDelay(this::archiveSafely, intervalMillis, intervalMillis,
                 TimeUnit.MILLISECONDS);
+        metrics.recordNextRunAt(Instant.now().plusMillis(intervalMillis));
         running = true;
         log.info("outbox 表归档已启动，保留 {} ，间隔 {} ms", retention, intervalMillis);
     }
@@ -80,6 +81,9 @@ public class OutboxArchiveScheduler implements SmartLifecycle {
         } catch (Exception e) {
             metrics.recordFailure();
             log.error("outbox 表归档失败（表未建或数据库不可用时会持续出现）：{}", e.getMessage(), e);
+        } finally {
+            // 失败轮也要写：否则 nextRunAt 停在过去，看起来像归档任务死了
+            metrics.recordNextRunAt(Instant.now().plusMillis(intervalMillis));
         }
     }
 }

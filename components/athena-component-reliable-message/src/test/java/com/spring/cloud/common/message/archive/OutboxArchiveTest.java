@@ -16,6 +16,9 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -103,7 +106,7 @@ class OutboxArchiveTest {
         assertEquals(1.0, metrics.deletedTotal());
         assertEquals(1.0, metrics.rows(), "删完还剩一条窗口内的");
         assertEquals(0.0, metrics.failureTotal());
-        assertEquals(new OutboxArchiveMetrics.Snapshot(1, 0, 1), metrics.snapshot(),
+        assertEquals(new OutboxArchiveMetrics.Snapshot(1, 0, 1, metrics.snapshot().nextRunAt()), metrics.snapshot(),
                 "管理端点读的快照要和指标一致");
     }
 
@@ -117,6 +120,22 @@ class OutboxArchiveTest {
 
         assertEquals(1.0, metrics.failureTotal());
         assertEquals(0.0, metrics.deletedTotal());
+        assertNotNull(metrics.snapshot().nextRunAt(), "失败轮也要写下一轮时间，否则看起来像归档任务死了");
+    }
+
+    @Test
+    @DisplayName("nextRunAt：没跑过是 null，跑一轮后给出「本轮结束 + interval」")
+    void reportsNextRunAt() {
+        assertNull(metrics.snapshot().nextRunAt(), "一次都没跑过时不该编一个时间出来");
+
+        OutboxArchiveScheduler scheduler = scheduler(archiver(10, 20));
+        Instant before = Instant.now();
+        scheduler.archiveSafely();
+
+        Instant nextRunAt = metrics.snapshot().nextRunAt();
+        assertNotNull(nextRunAt);
+        assertFalse(nextRunAt.isBefore(before.plus(Duration.ofMinutes(55))), "interval 是 1 小时，实际 " + nextRunAt);
+        assertTrue(nextRunAt.isBefore(Instant.now().plus(Duration.ofMinutes(65))), "不该超出一个 interval 太多");
     }
 
     @Test

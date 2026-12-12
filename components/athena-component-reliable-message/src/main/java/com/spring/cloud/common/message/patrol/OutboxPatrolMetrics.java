@@ -5,6 +5,7 @@ import io.micrometer.core.instrument.FunctionCounter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 
+import java.time.Instant;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -46,6 +47,11 @@ public class OutboxPatrolMetrics {
 
     private final AtomicLong failures = new AtomicLong();
 
+    /**
+     * 预计下一次巡检的毫秒时间戳，0 表示还没写过（从未启动过定时器）。
+     */
+    private final AtomicLong nextRunEpochMilli = new AtomicLong();
+
     public OutboxPatrolMetrics(MeterRegistry registry) {
         if (registry == null) {
             return;
@@ -82,6 +88,13 @@ public class OutboxPatrolMetrics {
     }
 
     /**
+     * 记录预计下一次执行时间，由调度器在本轮结束后（或启动时）写入。
+     */
+    void recordNextRunAt(Instant nextRunAt) {
+        nextRunEpochMilli.set(nextRunAt == null ? 0L : nextRunAt.toEpochMilli());
+    }
+
+    /**
      * 记录一轮失败。
      */
     void recordFailure() {
@@ -92,7 +105,9 @@ public class OutboxPatrolMetrics {
      * 上一轮巡检的读数快照，给管理端点用；不暴露内部字段。
      */
     public Snapshot snapshot() {
-        return new Snapshot(stalePending.get(), staleSending.get(), deadAgeSeconds.get(), failures.get());
+        long nextRun = nextRunEpochMilli.get();
+        return new Snapshot(stalePending.get(), staleSending.get(), deadAgeSeconds.get(), failures.get(),
+                nextRun == 0L ? null : Instant.ofEpochMilli(nextRun));
     }
 
     long stale(OutboxStatus status) {
@@ -108,8 +123,10 @@ public class OutboxPatrolMetrics {
     }
 
     /**
-     * 读数快照。{@code deadAgeSeconds} 没有死信时为 0；{@code failures} 是累计值。
+     * 读数快照。{@code deadAgeSeconds} 没有死信时为 0；{@code failures} 是累计值；
+     * {@code nextRunAt} 是预计下一轮时间，从未跑过为 {@code null}。
      */
-    public record Snapshot(long stalePending, long staleSending, long deadAgeSeconds, long failures) {
+    public record Snapshot(long stalePending, long staleSending, long deadAgeSeconds, long failures,
+                           Instant nextRunAt) {
     }
 }

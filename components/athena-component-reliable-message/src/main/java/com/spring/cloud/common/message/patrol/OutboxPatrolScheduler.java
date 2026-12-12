@@ -3,6 +3,7 @@ package com.spring.cloud.common.message.patrol;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.SmartLifecycle;
 
+import java.time.Instant;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -41,6 +42,7 @@ public class OutboxPatrolScheduler implements SmartLifecycle {
     public void start() {
         executor.scheduleWithFixedDelay(this::inspectSafely, intervalMillis, intervalMillis,
                 TimeUnit.MILLISECONDS);
+        metrics.recordNextRunAt(Instant.now().plusMillis(intervalMillis));
         running = true;
         log.info("outbox 补偿巡检已启动，间隔 {} ms", intervalMillis);
     }
@@ -65,6 +67,9 @@ public class OutboxPatrolScheduler implements SmartLifecycle {
         } catch (Exception e) {
             metrics.recordFailure();
             log.error("outbox 巡检失败（表未建或数据库不可用时会持续出现）：{}", e.getMessage(), e);
+        } finally {
+            // 失败轮也要写：否则 nextRunAt 停在过去，看起来像巡检死了
+            metrics.recordNextRunAt(Instant.now().plusMillis(intervalMillis));
         }
     }
 }

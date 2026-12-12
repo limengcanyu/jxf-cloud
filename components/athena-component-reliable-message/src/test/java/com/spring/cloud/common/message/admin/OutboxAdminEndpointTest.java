@@ -65,8 +65,8 @@ class OutboxAdminEndpointTest {
         OutboxAdminEndpoint.Overview overview = withReadings.overview();
 
         assertTrue(overview.supported(), "读数缺失不能把 supported 带成 false");
-        assertEquals(new OutboxPatrolMetrics.Snapshot(0, 0, 0, 0), overview.patrol());
-        assertEquals(new OutboxArchiveMetrics.Snapshot(0, 0, 0), overview.archive());
+        assertEquals(new OutboxPatrolMetrics.Snapshot(0, 0, 0, 0, null), overview.patrol());
+        assertEquals(new OutboxArchiveMetrics.Snapshot(0, 0, 0, null), overview.archive());
     }
 
     @Test

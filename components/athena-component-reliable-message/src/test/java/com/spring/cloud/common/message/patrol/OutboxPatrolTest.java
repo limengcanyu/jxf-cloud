@@ -11,11 +11,15 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
 import java.time.Duration;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,7 +66,7 @@ class OutboxPatrolTest {
 
         assertEquals(2, metrics.stale(OutboxStatus.PENDING));
         assertEquals(2.0, registry.get(OutboxPatrolMetrics.STALE_METRIC).tag("status", "pending").gauge().value());
-        assertEquals(new OutboxPatrolMetrics.Snapshot(2, 0, 0, 0), metrics.snapshot(),
+        assertEquals(new OutboxPatrolMetrics.Snapshot(2, 0, 0, 0, null), metrics.snapshot(),
                 "管理端点读的快照要和指标一致");
     }
 
@@ -130,6 +134,22 @@ class OutboxPatrolTest {
 
         assertEquals(1.0, metrics.failures());
         assertEquals(1.0, registry.get(OutboxPatrolMetrics.FAILURES_METRIC).functionCounter().count());
+        assertNotNull(metrics.snapshot().nextRunAt(), "失败轮也要写下一轮时间，否则看起来像巡检死了");
+    }
+
+    @Test
+    @DisplayName("nextRunAt：没跑过是 null，跑一轮后给出「本轮结束 + interval」")
+    void reportsNextRunAt() {
+        assertNull(metrics.snapshot().nextRunAt(), "一次都没跑过时不该编一个时间出来");
+
+        OutboxPatrolScheduler scheduler = new OutboxPatrolScheduler(patrol(), metrics, 60_000L);
+        Instant before = Instant.now();
+        scheduler.inspectSafely();
+
+        Instant nextRunAt = metrics.snapshot().nextRunAt();
+        assertNotNull(nextRunAt);
+        assertFalse(nextRunAt.isBefore(before.plusSeconds(55)), "应接近「现在 + interval」，实际 " + nextRunAt);
+        assertTrue(nextRunAt.isBefore(Instant.now().plusSeconds(125)), "不该超出一个 interval 太多");
     }
 
     @Test
