@@ -1,0 +1,24 @@
+# outbox 表归档告警，指标来自 OutboxArchiveMetricsBinder：
+#   athena_outbox_archive_total{result="deleted|failed"}  （Counter，删除行数 / 失败轮数）
+#   athena_outbox_rows                                    （Gauge，每轮归档后采样一次的表行数）
+# 与 athena-outbox.yml 的分工：那里看「有没有投不出去的」，这里看「表有没有被清理掉」。
+groups:
+  - name: athena-outbox-archive
+    rules:
+      - alert: AthenaOutboxArchiveFailed
+        expr: increase(athena_outbox_archive_total{result="failed"}[1h]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox 表归档失败"
+          description: "最近 1 小时归档失败 {{ $value }} 次；常见原因是表未建、从库只读或数据库抖动，看日志「outbox 表归档失败」"
+      # 行数只增不减通常不是「消息变多」，而是保留窗口配得太长或归档没跑。
+      - alert: AthenaOutboxTableGrowing
+        expr: athena_outbox_rows > 2000000
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox 表行数持续偏高"
+          description: "表里有 {{ $value }} 行，按「日发送量 × 保留窗口」估算是否合理；不合理先看 ATHENA_RELIABLE_MESSAGE_OUTBOX_ARCHIVE_ENABLED 是否打开、retention 是否被调得过长"

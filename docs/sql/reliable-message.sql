@@ -15,7 +15,9 @@ CREATE TABLE IF NOT EXISTS athena_outbox_message
     created_at    DATETIME(3)  NOT NULL,
     updated_at    DATETIME(3)  NOT NULL,
     UNIQUE KEY uk_message_id (message_id),
-    KEY idx_status_next_retry (status, next_retry_at)
+    KEY idx_status_next_retry (status, next_retry_at),
+    -- 归档按 SENT + updated_at 删：缺这个索引每批都要扫全部 SENT 行
+    KEY idx_status_updated (status, updated_at)
 ) COMMENT '本地消息表';
 
 CREATE TABLE IF NOT EXISTS athena_consumed_message

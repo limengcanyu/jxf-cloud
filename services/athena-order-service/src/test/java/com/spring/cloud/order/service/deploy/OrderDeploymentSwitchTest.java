@@ -35,6 +35,15 @@ class OrderDeploymentSwitchTest {
     }
 
     @Test
+    @DisplayName("order 部署打开 outbox 表归档")
+    void orderDeploymentEnablesOutboxArchive() throws IOException {
+        Map<String, String> env = envOfDeployment("deploy/kubernetes/40-business-services.yaml", "athena-order");
+
+        assertEquals("true", env.get("ATHENA_RELIABLE_MESSAGE_OUTBOX_ARCHIVE_ENABLED"),
+                "outbox 表归档没在集群里打开，表会一直长");
+    }
+
+    @Test
     @DisplayName("服务专属开关不能写进共享 ConfigMap")
     void sharedConfigMapHasNoOrderSwitch() throws IOException {
         Map<String, String> data = configMapData("deploy/kubernetes/10-config.yaml", "athena-env");
@@ -54,6 +63,8 @@ class OrderDeploymentSwitchTest {
                 }
                 assertFalse(envOf(deployment).containsKey("ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED"),
                         deploymentName(deployment) + " 不该出现订单归档开关");
+                assertFalse(envOf(deployment).containsKey("ATHENA_RELIABLE_MESSAGE_OUTBOX_ARCHIVE_ENABLED"),
+                        deploymentName(deployment) + " 不该出现 outbox 归档开关（只有 order 写 outbox）");
             }
         }
     }

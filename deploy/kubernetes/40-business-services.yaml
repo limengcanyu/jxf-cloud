@@ -104,9 +104,12 @@ spec:
           ports:
             - name: http
               containerPort: 8011
-          # 下单幂等表归档：默认关闭（会删幂等键），只在 order 容器里显式打开
+          # 两张只增不删的表各自的归档：默认关闭（会删数据），只在 order 容器里显式打开
           env:
             - name: ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED
+              value: "true"
+            # outbox 表只有 order 会写（order.created），其他服务开着也只是空跑
+            - name: ATHENA_RELIABLE_MESSAGE_OUTBOX_ARCHIVE_ENABLED
               value: "true"
           envFrom:
             - configMapRef:

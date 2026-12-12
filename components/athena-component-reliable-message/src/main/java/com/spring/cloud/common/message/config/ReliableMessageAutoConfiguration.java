@@ -1,6 +1,10 @@
 package com.spring.cloud.common.message.config;
 
 import com.spring.cloud.common.message.admin.OutboxAdminEndpoint;
+import com.spring.cloud.common.message.archive.OutboxArchiveMetrics;
+import com.spring.cloud.common.message.archive.OutboxArchiveMetricsBinder;
+import com.spring.cloud.common.message.archive.OutboxArchiveScheduler;
+import com.spring.cloud.common.message.archive.OutboxArchiver;
 import com.spring.cloud.common.message.consumer.ConsumedMessageArchiveScheduler;
 import com.spring.cloud.common.message.consumer.ConsumedMessageArchiver;
 import com.spring.cloud.common.message.consumer.JdbcMessageDeduplicator;
@@ -189,6 +193,52 @@ public class ReliableMessageAutoConfiguration {
         OutboxPatrolScheduler outboxPatrolScheduler(OutboxPatrol patrol, OutboxPatrolMetrics metrics,
                                                     ReliableMessageProperties properties) {
             return new OutboxPatrolScheduler(patrol, metrics, properties.getPatrol().getInterval().toMillis());
+        }
+    }
+
+    /**
+     * outbox 表归档：默认关闭。只删已投递成功且超过保留窗口的 {@code SENT} 行，
+     * {@code PENDING}/{@code SENDING}/{@code FAILED} 一律不碰。
+     * <p>
+     * 归档本身不依赖 Micrometer（没装指标库也照删），指标用 MeterBinder 单独绑定。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnProperty(prefix = "athena.reliable-message.outbox-archive", name = "enabled",
+            havingValue = "true")
+    static class OutboxArchiveConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxArchiveMetrics outboxArchiveMetrics() {
+            return new OutboxArchiveMetrics();
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxArchiver outboxArchiver(JdbcTemplate jdbcTemplate, ReliableMessageProperties properties) {
+            ReliableMessageProperties.OutboxArchive archive = properties.getOutboxArchive();
+            return new OutboxArchiver(jdbcTemplate, properties.getOutboxTable(),
+                    archive.getBatchLimit(), archive.getMaxBatches());
+        }
+
+        @Bean
+        @ConditionalOnMissingBean
+        OutboxArchiveScheduler outboxArchiveScheduler(OutboxArchiver archiver, OutboxArchiveMetrics metrics,
+                                                      ReliableMessageProperties properties) {
+            ReliableMessageProperties.OutboxArchive archive = properties.getOutboxArchive();
+            return new OutboxArchiveScheduler(archiver, metrics, archive.getRetention(),
+                    archive.getInterval().toMillis());
+        }
+
+        @Configuration(proxyBeanMethods = false)
+        @ConditionalOnClass(name = "io.micrometer.core.instrument.MeterRegistry")
+        static class ArchiveMetricsBinding {
+
+            @Bean
+            @ConditionalOnMissingBean
+            OutboxArchiveMetricsBinder outboxArchiveMetricsBinder(OutboxArchiveMetrics metrics) {
+                return new OutboxArchiveMetricsBinder(metrics);
+            }
         }
     }
 

@@ -73,6 +73,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `OrderDeploymentSwitchTest`（athena-order-service，snakeyaml 读清单）：`athena-order` 容器打开了 `ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED`、共享 `athena-env` 里没有这条、别的 Deployment 也没带——归档默认关闭，开关漏了就是「有代码没在跑」。
 
+`OutboxArchiveTest`（athena-component-reliable-message）在真实 MySQL 上验归档只删「该删的那一行」：SENT 且比保留窗口早一分钟的删掉、晚一分钟的保留、10 天前的保留；`PENDING`/`SENDING`/`FAILED` 的老行一条都不删（死信删了就查不出失败原因）；`batch-limit=2`、`max-batches=3` 时 7 条过期一轮删 6 条、下一次删完、第三次 0；窗口外没有行时返回 0 且不误删；`deleted` 累计、`rows` 每轮采样、失败轮数单独计；表不存在时 `archiveSafely` 不抛出且 `failed` +1；scheduler 跑一轮按 `retention` 算 cutoff（31 天前没了、29 天前还在）；`batch-limit<=0`、`max-batches<=0`、`retention<1d`、`interval<=0`、表名带分号一律拒绝构造；`OutboxArchiveMetricsBinder` 绑定后两个 Counter 与行数 Gauge 取值正确。有效性实测：把删除条件从 `status = 'SENT'` 放宽成 `status <> 'PENDING'`，`keepsLiveAndDeadRows` 变红（`expected: <1> but was: <3>`），确认用例真的在守状态过滤。
+
+`OutboxArchiveAutoConfigurationTest`（athena-component-reliable-message）验归档开关：默认不装配 `OutboxArchiver`/`OutboxArchiveScheduler`；`athena.reliable-message.outbox-archive.enabled=true` 后装配且 `retention`/`interval`/`batch-limit`/`max-batches` 绑定正确。
+
 `OutboxPatrolTest`（athena-component-reliable-message）在真实 MySQL 上验巡检的两条超期线与只读性：`PENDING` 5 分钟前（正常退避上限内）不算、15/16 分钟前算；`SENDING` 1 分钟前（回收窗口内）不算、10 分钟前算僵死锁；死信滞留取**最老**那条（3 天前与 1 天前各一条 → 约 3 天，容差 120s），无死信时为 0 而不是缺值；跑完一轮后逐行 `status`/`updated_at` 快照完全一致，确认不重投、不改状态、不删数据；表名不存在时 `inspectSafely` 不抛出且 `failures` +1；`pending-stale <= max-backoff`、`sending-stale <= lock-timeout`、`interval=0` 一律拒绝构造；容器里没有 `MeterRegistry`（只引了 `micrometer-core` 没开 metrics 自动装配）时降级为只写日志，不抛异常也不丢失败轮数。有效性实测：把 `countStale` 的两个时间参数互换（等价于把两条超期线用反），`countsOnlyStalePending` 变红（`expected: <2> but was: <3>`）。
 
 `OutboxAdminEndpointTest`（athena-component-reliable-message）在真实 MySQL 上验死信重投的字段语义：`FAILED` 重投后 `retry_count=0`、`owner` 与 `last_error` 清空、`next_retry_at` 不晚于当前，紧接着用真实 `OutboxDispatcher` 投一次，断言状态到 `SENT`、Sender 收到——只改状态没被投出去不算通过。`OutboxAdminHttpTest` / `OutboxAdminHttpDisabledTest` 起随机端口的真实 Tomcat，验 `/actuator/outbox` 的 200 与默认 404（`admin.enabled` 不开即使 exposure 里写了 `outbox` 也不可达）。`ReliableMessageAdminAutoConfigurationTest` 用 `FilteredClassLoader` 分别隐藏 actuator 与 micrometer 包，验「缺依赖时静默跳过」。

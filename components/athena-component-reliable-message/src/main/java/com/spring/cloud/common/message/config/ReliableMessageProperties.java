@@ -80,6 +80,11 @@ public class ReliableMessageProperties {
      */
     private Patrol patrol = new Patrol();
 
+    /**
+     * outbox 表归档配置，默认关闭：删数据是运维动作。
+     */
+    private OutboxArchive outboxArchive = new OutboxArchive();
+
     public boolean isEnabled() {
         return enabled;
     }
@@ -174,6 +179,14 @@ public class ReliableMessageProperties {
 
     public void setPatrol(Patrol patrol) {
         this.patrol = patrol;
+    }
+
+    public OutboxArchive getOutboxArchive() {
+        return outboxArchive;
+    }
+
+    public void setOutboxArchive(OutboxArchive outboxArchive) {
+        this.outboxArchive = outboxArchive;
     }
 
     public Archive getArchive() {
@@ -310,6 +323,80 @@ public class ReliableMessageProperties {
          * 保留窗口，必须长于消息可能被重投的最长间隔（含人工补投）。
          */
         private Duration retention = Duration.ofDays(7);
+
+        /**
+         * 扫描间隔。
+         */
+        private Duration interval = Duration.ofHours(1);
+
+        /**
+         * 单批删除行数。
+         */
+        private int batchLimit = 1000;
+
+        /**
+         * 单轮最多批数，限制一轮的删除总量。
+         */
+        private int maxBatches = 20;
+
+        public boolean isEnabled() {
+            return enabled;
+        }
+
+        public void setEnabled(boolean enabled) {
+            this.enabled = enabled;
+        }
+
+        public Duration getRetention() {
+            return retention;
+        }
+
+        public void setRetention(Duration retention) {
+            this.retention = retention;
+        }
+
+        public Duration getInterval() {
+            return interval;
+        }
+
+        public void setInterval(Duration interval) {
+            this.interval = interval;
+        }
+
+        public int getBatchLimit() {
+            return batchLimit;
+        }
+
+        public void setBatchLimit(int batchLimit) {
+            this.batchLimit = batchLimit;
+        }
+
+        public int getMaxBatches() {
+            return maxBatches;
+        }
+
+        public void setMaxBatches(int maxBatches) {
+            this.maxBatches = maxBatches;
+        }
+    }
+
+    /**
+     * outbox 表归档：只删已经投递成功的 {@code SENT} 行，PENDING/SENDING/FAILED 一律不碰。
+     * <p>
+     * 和消费去重表归档（{@link Archive}）的区别：那边删的是「不再去重」的键，这边删的是
+     * 「已经投递完的凭证」，所以在投递不冲突的前提下保留窗口可以更长。
+     */
+    public static class OutboxArchive {
+
+        /**
+         * 是否启用归档。
+         */
+        private boolean enabled = false;
+
+        /**
+         * 保留窗口，从投递成功（updated_at）算起。
+         */
+        private Duration retention = Duration.ofDays(30);
 
         /**
          * 扫描间隔。
