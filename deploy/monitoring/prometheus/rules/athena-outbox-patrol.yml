@@ -2,6 +2,7 @@
 #   athena_outbox_stale{status="pending|sending"}  （Gauge，超过超期线仍未动的条数）
 #   athena_outbox_dead_age                          （Gauge，最老死信滞留秒数，无死信为 0）
 #   athena_outbox_patrol_failures_total             （Counter，巡检自身失败轮数）
+#   athena_outbox_patrol_duration_seconds           （Gauge，最近一轮巡检耗时，秒）
 # 与 athena-outbox.yml 的分工：那里看「有多少条、有没有死信」，这里看「有没有该动却没动的」。
 groups:
   - name: athena-outbox-patrol
@@ -33,6 +34,16 @@ groups:
         annotations:
           summary: "死信超过一天没人处理"
           description: "最老死信已滞留 {{ $value }} 秒，确认原因后重投：POST /actuator/outbox {\"replayAllDead\":true}"
+      # 巡检变慢是正反馈：单轮超过 interval 后 scheduleWithFixedDelay 会立刻接着跑，
+      # 变成不间断扫表，把库压得更狠。阈值取默认 interval(1m) 的一半，留出提前量。
+      - alert: AthenaOutboxPatrolSlow
+        expr: max(athena_outbox_patrol_duration_seconds) > 30
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "outbox 巡检单轮耗时过长"
+          description: "最近一轮巡检耗时 {{ $value }} 秒（阈值 30s = 默认 interval 1m 的一半）。先确认 athena_outbox_message 的 idx_status_updated 是否还在、表有多大；改过 patrol.interval 的话这条阈值要同步改"
       # 巡检自己坏掉等于观测全瞎，不能静默。
       - alert: AthenaOutboxPatrolFailing
         expr: increase(athena_outbox_patrol_failures_total[10m]) > 0

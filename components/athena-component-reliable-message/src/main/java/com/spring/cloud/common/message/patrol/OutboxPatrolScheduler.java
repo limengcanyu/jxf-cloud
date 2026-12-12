@@ -62,12 +62,15 @@ public class OutboxPatrolScheduler implements SmartLifecycle {
      * 跑一轮，异常只记录不抛出；包可见，测试可直接驱动。
      */
     void inspectSafely() {
+        long startNanos = System.nanoTime();
         try {
             patrol.inspectOnce();
         } catch (Exception e) {
             metrics.recordFailure();
             log.error("outbox 巡检失败（表未建或数据库不可用时会持续出现）：{}", e.getMessage(), e);
         } finally {
+            // 用 nanoTime：currentTimeMillis 会被 NTP 校时拉回去，算出负数
+            metrics.recordRunMillis(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos));
             // 失败轮也要写：否则 nextRunAt 停在过去，看起来像巡检死了
             metrics.recordNextRunAt(Instant.now().plusMillis(intervalMillis));
         }

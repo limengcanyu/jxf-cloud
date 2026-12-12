@@ -3,6 +3,7 @@ package com.spring.cloud.common.message.patrol;
 import com.spring.cloud.common.message.MySqlOutboxSupport;
 import com.spring.cloud.common.message.model.OutboxStatus;
 import com.spring.cloud.common.message.store.JdbcOutboxStore;
+import com.spring.cloud.common.message.store.OutboxStore;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -10,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
+import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -66,7 +68,7 @@ class OutboxPatrolTest {
 
         assertEquals(2, metrics.stale(OutboxStatus.PENDING));
         assertEquals(2.0, registry.get(OutboxPatrolMetrics.STALE_METRIC).tag("status", "pending").gauge().value());
-        assertEquals(new OutboxPatrolMetrics.Snapshot(2, 0, 0, 0, null), metrics.snapshot(),
+        assertEquals(new OutboxPatrolMetrics.Snapshot(2, 0, 0, 0, 0, null), metrics.snapshot(),
                 "管理端点读的快照要和指标一致");
     }
 
@@ -138,6 +140,37 @@ class OutboxPatrolTest {
     }
 
     @Test
+    @DisplayName("单轮耗时：真测出来的，不是写死的 0")
+    void measuresRunDuration() {
+        OutboxPatrolScheduler scheduler = new OutboxPatrolScheduler(
+                new OutboxPatrol(slowStore(300L, null), metrics, PENDING_STALE, SENDING_STALE,
+                        Duration.ofMinutes(5), Duration.ofSeconds(60)),
+                metrics, 60_000L);
+
+        assertDoesNotThrow(scheduler::inspectSafely);
+
+        long elapsed = metrics.snapshot().lastRunMillis();
+        assertTrue(elapsed >= 250, "桩睡 300ms，实测应已接近，实际 " + elapsed);
+        assertEquals(elapsed / 1000.0, registry.get(OutboxPatrolMetrics.DURATION_METRIC).gauge().value(), 0.001,
+                "指标以秒为单位，端点以毫秒为单位");
+    }
+
+    @Test
+    @DisplayName("失败轮也要记耗时：否则慢且一直失败的巡检看不出来")
+    void measuresFailedRunDuration() {
+        OutboxPatrolScheduler scheduler = new OutboxPatrolScheduler(
+                new OutboxPatrol(slowStore(300L, new IllegalStateException("boom")), metrics, PENDING_STALE,
+                        SENDING_STALE, Duration.ofMinutes(5), Duration.ofSeconds(60)),
+                metrics, 60_000L);
+
+        assertDoesNotThrow(scheduler::inspectSafely);
+
+        assertEquals(1.0, metrics.failures());
+        assertTrue(metrics.snapshot().lastRunMillis() >= 250,
+                "失败轮也要有耗时，实际 " + metrics.snapshot().lastRunMillis());
+    }
+
+    @Test
     @DisplayName("nextRunAt：没跑过是 null，跑一轮后给出「本轮结束 + interval」")
     void reportsNextRunAt() {
         assertNull(metrics.snapshot().nextRunAt(), "一次都没跑过时不该编一个时间出来");
@@ -182,6 +215,20 @@ class OutboxPatrolTest {
         OutboxPatrol patrol = patrol();
         assertTrue(assertThrows(IllegalArgumentException.class,
                 () -> new OutboxPatrolScheduler(patrol, metrics, 0L)).getMessage().contains("interval"));
+    }
+
+    /**
+     * 包一层慢存储：每次调用先睡一会儿，再决定转发或抛出。用来验证耗时是真测的。
+     */
+    private OutboxStore slowStore(long delayMillis, RuntimeException failure) {
+        return (OutboxStore) Proxy.newProxyInstance(OutboxStore.class.getClassLoader(),
+                new Class<?>[]{OutboxStore.class}, (proxy, method, args) -> {
+                    Thread.sleep(delayMillis);
+                    if (failure != null) {
+                        throw failure;
+                    }
+                    return method.invoke(outboxStore, args);
+                });
     }
 
     private OutboxPatrol patrol() {

@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicLong;
  *   <li>{@code athena.outbox.stale{status=pending}} —— 超过 pending-stale 仍在等投递的条数；</li>
  *   <li>{@code athena.outbox.stale{status=sending}} —— 超过 sending-stale 仍被锁住的条数（僵死锁）；</li>
  *   <li>{@code athena.outbox.dead.age} —— 最老死信滞留秒数，没有死信为 0；</li>
- *   <li>{@code athena.outbox.patrol.failures} —— 巡检自己失败的轮数。</li>
+ *   <li>{@code athena.outbox.patrol.failures} —— 巡检自己失败的轮数；</li>
+ *   <li>{@code athena.outbox.patrol.duration} —— 最近一轮巡检耗时（秒）。</li>
  * </ul>
  *
  * <p>没有可用的 {@link MeterRegistry} 时降级为只写日志：巡检本身仍然跑，只是不出指标。
@@ -39,6 +40,11 @@ public class OutboxPatrolMetrics {
      */
     public static final String FAILURES_METRIC = "athena.outbox.patrol.failures";
 
+    /**
+     * 最近一轮巡检耗时，单位秒（Micrometer 的 duration 约定）。
+     */
+    public static final String DURATION_METRIC = "athena.outbox.patrol.duration";
+
     private final AtomicLong stalePending = new AtomicLong();
 
     private final AtomicLong staleSending = new AtomicLong();
@@ -46,6 +52,11 @@ public class OutboxPatrolMetrics {
     private final AtomicLong deadAgeSeconds = new AtomicLong();
 
     private final AtomicLong failures = new AtomicLong();
+
+    /**
+     * 最近一轮巡检耗时（毫秒）；端点直接给毫秒，指标转成秒。
+     */
+    private final AtomicLong lastRunMillis = new AtomicLong();
 
     /**
      * 预计下一次巡检的毫秒时间戳，0 表示还没写过（从未启动过定时器）。
@@ -70,6 +81,9 @@ public class OutboxPatrolMetrics {
         FunctionCounter.builder(FAILURES_METRIC, failures, AtomicLong::doubleValue)
                 .description("outbox 巡检失败轮数")
                 .register(registry);
+        Gauge.builder(DURATION_METRIC, lastRunMillis, millis -> millis.get() / 1000.0)
+                .description("最近一轮 outbox 巡检耗时（秒）")
+                .register(registry);
     }
 
     /**
@@ -85,6 +99,13 @@ public class OutboxPatrolMetrics {
      */
     void recordDeadAge(double seconds) {
         deadAgeSeconds.set(Math.max(0L, (long) seconds));
+    }
+
+    /**
+     * 记录本轮巡检耗时（毫秒），成功与失败轮都要记。
+     */
+    void recordRunMillis(long millis) {
+        lastRunMillis.set(Math.max(0L, millis));
     }
 
     /**
@@ -107,7 +128,7 @@ public class OutboxPatrolMetrics {
     public Snapshot snapshot() {
         long nextRun = nextRunEpochMilli.get();
         return new Snapshot(stalePending.get(), staleSending.get(), deadAgeSeconds.get(), failures.get(),
-                nextRun == 0L ? null : Instant.ofEpochMilli(nextRun));
+                lastRunMillis.get(), nextRun == 0L ? null : Instant.ofEpochMilli(nextRun));
     }
 
     long stale(OutboxStatus status) {
@@ -124,9 +145,10 @@ public class OutboxPatrolMetrics {
 
     /**
      * 读数快照。{@code deadAgeSeconds} 没有死信时为 0；{@code failures} 是累计值；
+     * {@code lastRunMillis} 是最近一轮耗时（从未跑过为 0）；
      * {@code nextRunAt} 是预计下一轮时间，从未跑过为 {@code null}。
      */
     public record Snapshot(long stalePending, long staleSending, long deadAgeSeconds, long failures,
-                           Instant nextRunAt) {
+                           long lastRunMillis, Instant nextRunAt) {
     }
 }

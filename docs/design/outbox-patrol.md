@@ -25,7 +25,7 @@
 | 扫描间隔 | `interval=1m` |
 | `PENDING` 超期线 | `pending-stale=10m`，必须 **大于** `max-backoff`（默认 5m） |
 | `SENDING` 超期线 | `sending-stale=5m`，必须 **大于** `lock-timeout`（默认 60s） |
-| 指标 | `athena.outbox.stale{status=pending\|sending}`、`athena.outbox.dead.age`、`athena.outbox.patrol.failures` |
+| 指标 | `athena.outbox.stale{status=pending\|sending}`、`athena.outbox.dead.age`、`athena.outbox.patrol.failures`、`athena.outbox.patrol.duration`（最近一轮耗时，秒，见 [巡检耗时](outbox-patrol-duration.md)） |
 | 数据动作 | **只读**。巡检不重投、不改状态、不删数据 |
 
 **为什么只读**：重投是有副作用的运维动作，现在由 `POST /actuator/outbox` 由人决定。巡检如果把「看起来卡住」的消息自动拉回 `PENDING`，会把「MessageSender 配置错、永远发不出去」变成「每轮都重试一遍再死一次」，日志量翻倍而问题还在。巡检的职责是**叫醒人**，不是替人做决定。
