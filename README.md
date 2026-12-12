@@ -136,7 +136,7 @@ spring:
 
 免鉴权路径通过 `gateway.auth.whitelist` 配置，默认包含 `/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`。
 
-网关路由统一写在 `platform/athena-gateway/src/main/resources/application.yml`（order、stock、point、user 四条，`lb://` 走服务发现），dev / k8s 两个 profile 只保留注册中心地址等差异项，不再各自声明路由；路由**不剥路径前缀**，`/point/lot` 原样转给下游的 `/point` 映射。Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。
+网关路由统一写在 `platform/athena-gateway/src/main/resources/application.yml`（order、stock、point、user 四条，`lb://` 走服务发现），dev / k8s 两个 profile 只保留注册中心地址等差异项，不再各自声明路由；路由**不剥路径前缀**，`/point/lot` 原样转给下游的 `/point` 映射。Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。下游连不上（`ConnectException`、找不到实例）统一转 503「下游服务不可用，请稍后重试」，等不到响应（超过 `response-timeout`，默认 10s）转 504「下游服务响应超时，请稍后重试」，下游自己返回的 4xx/5xx 原样透传；两种转换分别计 `athena.gateway.downstream.failure{type=unavailable|timeout}`，日志里带 path 便于定位是哪个服务。
 
 生成 RSA 密钥（Base64 后写入环境变量，注意去掉换行）：
 

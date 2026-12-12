@@ -28,6 +28,10 @@ spring:
     gateway:
       server:
         webflux:
+          # 等下游响应最多 10s：不放这个值，下游挂住会拖到 TCP 超时（分钟级），
+          # 连接和排队一起被拉长；超时后由 DownstreamFailureFilter 统一转成 504
+          httpclient:
+            response-timeout: 10s
           discovery:
             locator:
               lower-case-service-id: true
