@@ -1,5 +1,6 @@
 package com.spring.cloud.stock.service.archive;
 
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -16,14 +17,23 @@ import org.springframework.jdbc.core.JdbcTemplate;
 public class StockDeductArchiveConfiguration {
 
     @Bean
+    public StockDeductArchiveMetrics stockDeductArchiveMetrics(MeterRegistry meterRegistry) {
+        return new StockDeductArchiveMetrics(meterRegistry);
+    }
+
+    @Bean
     public StockDeductArchiver stockDeductArchiver(JdbcTemplate jdbcTemplate,
-                                                   StockDeductArchiveProperties properties) {
-        return new StockDeductArchiver(jdbcTemplate, properties.getBatchSize(), properties.getMaxBatches());
+                                                   StockDeductArchiveProperties properties,
+                                                   StockDeductArchiveMetrics metrics) {
+        return new StockDeductArchiver(jdbcTemplate, properties.getBatchSize(), properties.getMaxBatches(),
+                metrics);
     }
 
     @Bean
     public StockDeductArchiveScheduler stockDeductArchiveScheduler(StockDeductArchiver archiver,
+                                                                   StockDeductArchiveMetrics metrics,
                                                                    StockDeductArchiveProperties properties) {
-        return new StockDeductArchiveScheduler(archiver, properties.getRetention(), properties.getInterval());
+        return new StockDeductArchiveScheduler(archiver, metrics, properties.getRetention(),
+                properties.getInterval());
     }
 }

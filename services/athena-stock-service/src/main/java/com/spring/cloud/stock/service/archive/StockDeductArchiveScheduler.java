@@ -23,6 +23,8 @@ public class StockDeductArchiveScheduler implements SmartLifecycle {
 
     private final StockDeductArchiver archiver;
 
+    private final StockDeductArchiveMetrics metrics;
+
     private final Duration retention;
 
     private final long intervalMillis;
@@ -35,7 +37,8 @@ public class StockDeductArchiveScheduler implements SmartLifecycle {
 
     private volatile boolean running;
 
-    public StockDeductArchiveScheduler(StockDeductArchiver archiver, Duration retention, Duration interval) {
+    public StockDeductArchiveScheduler(StockDeductArchiver archiver, StockDeductArchiveMetrics metrics,
+                                       Duration retention, Duration interval) {
         if (retention == null || retention.compareTo(MIN_RETENTION) < 0) {
             throw new IllegalArgumentException(
                     "athena.stock.deduct-archive.retention 不能短于 " + MIN_RETENTION + "：" + retention);
@@ -45,6 +48,7 @@ public class StockDeductArchiveScheduler implements SmartLifecycle {
             throw new IllegalArgumentException("athena.stock.deduct-archive.interval 必须大于 0：" + interval);
         }
         this.archiver = archiver;
+        this.metrics = metrics;
         this.retention = retention;
         this.intervalMillis = millis;
     }
@@ -75,6 +79,7 @@ public class StockDeductArchiveScheduler implements SmartLifecycle {
         try {
             archiver.archiveOnce(Instant.now().minus(retention));
         } catch (Exception e) {
+            metrics.recordFailure();
             log.error("库存扣减幂等表归档失败（表未建或数据库不可用时会持续出现）：{}", e.getMessage(), e);
         }
     }

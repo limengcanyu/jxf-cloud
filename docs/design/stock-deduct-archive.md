@@ -36,7 +36,28 @@
 - 归档不区分商品/订单，只按 `created_at`；`idx_commodity_created` 让「按商品排查某段时间的重放」在归档前仍然可用。
 - 不做「归档到冷表」：幂等键没有审计价值，判过重放原因的记录留在日志里（`扣减幂等命中`）就够了。
 
-## 5. 部署
+## 5. 指标与告警
+
+`StockDeductArchiveMetrics` 注册两个东西：
+
+| 指标 | 类型 | 含义 |
+| --- | --- | --- |
+| `athena_stock_deduct_archive_total{result="deleted"}` | Counter | 累计删除行数 |
+| `athena_stock_deduct_archive_total{result="failed"}` | Counter | 归档失败轮数 |
+| `athena_stock_deduct_rows` | Gauge | 幂等表当前行数，**每轮归档后采样一次** |
+
+几点说明：
+
+- **失败也要计数**。只记「删了多少」，删不动的时候监控上就是一条平线，和「本来就没东西删」分不开。
+- **行数用一轮采样，不放进 Gauge 的 supplier**。InnoDB 的 `COUNT(*)` 要扫索引，Gauge 的 supplier 在每次被抓取时都会执行，等于把一次全表扫描摊到每个抓取周期上。改成归档时查一次、Gauge 只读一个 `AtomicLong`。
+- **行数只增不减通常不是「订单变多」**，而是调用方每次都用新键（`deductNo` 用 UUID 而不是订单主键）。这时候删得再多也追不上写入，要去看调用方。
+
+告警规则在 `deploy/monitoring/prometheus/rules/athena-stock-deduct.yml`（`promtool check rules` 通过，2 条）：
+
+- `AthenaStockDeductArchiveFailed`：`increase(athena_stock_deduct_archive_total{result="failed"}[1h]) > 0` 持续 10 分钟——表名不存在或数据库不可用时持续触发。
+- `AthenaStockDeductTableGrowing`：`athena_stock_deduct_rows > 5000000` 持续 6 小时。阈值按「日均单量 × 保留天数」估，仓库演示量级取 500 万；真实业务按自己单量调，不要照抄。
+
+## 6. 部署
 
 在 `deploy/kubernetes/40-business-services.yaml` 的 `athena-stock` 容器上单独加：
 
@@ -48,7 +69,7 @@ env:
 
 **不写进共享 ConfigMap `athena-env`**：所有服务都 `envFrom` 它，写进去等于给每个服务都开一遍。清单由 `StockDeploymentSwitchTest` 守着——开关漏了、写成错名、或跑到别的 Deployment 上都会变红。
 
-## 6. 测试
+## 7. 测试
 
 `StockDeductArchiveTest`（真实 MySQL，不起 Spring 上下文）：
 
@@ -56,11 +77,12 @@ env:
 - `batch-size=2`、`max-batches=3` 时 7 条过期行一轮只删 6 条，再跑一轮删掉剩下 1 条——分批被真正执行；
 - 窗口外没有行时返回 0；
 - 表不存在时 scheduler 的 `archiveSafely` 只记日志不抛出（一次数据库故障不能把任务打死）；
-- 构造参数校验：`batch-size<=0`、`max-batches<=0`、`retention<1 天`、非法表名都抛 `IllegalArgumentException`。
+- 构造参数校验：`batch-size<=0`、`max-batches<=0`、`retention<1 天`、非法表名都抛 `IllegalArgumentException`；
+- **指标**：两轮共删 4 条后 `result=deleted` 累计为 4；5 条里删 3 条后行数 Gauge 读数为 2；表不存在时 `result=failed` 计数为 1 且 `deleted` 仍为 0。
 
 `StockDeploymentSwitchTest`（读清单，不起 Spring）：`athena-stock` 的 env 必须含 `ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED=true`；共享 ConfigMap `athena-env` 不得出现 `ATHENA_STOCK_`；其他 Deployment 不得打开它。
 
-## 7. 验收
+## 8. 验收
 
 ```bash
 ./scripts/verify.sh -m athena-stock-service

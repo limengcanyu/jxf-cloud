@@ -31,11 +31,15 @@ public class StockDeductArchiver {
 
     private final int maxBatches;
 
-    public StockDeductArchiver(JdbcTemplate jdbcTemplate, int batchSize, int maxBatches) {
-        this(jdbcTemplate, DEFAULT_TABLE, batchSize, maxBatches);
+    private final StockDeductArchiveMetrics metrics;
+
+    public StockDeductArchiver(JdbcTemplate jdbcTemplate, int batchSize, int maxBatches,
+                               StockDeductArchiveMetrics metrics) {
+        this(jdbcTemplate, DEFAULT_TABLE, batchSize, maxBatches, metrics);
     }
 
-    StockDeductArchiver(JdbcTemplate jdbcTemplate, String table, int batchSize, int maxBatches) {
+    StockDeductArchiver(JdbcTemplate jdbcTemplate, String table, int batchSize, int maxBatches,
+                        StockDeductArchiveMetrics metrics) {
         if (batchSize <= 0) {
             throw new IllegalArgumentException("athena.stock.deduct-archive.batch-size 必须大于 0：" + batchSize);
         }
@@ -49,6 +53,7 @@ public class StockDeductArchiver {
         this.table = table;
         this.batchSize = batchSize;
         this.maxBatches = maxBatches;
+        this.metrics = metrics;
     }
 
     /**
@@ -69,6 +74,17 @@ public class StockDeductArchiver {
         if (total > 0) {
             log.info("库存幂等表归档完成：table={}, cutoff={}, deleted={}", table, cutoff, total);
         }
+        metrics.recordDeleted(total);
+        metrics.updateRows(countRows());
         return total;
+    }
+
+    /**
+     * 精确行数，每轮只查一次。InnoDB 的 {@code COUNT(*)} 要扫索引，所以不能放进 Gauge 的 supplier
+     * （每次抓取都算一遍），改成一轮采样一次。
+     */
+    private long countRows() {
+        Long count = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM " + table, Long.class);
+        return count == null ? 0L : count;
     }
 }

@@ -1,5 +1,6 @@
 package com.spring.cloud.stock.service.archive;
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -46,6 +47,8 @@ class StockDeductArchiveTest {
 
     private JdbcTemplate jdbcTemplate;
 
+    private StockDeductArchiveMetrics metrics;
+
     @BeforeEach
     void setUp() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource();
@@ -54,6 +57,7 @@ class StockDeductArchiveTest {
         dataSource.setPassword(MYSQL.getPassword());
         jdbcTemplate = new JdbcTemplate(dataSource);
         jdbcTemplate.update("DELETE FROM stock_deduct");
+        metrics = new StockDeductArchiveMetrics(new SimpleMeterRegistry());
     }
 
     @Test
@@ -99,13 +103,45 @@ class StockDeductArchiveTest {
     }
 
     @Test
+    @DisplayName("删除行数进 Counter：两轮共删 4 条，Counter 累计为 4")
+    void countsDeletedRows() {
+        for (int i = 0; i < 4; i++) {
+            insert("old-" + i, 40);
+        }
+
+        StockDeductArchiver archiver = archiver(100, 10);
+        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        archiver.archiveOnce(cutoff);
+        archiver.archiveOnce(cutoff);
+
+        assertEquals(4.0, metrics.deletedCounter().count());
+    }
+
+    @Test
+    @DisplayName("行数 Gauge 每轮采样一次：5 条里删掉 3 条后读数为 2")
+    void samplesTableRows() {
+        for (int i = 0; i < 3; i++) {
+            insert("old-" + i, 40);
+        }
+        insert("recent-1", 5);
+        insert("recent-2", 6);
+
+        archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(30)));
+
+        assertEquals(2L, metrics.rows(), "行数只增不减通常说明调用方每次都用新键");
+    }
+
+    @Test
     @DisplayName("表不存在时 scheduler 只记日志不抛出：一次数据库故障不能把任务打死")
     void schedulerToleratesMissingTable() {
-        StockDeductArchiver broken = new StockDeductArchiver(jdbcTemplate, "stock_deduct_missing", 100, 10);
-        StockDeductArchiveScheduler scheduler = new StockDeductArchiveScheduler(broken,
+        StockDeductArchiver broken = new StockDeductArchiver(jdbcTemplate, "stock_deduct_missing", 100, 10,
+                metrics);
+        StockDeductArchiveScheduler scheduler = new StockDeductArchiveScheduler(broken, metrics,
                 Duration.ofDays(30), Duration.ofHours(1));
 
         assertDoesNotThrow(scheduler::archiveSafely);
+        assertEquals(1.0, metrics.failedCounter().count(), "失败必须计数，否则「删不动」在监控上看不出来");
+        assertEquals(0.0, metrics.deletedCounter().count());
     }
 
     @Test
@@ -115,7 +151,7 @@ class StockDeductArchiveTest {
         insert("just-inside", 29);
 
         StockDeductArchiveScheduler scheduler = new StockDeductArchiveScheduler(
-                archiver(100, 10), Duration.ofDays(30), Duration.ofHours(1));
+                archiver(100, 10), metrics, Duration.ofDays(30), Duration.ofHours(1));
         scheduler.archiveSafely();
 
         assertEquals(0, countOf("too-old"));
@@ -126,24 +162,24 @@ class StockDeductArchiveTest {
     @DisplayName("参数校验：批量/批数/保留窗口/表名写错一律拒绝装配")
     void rejectsInvalidConfiguration() {
         assertTrue(assertThrows(IllegalArgumentException.class,
-                () -> new StockDeductArchiver(jdbcTemplate, 0, 10)).getMessage().contains("batch-size"));
+                () -> new StockDeductArchiver(jdbcTemplate, 0, 10, metrics)).getMessage().contains("batch-size"));
         assertTrue(assertThrows(IllegalArgumentException.class,
-                () -> new StockDeductArchiver(jdbcTemplate, 100, 0)).getMessage().contains("max-batches"));
+                () -> new StockDeductArchiver(jdbcTemplate, 100, 0, metrics)).getMessage().contains("max-batches"));
         assertTrue(assertThrows(IllegalArgumentException.class,
-                () -> new StockDeductArchiver(jdbcTemplate, "stock_deduct; DROP TABLE x", 100, 10))
+                () -> new StockDeductArchiver(jdbcTemplate, "stock_deduct; DROP TABLE x", 100, 10, metrics))
                 .getMessage().contains("表名"));
 
         StockDeductArchiver archiver = archiver(100, 10);
         assertTrue(assertThrows(IllegalArgumentException.class,
-                () -> new StockDeductArchiveScheduler(archiver, Duration.ofHours(23), Duration.ofHours(1)))
-                .getMessage().contains("retention"));
+                () -> new StockDeductArchiveScheduler(archiver, metrics, Duration.ofHours(23),
+                        Duration.ofHours(1))).getMessage().contains("retention"));
         assertTrue(assertThrows(IllegalArgumentException.class,
-                () -> new StockDeductArchiveScheduler(archiver, Duration.ofDays(30), Duration.ZERO))
+                () -> new StockDeductArchiveScheduler(archiver, metrics, Duration.ofDays(30), Duration.ZERO))
                 .getMessage().contains("interval"));
     }
 
     private StockDeductArchiver archiver(int batchSize, int maxBatches) {
-        return new StockDeductArchiver(jdbcTemplate, batchSize, maxBatches);
+        return new StockDeductArchiver(jdbcTemplate, batchSize, maxBatches, metrics);
     }
 
     private void insert(String deductNo, int daysAgo) {
