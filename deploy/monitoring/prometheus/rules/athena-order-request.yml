@@ -1,0 +1,27 @@
+# 下单幂等表归档告警，指标来自 order-service 的 OrderRequestArchiveMetrics：
+#   athena_order_request_archive_total{result="deleted|failed"}  （Counter，累计）
+#   athena_order_request_rows                                    （Gauge，每轮归档后采样）
+# 归档默认关闭，只有打开 athena.order.request-archive.enabled=true（k8s 里是
+# ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED）才会出现这组指标。
+groups:
+  - name: athena-order-request
+    rules:
+      - alert: AthenaOrderRequestArchiveFailed
+        expr: increase(athena_order_request_archive_total{result="failed"}[1h]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "下单幂等表归档在失败"
+          description: "最近一小时出现 {{ $value }} 次归档失败；看 athena-order 日志里的「下单幂等表归档失败」。表名不存在或数据库不可用时会持续触发，此时 order_request 只长不缩"
+      # 行数只增不减通常不是「订单变多」，而是调用方每次都用新号（幂等键用错），
+      # 这时归档删得再多也追不上写入。阈值按「日均单量 × 保留天数」估，
+      # 本仓库的演示量级取 500 万；真实业务按自己的单量调，不要照抄。
+      - alert: AthenaOrderRequestTableGrowing
+        expr: athena_order_request_rows > 5000000
+        for: 6h
+        labels:
+          severity: warning
+        annotations:
+          summary: "下单幂等表行数偏大"
+          description: "order_request 当前 {{ $value }} 行；确认归档任务是否在跑（ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED），以及调用方的 requestNo 是否真的复用（双击、重发应该带同一个号）"
