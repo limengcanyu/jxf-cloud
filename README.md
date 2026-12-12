@@ -212,6 +212,8 @@ http://localhost:8081/actuator/prometheus
 
 覆盖范围：四个业务服务通过 `athena-service-parent` 继承，网关与 Eureka 单独声明，`athena-alert-service` 在自身 pom 里声明（它不继承 `athena-service-parent`）。`athena-admin-server` 只暴露 `health`、`info`，作为监控面板本身不需要被 Prometheus 抓取。
 
+网关另有一个只读诊断端点 `/actuator/gateway-routes`（bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关）：逐路由给出**实际生效的超时**（`timeoutMillis` + `timeoutSource`：`metadata` 表示被 `metadata.response-timeout` 覆盖、`global` 表示退回全局兜底、`none` 表示不设超时）、`lb://` 服务名与注册中心里的实例数；查实例数失败只降级成 `instanceCount=null` + `instanceError`，端点不会因此 500。它会把内网服务名和实例数摊开，所以**没有**进默认的 `management.endpoints.web.exposure.include`——排障时在网关配置里显式加上 `gateway-routes` 再重启，用完记得撤掉。
+
 `/actuator/shutdown` 默认关闭。如果确实需要远程停机，必须在目标服务的配置里单独打开，并且不要把它放进网关的免鉴权白名单。
 
 启动观测栈（Prometheus + Grafana）：

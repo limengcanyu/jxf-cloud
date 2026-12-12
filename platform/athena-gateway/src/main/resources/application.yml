@@ -89,6 +89,8 @@ management:
   endpoints:
     web:
       exposure:
+        # 不含 gateway-routes：该端点（bean 默认装配）会列出内网服务名、实例数与超时，
+        # 排障时由运维在这里显式加上 gateway-routes，不要长期挂在入口上
         include: health,info,metrics,prometheus
   endpoint:
     health:

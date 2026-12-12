@@ -49,6 +49,15 @@ class GatewayRouteHealthIntegrationTest {
     }
 
     @Test
+    @DisplayName("路由诊断端点默认不暴露")
+    void routesEndpointNotExposedByDefault() throws Exception {
+        HttpResponse<String> response = get("/actuator/gateway-routes");
+
+        // 端点 bean 已装配，但 exposure.include 里没有它：拓扑信息要运维显式打开
+        assertThat(response.statusCode()).isEqualTo(404);
+    }
+
+    @Test
     @DisplayName("liveness 仍只看 livenessState")
     void livenessStaysUp() throws Exception {
         HttpResponse<String> response = get("/actuator/health/liveness");
