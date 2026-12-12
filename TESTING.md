@@ -99,6 +99,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `GatewayAuthWhitelistConfigTest`（athena-gateway）守住白名单的静态面：默认名单里不许有 `/**` 或 `/`（等于关掉整个网关鉴权）、不许出现 `/order/**`、`/stock/**`、`/point/**`、`/user/**` 这类业务前缀（要放开就该精确到 `/user/login`），并且 `application.yml` 与 `deploy/kubernetes/10-config.yaml` 都不许覆盖 `gateway.auth.whitelist`（有覆盖就等于代码里看不出生产实际名单）。有效性实测：往默认名单加一条 `/order/**`，`defaultWhitelistHasNoBusinessPrefix` 变红。
 
+`OrderServiceImplTest`（athena-order-service）用 `@Mock OrderRejectionMetrics` 钉住拒绝原因的分支归属：四个参数校验各记自己的 reason（`invalid-request-no` 空白与超长各一次、`invalid-user`、`invalid-commodity`、`invalid-count`），不是合成一个「400」；库存返回 409 记 `stock-insufficient` 且业务码原样带回，测试里同时断言**不**记 `downstream-unavailable`；下游为 `null` 记 `downstream-unavailable`；幂等重放成功一次都不记（它回答的是「有多少请求被挡回去」）；撞唯一键但幂等记录还没回填订单号记 `in-flight-conflict` 且是 409。有效性实测：把 `insufficient` 恒置为 false，`countsStockInsufficient` 变红。
+
+`OrderRejectionMetricsTest`（athena-order-service）验计数本身：同一 reason 两次累加到 2 且只有一条 series，不同 reason 各一条。`PlaceOrderDegradeIntegrationTest` 在熔断那条用例里加了一个增量断言：三次失败（两次下游 500、一次熔断降级）后 `reason=downstream-unavailable` 恰好 +3，证明 bean 装配与 Micrometer 接线都对——纯 Mockito 测不到这一层。
+
 `GatewayRouteTimeoutIntegrationTest`（athena-gateway）用两条指向同一个「睡 800ms」桩的路由验 per-route 超时：带 `metadata.response-timeout=300` 的路由在 300ms 就 504，且断言耗时 < 800ms（若 per-route 没生效，它会等桩返回、变 200）；不带 metadata 的路由在全局 `response-timeout=5s` 下正常返回 200，证明收紧没污染别的路由；超时计数落在 `route=fast-api` 上。
 
 `GatewayRouteTimeoutConfigTest`（athena-gateway）读 `application.yml` 守护配置：四条路由都必须有 `metadata.response-timeout`（漏配只会静默退回全局 10s）、值须与设计口径一致（stock/user 3000、order/point 10000）、不得小于 1000ms，且全局 `httpclient.response-timeout=10s` 兜底仍在。有效性实测：删掉 stock 路由的 metadata，`everyRouteDeclaresResponseTimeout` 变红（`stock-service 没配 metadata.response-timeout，会静默退回全局值`）。

@@ -12,6 +12,7 @@ import com.spring.cloud.order.service.dto.PlaceOrderView;
 import com.spring.cloud.order.service.feign.dto.StockDeductCommand;
 import com.spring.cloud.order.service.mapper.OrderMapper;
 import com.spring.cloud.order.service.mapper.OrderRequestMapper;
+import com.spring.cloud.order.service.metrics.OrderRejectionMetrics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -27,7 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -48,6 +52,9 @@ class OrderServiceImplTest {
 
     @Mock
     private OrderEventPublisher orderEventPublisher;
+
+    @Mock
+    private OrderRejectionMetrics rejectionMetrics;
 
     @InjectMocks
     private OrderServiceImpl orderService;
@@ -137,6 +144,83 @@ class OrderServiceImplTest {
         verify(orderMapper, never()).insert(any(Order.class));
         verify(stockFeignClient, never()).deduct(any(StockDeductCommand.class));
         verify(orderEventPublisher, never()).orderCreated(any());
+    }
+
+    @Test
+    @DisplayName("四个参数校验分支各记自己的 reason，不是合成一个 400")
+    void countsValidationRejections() {
+        assertRejected(OrderRejectionMetrics.INVALID_BODY, null);
+
+        assertRejected(OrderRejectionMetrics.INVALID_REQUEST_NO,
+                new PlaceOrderRequest(" ", "U000001", "product-1", 1));
+        assertRejected(OrderRejectionMetrics.INVALID_REQUEST_NO,
+                new PlaceOrderRequest("R".repeat(65), "U000001", "product-1", 1));
+        verify(rejectionMetrics, times(2)).record(OrderRejectionMetrics.INVALID_REQUEST_NO);
+
+        assertRejected(OrderRejectionMetrics.INVALID_USER,
+                new PlaceOrderRequest("R-1", "", "product-1", 1));
+        assertRejected(OrderRejectionMetrics.INVALID_COMMODITY,
+                new PlaceOrderRequest("R-1", "U000001", null, 1));
+        assertRejected(OrderRejectionMetrics.INVALID_COUNT,
+                new PlaceOrderRequest("R-1", "U000001", "product-1", 0));
+    }
+
+    @Test
+    @DisplayName("库存返回 409 记 stock-insufficient，和下游不可用分开")
+    void countsStockInsufficient() {
+        assignIdOnInsert(3003);
+        when(stockFeignClient.deduct(any(StockDeductCommand.class))).thenReturn(Result.builder()
+                .code("409").message("库存不足").build());
+
+        ApiException exception = assertThrows(ApiException.class,
+                () -> orderService.placeOrder(new PlaceOrderRequest("R-409", "U000001", "product-1", 1)));
+
+        assertEquals("409", exception.getCode(), "业务码原样带回，不改成 503");
+        verify(rejectionMetrics).record(OrderRejectionMetrics.STOCK_INSUFFICIENT);
+        verify(rejectionMetrics, never()).record(OrderRejectionMetrics.DOWNSTREAM_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("下游为 null 或 5xx 记 downstream-unavailable")
+    void countsDownstreamUnavailable() {
+        assignIdOnInsert(4004);
+        when(stockFeignClient.deduct(any(StockDeductCommand.class))).thenReturn(null);
+
+        assertThrows(ApiException.class,
+                () -> orderService.placeOrder(new PlaceOrderRequest("R-null", "U000001", "product-1", 1)));
+
+        verify(rejectionMetrics).record(OrderRejectionMetrics.DOWNSTREAM_UNAVAILABLE);
+    }
+
+    @Test
+    @DisplayName("幂等重放成功不记拒绝：它回答的是「有多少请求被挡回去」")
+    void replayIsNotARjection() {
+        when(orderRequestMapper.insert(any(OrderRequest.class))).thenThrow(new DuplicateKeyException("uk_request_no"));
+        when(orderRequestMapper.selectOne(any())).thenReturn(new OrderRequest().setRequestNo("R-dup").setOrderId(77));
+        when(orderMapper.selectById(77)).thenReturn(new Order().setId(77).setUserId("U000001")
+                .setCommodityCode("product-1").setCount(2).setMoney(new BigDecimal("10")));
+
+        orderService.placeOrder(new PlaceOrderRequest("R-dup", "U000001", "product-1", 2));
+
+        verify(rejectionMetrics, never()).record(anyString());
+    }
+
+    @Test
+    @DisplayName("撞号但幂等记录还没回填订单号：记 in-flight-conflict 且是 409")
+    void countsInFlightConflict() {
+        when(orderRequestMapper.insert(any(OrderRequest.class))).thenThrow(new DuplicateKeyException("uk_request_no"));
+        when(orderRequestMapper.selectOne(any())).thenReturn(new OrderRequest().setRequestNo("R-busy"));
+
+        ApiException exception = assertThrows(ApiException.class,
+                () -> orderService.placeOrder(new PlaceOrderRequest("R-busy", "U000001", "product-1", 1)));
+
+        assertEquals(409, exception.getStatus().value());
+        verify(rejectionMetrics).record(OrderRejectionMetrics.IN_FLIGHT_CONFLICT);
+    }
+
+    private void assertRejected(String reason, PlaceOrderRequest request) {
+        assertThrows(ApiException.class, () -> orderService.placeOrder(request));
+        verify(rejectionMetrics, atLeastOnce()).record(reason);
     }
 
     @Test

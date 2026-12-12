@@ -1,8 +1,10 @@
 package com.spring.cloud.order.service;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.order.service.metrics.OrderRejectionMetrics;
 import com.sun.net.httpserver.HttpServer;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
@@ -91,6 +93,9 @@ class PlaceOrderDegradeIntegrationTest {
     @Autowired
     private Resilience4JCircuitBreakerFactory circuitBreakerFactory;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         String stubUri = "http://localhost:" + STOCK.getAddress().getPort();
@@ -137,6 +142,7 @@ class PlaceOrderDegradeIntegrationTest {
         STOCK_FAILING.set(true);
         int hitsBefore = STOCK_HITS.get();
         int ordersBefore = orderCount();
+        double rejectedBefore = rejectionCount(OrderRejectionMetrics.DOWNSTREAM_UNAVAILABLE);
 
         HttpResponse<String> first = placeOrder();
         HttpResponse<String> second = placeOrder();
@@ -150,7 +156,14 @@ class PlaceOrderDegradeIntegrationTest {
 
         assertEquals(2, STOCK_HITS.get() - hitsBefore, "熔断打开后不应继续请求下游");
         assertEquals(ordersBefore, orderCount(), "降级时订单事务必须回滚");
+        assertEquals(rejectedBefore + 3, rejectionCount(OrderRejectionMetrics.DOWNSTREAM_UNAVAILABLE),
+                "三次失败（两次 500、一次熔断降级）都要记 downstream-unavailable");
         assertTrue(JSONObject.parseObject(first.body()).getString("message").contains("下游服务"));
+    }
+
+    private double rejectionCount(String reason) {
+        var counter = meterRegistry.find(OrderRejectionMetrics.NAME).tag("reason", reason).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     /**

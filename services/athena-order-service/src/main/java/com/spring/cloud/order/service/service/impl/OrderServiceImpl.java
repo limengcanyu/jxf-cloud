@@ -15,6 +15,7 @@ import com.spring.cloud.order.service.feign.StockFeignClient;
 import com.spring.cloud.order.service.feign.dto.StockDeductCommand;
 import com.spring.cloud.order.service.mapper.OrderMapper;
 import com.spring.cloud.order.service.mapper.OrderRequestMapper;
+import com.spring.cloud.order.service.metrics.OrderRejectionMetrics;
 import com.spring.cloud.order.service.service.OrderService;
 import io.seata.spring.annotation.GlobalTransactional;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -64,6 +65,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     private OrderRequestMapper orderRequestMapper;
 
     /**
+     * 拒绝原因计数：和抛异常写在同一个分支里，不靠文案反解原因。
+     */
+    @Autowired
+    private OrderRejectionMetrics rejectionMetrics;
+
+    /**
      * 可选：可靠消息组件关掉时这里为 null，下单不受影响。
      */
     @Autowired(required = false)
@@ -74,14 +81,15 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Override
     public Result placeOrder(PlaceOrderRequest request) {
         if (request == null) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
+            throw reject(OrderRejectionMetrics.INVALID_BODY, "请求体不能为空");
         }
-        String requestNo = requireText(request.requestNo(), "requestNo");
-        String userId = requireText(request.userId(), "userId");
-        String commodityCode = requireText(request.commodityCode(), "commodityCode");
+        String requestNo = requireText(request.requestNo(), "requestNo", OrderRejectionMetrics.INVALID_REQUEST_NO);
+        String userId = requireText(request.userId(), "userId", OrderRejectionMetrics.INVALID_USER);
+        String commodityCode = requireText(request.commodityCode(), "commodityCode",
+                OrderRejectionMetrics.INVALID_COMMODITY);
         Integer count = request.count();
         if (count == null || count < 1) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "count 必须是正整数");
+            throw reject(OrderRejectionMetrics.INVALID_COUNT, "count 必须是正整数");
         }
 
         if (!claim(requestNo)) {
@@ -94,7 +102,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .setMoney(UNIT_PRICE.multiply(new BigDecimal(count)));
         orderMapper.insert(order);
         requireSuccess(stockFeignClient.deduct(
-                new StockDeductCommand(orderDeductNo(order), commodityCode, count)));
+                new StockDeductCommand(orderDeductNo(order), commodityCode, count)), true);
 
         // 回填订单号：重发时靠它找回原订单
         orderRequestMapper.update(null, new UpdateWrapper<OrderRequest>()
@@ -112,7 +120,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         BigDecimal orderMoney = new BigDecimal(count).multiply(UNIT_PRICE);
         Order order = new Order().setUserId(userId).setCommodityCode(pointCode).setCount(count).setMoney(orderMoney);
         orderMapper.insert(order);
-        Result result = requireSuccess(pointFeignClient.increase(pointCode, count));
+        Result result = requireSuccess(pointFeignClient.increase(pointCode, count), false);
         publishOrderCreated(order);
         return result;
     }
@@ -145,7 +153,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
                 .eq("request_no", requestNo)
                 .last("FOR UPDATE"));
         if (recorded == null || recorded.getOrderId() == null) {
-            throw new ApiException(HttpStatus.CONFLICT, "同一 requestNo 正在处理，请稍后重试");
+            throw reject(HttpStatus.CONFLICT, OrderRejectionMetrics.IN_FLIGHT_CONFLICT,
+                    "同一 requestNo 正在处理，请稍后重试");
         }
         Order order = orderMapper.selectById(recorded.getOrderId());
         if (order == null) {
@@ -180,23 +189,42 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     /**
      * 下游返回非成功码（含熔断降级 503、超时 504）时抛 503，让本地事务一起回滚。
+     *
+     * <p>库存返回 409 是「库存不足」，属于业务结果（补货后同一个 requestNo 还能重试），
+     * 与「下游不可用」分开计——混在一起，告警会同时被正常售罄和真故障触发。</p>
      */
-    private Result requireSuccess(Result downstream) {
+    private Result requireSuccess(Result downstream, boolean stockDeduct) {
         if (downstream == null || !Result.SUCCESS_CODE.equals(downstream.getCode())) {
             String code = downstream == null ? "503" : downstream.getCode();
             String message = downstream == null ? "下游服务暂不可用，请稍后重试" : downstream.getMessage();
+            boolean insufficient = stockDeduct && "409".equals(code);
+            rejectionMetrics.record(insufficient
+                    ? OrderRejectionMetrics.STOCK_INSUFFICIENT
+                    : OrderRejectionMetrics.DOWNSTREAM_UNAVAILABLE);
             throw new ApiException(HttpStatus.SERVICE_UNAVAILABLE, code, message);
         }
         return downstream;
     }
 
-    private String requireText(String value, String field) {
+    /**
+     * 记一次拒绝并返回要抛的异常：计数与抛出不分开写，避免以后加分支时漏计。
+     */
+    private ApiException reject(String reason, String message) {
+        return reject(HttpStatus.BAD_REQUEST, reason, message);
+    }
+
+    private ApiException reject(HttpStatus status, String reason, String message) {
+        rejectionMetrics.record(reason);
+        return new ApiException(status, message);
+    }
+
+    private String requireText(String value, String field, String reason) {
         if (!StringUtils.hasText(value)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 不能为空");
+            throw reject(reason, field + " 不能为空");
         }
         String trimmed = value.trim();
         if (trimmed.length() > MAX_TEXT_LENGTH) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 最长 " + MAX_TEXT_LENGTH + " 个字符");
+            throw reject(reason, field + " 最长 " + MAX_TEXT_LENGTH + " 个字符");
         }
         return trimmed;
     }
