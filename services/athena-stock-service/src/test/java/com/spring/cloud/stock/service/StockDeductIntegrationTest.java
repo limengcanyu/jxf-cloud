@@ -5,7 +5,9 @@ import com.alibaba.fastjson2.JSONObject;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
+import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
 import com.spring.cloud.stock.service.service.StockService;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -88,6 +90,9 @@ class StockDeductIntegrationTest {
     @Autowired
     private JdbcTemplate jdbcTemplate;
 
+    @Autowired
+    private MeterRegistry meterRegistry;
+
     @DynamicPropertySource
     static void overrides(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
@@ -126,19 +131,26 @@ class StockDeductIntegrationTest {
     void rejectsInsufficientStock() {
         seed(PRODUCT, 5);
 
+        double before = rejected(StockDeductRejectionMetrics.INSUFFICIENT);
+        double notFoundBefore = rejected(StockDeductRejectionMetrics.NOT_FOUND);
         ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(new StockDeductRequest("T-insufficient", PRODUCT, 6)));
 
         assertEquals(HttpStatus.CONFLICT, exception.getStatus());
         assertTrue(exception.getMessage().contains("当前 5"));
         assertEquals(5, stock());
+        // 计数在真实容器里要能加上：证明 bean 装配与 Micrometer 接线都对，纯 Mockito 测不到这一层
+        assertEquals(before + 1, rejected(StockDeductRejectionMetrics.INSUFFICIENT), 1e-9);
+        assertEquals(notFoundBefore, rejected(StockDeductRejectionMetrics.NOT_FOUND), 1e-9);
     }
 
     @Test
     @DisplayName("商品不存在返回 404，不是 500")
     void rejectsUnknownCommodity() {
+        double before = rejected(StockDeductRejectionMetrics.NOT_FOUND);
         ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(new StockDeductRequest("T-missing", "product-x", 1)));
 
         assertEquals(HttpStatus.NOT_FOUND, exception.getStatus());
+        assertEquals(before + 1, rejected(StockDeductRejectionMetrics.NOT_FOUND), 1e-9);
     }
 
     @Test
@@ -323,6 +335,14 @@ class StockDeductIntegrationTest {
     private HttpStatus statusOf(String commodityCode, Integer count) {
         return assertThrows(ApiException.class,
                 () -> stockService.deduct(new StockDeductRequest("T-param", commodityCode, count))).getStatus();
+    }
+
+    /**
+     * 某个 reason 的累计拒绝次数；series 还没建出来时是 0。
+     */
+    private double rejected(String reason) {
+        var counter = meterRegistry.find(StockDeductRejectionMetrics.NAME).tag("reason", reason).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     private void seed(String commodityCode, int count) {

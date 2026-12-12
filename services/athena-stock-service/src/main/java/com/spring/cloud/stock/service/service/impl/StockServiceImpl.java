@@ -7,6 +7,7 @@ import com.spring.cloud.stock.service.entity.Stock;
 import com.spring.cloud.stock.service.entity.StockDeduct;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
+import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
 import com.spring.cloud.stock.service.service.StockService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
@@ -61,20 +62,25 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
     @Autowired
     private StockDeductMapper stockDeductMapper;
 
+    @Autowired
+    private StockDeductRejectionMetrics rejectionMetrics;
+
     @Transactional(rollbackFor = Exception.class)
     @Override
     public StockDeductResult deduct(StockDeductRequest request) {
         if (request == null) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
+            reject(StockDeductRejectionMetrics.INVALID_BODY, "请求体不能为空");
         }
-        String deductNo = requireText(request.deductNo(), "deductNo", MAX_DEDUCT_NO_LENGTH);
-        String code = requireText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH);
+        String deductNo = requireText(request.deductNo(), "deductNo", MAX_DEDUCT_NO_LENGTH,
+                StockDeductRejectionMetrics.INVALID_DEDUCT_NO);
+        String code = requireText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH,
+                StockDeductRejectionMetrics.INVALID_COMMODITY_CODE);
         Integer count = request.count();
         if (count == null || count < 1) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "count 必须是正整数");
+            reject(StockDeductRejectionMetrics.INVALID_COUNT, "count 必须是正整数");
         }
         if (count > MAX_DEDUCT) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, "count 不能超过 " + MAX_DEDUCT);
+            reject(StockDeductRejectionMetrics.INVALID_COUNT, "count 不能超过 " + MAX_DEDUCT);
         }
 
         // 保留 Seata 演示分支：扣减中途抛异常，用来观察分布式事务的撤销
@@ -94,9 +100,10 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
         if (stockMapper.deduct(code, count) == 0) {
             Integer current = stockMapper.selectCountByCommodityCode(code);
             if (current == null) {
-                throw new ApiException(HttpStatus.NOT_FOUND, "商品不存在: " + code);
+                reject(HttpStatus.NOT_FOUND, StockDeductRejectionMetrics.NOT_FOUND, "商品不存在: " + code);
             }
-            throw new ApiException(HttpStatus.CONFLICT, "库存不足，当前 " + current + "，需要 " + count);
+            reject(HttpStatus.CONFLICT, StockDeductRejectionMetrics.INSUFFICIENT,
+                    "库存不足，当前 " + current + "，需要 " + count);
         }
         return new StockDeductResult(deductNo, code, count, remaining(code), true);
     }
@@ -134,14 +141,29 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
         return count == null ? 0 : count;
     }
 
-    private String requireText(String value, String field, int maxLength) {
+    private String requireText(String value, String field, int maxLength, String reason) {
         if (!StringUtils.hasText(value)) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 不能为空");
+            reject(reason, field + " 不能为空");
         }
         String trimmed = value.trim();
         if (trimmed.length() > maxLength) {
-            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 最长 " + maxLength + " 个字符");
+            reject(reason, field + " 最长 " + maxLength + " 个字符");
         }
         return trimmed;
+    }
+
+    /**
+     * 记一次 400 并抛出。reason 是闭集常量，不要传异常文案。
+     */
+    private void reject(String reason, String message) {
+        reject(HttpStatus.BAD_REQUEST, reason, message);
+    }
+
+    /**
+     * 先计数再抛：计数放在抛出点，调用方即使改了状态码也不会漏记。
+     */
+    private void reject(HttpStatus status, String reason, String message) {
+        rejectionMetrics.record(reason);
+        throw new ApiException(status, message);
     }
 }
