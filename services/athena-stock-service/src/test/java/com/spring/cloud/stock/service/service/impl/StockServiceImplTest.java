@@ -6,6 +6,7 @@ import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.entity.StockDeduct;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
+import com.spring.cloud.stock.service.metrics.StockDeductAppliedMetrics;
 import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,9 @@ class StockServiceImplTest {
     @Mock
     private StockDeductRejectionMetrics rejectionMetrics;
 
+    @Mock
+    private StockDeductAppliedMetrics appliedMetrics;
+
     @InjectMocks
     private StockServiceImpl stockService;
 
@@ -57,6 +61,7 @@ class StockServiceImplTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, e.getStatus());
         verify(rejectionMetrics).record(StockDeductRejectionMetrics.INVALID_BODY);
+        verify(appliedMetrics, never()).record(anyString());
         verify(stockDeductMapper, never()).insert(any(StockDeduct.class));
     }
 
@@ -135,6 +140,8 @@ class StockServiceImplTest {
         assertFalse(result.applied());
         assertEquals(8, result.remaining());
         verify(rejectionMetrics, never()).record(anyString());
+        verify(appliedMetrics).record(StockDeductAppliedMetrics.SKIPPED);
+        verify(appliedMetrics, never()).record(StockDeductAppliedMetrics.APPLIED);
         verify(stockMapper, never()).deduct(anyString(), anyInt());
     }
 
@@ -150,6 +157,8 @@ class StockServiceImplTest {
         assertTrue(result.applied());
         assertEquals(7, result.remaining());
         verify(rejectionMetrics, never()).record(anyString());
+        verify(appliedMetrics).record(StockDeductAppliedMetrics.APPLIED);
+        verify(appliedMetrics, never()).record(StockDeductAppliedMetrics.SKIPPED);
     }
 
     private void assertRejected(String reason, StockDeductRequest request) {

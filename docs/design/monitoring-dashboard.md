@@ -28,20 +28,21 @@ Grafana 11.6 的 file provider 每 30 秒扫一次目录，改 JSON 无需重启
 | 下单拒绝 | 各 reason 拒绝速率（堆叠） | `sum by (reason) (rate(athena_order_request_rejected_total[5m]))` |
 | 下单拒绝 | 区间内构成（饼图） | `sum by (reason) (increase(...[$__range]))` |
 | 库存拒绝 | 各 reason 拒绝速率（堆叠） | `sum by (reason) (rate(athena_stock_deduct_rejected_total[5m]))` |
-| 库存拒绝 | 扣减结果构成：200 vs 被拒绝 | 200 用 `http_server_requests_seconds_count{uri="/stock/deduct",status="200"}` |
-| 库存拒绝 | 拒绝率（stat） | 拒绝 /（拒绝 + 200），百分比，>20% 黄、>50% 红 |
+| 库存拒绝 | 扣减结果构成：真扣了 / 幂等命中 / 被拒绝 | `athena_stock_deduct_applied_total{applied=…}` 与拒绝总数 |
+| 库存拒绝 | 拒绝率（stat） | 拒绝 /（拒绝 + 真扣了），百分比，>20% 黄、>50% 红 |
 | 下游与消息 | 网关失败按 type | `sum by (type) (rate(athena_gateway_downstream_failure_total[5m]))` |
 | 下游与消息 | outbox 滞留与死信 | `athena_outbox_stale`（按 status）、`athena_outbox_dead` |
 | 下游与消息 | 巡检耗时 | `athena_outbox_patrol_duration_seconds`，30 秒阈值线 |
 
-## 4. 为什么用 `http_server_requests` 近似「扣减生效」
+## 4. 「扣减生效」用哪个数
 
-现在没有 `stock.deduct.applied` 计数器。加一个要改 Java，而这一件只做配置。
-`POST /stock/deduct` 的 200 响应恰好覆盖「真扣了」与「幂等命中没动」两种，
-所以面板标签写「200（生效或幂等命中）」，分母也这么算——拒绝率的语义是
-「有多少请求被挡回去」，不含幂等重放，与指标本身的口径一致。
+一开始没有计数器，只能用 `http_server_requests_seconds_count{uri="/stock/deduct",status="200"}` 近似。
+200 覆盖「真扣了」和「幂等命中没动」两种，重复提交多的场景会把拒绝率压低。
 
-如果以后要区分生效与幂等，加 `athena.stock.deduct.applied{applied=true|false}` 即可，面板换一行查询。
+后来补了 `athena.stock.deduct.applied{applied="true|false"}`（见 `stock-deduct-applied.md`），
+面板的「扣减结果构成」现在是三条互不重叠的线（真扣了 / 幂等命中 / 被拒绝），
+拒绝率的分母是「真扣了 + 拒绝」，幂等重放不进分母——它不算有效请求。
+`http_server_requests` 只留给人看接口总量，不再当业务口径。
 
 ## 5. 环境变量
 

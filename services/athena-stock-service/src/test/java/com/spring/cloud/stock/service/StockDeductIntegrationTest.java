@@ -5,6 +5,7 @@ import com.alibaba.fastjson2.JSONObject;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
+import com.spring.cloud.stock.service.metrics.StockDeductAppliedMetrics;
 import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
 import com.spring.cloud.stock.service.service.StockService;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -110,10 +111,13 @@ class StockDeductIntegrationTest {
     @DisplayName("扣减成功，库存按数量减少")
     void deductsStock() {
         seed(PRODUCT, 100);
+        double before = applied(StockDeductAppliedMetrics.APPLIED);
 
         stockService.deduct(new StockDeductRequest("T-basic", PRODUCT, 30));
 
         assertEquals(70, stock());
+        // 真扣了要能看见：面板的「扣减结果构成」靠这条，而不是靠 200 响应数
+        assertEquals(before + 1, applied(StockDeductAppliedMetrics.APPLIED), 1e-9);
     }
 
     @Test
@@ -211,12 +215,17 @@ class StockDeductIntegrationTest {
     void sameDeductNoOnlyAppliesOnce() throws Exception {
         seed(PRODUCT, 100);
 
+        double appliedBefore = applied(StockDeductAppliedMetrics.APPLIED);
+        double skippedBefore = applied(StockDeductAppliedMetrics.SKIPPED);
+
         JSONObject first = postDeduct("D-1", PRODUCT, 3);
         JSONObject second = postDeduct("D-1", PRODUCT, 3);
 
         assertTrue(first.getJSONObject("data").getBooleanValue("applied"));
         assertEquals(97, first.getJSONObject("data").getIntValue("remaining"));
         assertFalse(second.getJSONObject("data").getBooleanValue("applied"), "第二次应该是幂等命中");
+        assertEquals(appliedBefore + 1, applied(StockDeductAppliedMetrics.APPLIED), 1e-9, "只有第一次算真扣");
+        assertEquals(skippedBefore + 1, applied(StockDeductAppliedMetrics.SKIPPED), 1e-9, "第二次算幂等命中");
         assertEquals(97, second.getJSONObject("data").getIntValue("remaining"));
         assertEquals(97, stock());
         assertEquals(1, jdbcTemplate.queryForObject(
@@ -335,6 +344,14 @@ class StockDeductIntegrationTest {
     private HttpStatus statusOf(String commodityCode, Integer count) {
         return assertThrows(ApiException.class,
                 () -> stockService.deduct(new StockDeductRequest("T-param", commodityCode, count))).getStatus();
+    }
+
+    /**
+     * 某个 applied 标签的累计次数；series 还没建出来时是 0。
+     */
+    private double applied(String flag) {
+        var counter = meterRegistry.find(StockDeductAppliedMetrics.NAME).tag("applied", flag).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 
     /**

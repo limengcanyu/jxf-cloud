@@ -224,10 +224,11 @@ docker compose up -d
 ```
 
 - Prometheus：http://localhost:9090，抓取宿主机各服务的 `/actuator/prometheus`；服务没启动时对应 target 显示 down 属正常。
-- Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源（uid 固定为 `prometheus`），并自带一块 **athena 拒绝与失败** 看板（`deploy/monitoring/grafana/provisioning/dashboards/athena-rejections.json`，folder `athena`）：下单与库存两侧的拒绝速率按 reason 堆叠、拒绝构成饼图、库存扣减拒绝率、网关下游失败、outbox 滞留/死信/巡检耗时。顶部 `job` 变量可只挑一个服务看。想看 JVM/HTTP 细节再另导 Spring Boot 看板（ID `11378`）。
+- Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源（uid 固定为 `prometheus`），并自带一块 **athena 拒绝与失败** 看板（`deploy/monitoring/grafana/provisioning/dashboards/athena-rejections.json`，folder `athena`）：下单与库存两侧的拒绝速率按 reason 堆叠、拒绝构成饼图、扣减结果构成（真扣了/幂等命中/被拒绝）、库存扣减拒绝率、网关下游失败、outbox 滞留/死信/巡检耗时。顶部 `job` 变量可只挑一个服务看。想看 JVM/HTTP 细节再另导 Spring Boot 看板（ID `11378`）。
 - 消费侧指标：`athena_consumer_messages_total{consumer,result}` 与 `athena_consumer_duration_seconds`，由 `ReliableKafkaListener` 自动打点；告警规则见 `deploy/monitoring/prometheus/rules/athena-consumer.yml`（失败 / 重复率过高 / 处理变慢）。
 - 积分对账指标：`athena_point_reconcile_mismatch_total`（累计）与 `athena_point_reconcile_last_mismatch`（最近一轮），只在 point-service 打开 `athena.point.reconcile.enabled=true` 后出现；告警规则见 `deploy/monitoring/prometheus/rules/athena-point-reconcile.yml`（最近一轮不一致 > 0 持续 10 分钟）。
 - 库存幂等表归档：`athena_stock_deduct_archive_total{result=deleted|failed}` 与 `athena_stock_deduct_rows`，只在打开 `athena.stock.deduct-archive.enabled=true` 后出现；告警规则见 `deploy/monitoring/prometheus/rules/athena-stock-deduct.yml`（归档持续失败 / 表行数只增不减）。
+- 库存扣减结果：`athena_stock_deduct_applied_total{applied="true|false"}`——`true` 真的改了库存，`false` 撞幂等键没动。两者加拒绝原因就是全部请求，面板按这个口径画构成；拒绝率的分母只算 `applied=true + 拒绝`，幂等重放不进去，否则重复提交越多越显得「健康」。
 - 库存拒绝原因：`athena_stock_deduct_rejected_total{reason=…}`，六个 reason 见上；与订单侧 `athena_order_request_rejected_total{reason="stock-insufficient"}` 是同一件事的两端，上面那块看板已把两组放在一起对比。
 - 消费积压：`athena_kafka_consumer_lag{group,topic,partition}`、`athena_kafka_consumer_members{group}`、`athena_kafka_consumer_collect_success`，由 `ConsumerLagMonitor` 用 `AdminClient` 定时采「已提交 offset vs 分区最新 offset」；只在打开 `athena.reliable-message.kafka.lag.enabled=true` 后出现（默认关），告警规则见 `deploy/monitoring/prometheus/rules/athena-kafka-lag.yml`（有积压且无消费者 / 积压过高 / 采集失败）。上面那组指标讲「处理得对不对」，这组讲「有没有在落后」。
 - 积分过期指标：`athena_point_expire_expired_total`（已过期积分总量）与 `athena_point_expire_failed_total`（失败批次数），只在打开 `athena.point.expiry.enabled=true` 后出现；失败批次的账已不平，由上面的对账告警兜住。

@@ -285,8 +285,8 @@
     {
       "id": 6,
       "type": "timeseries",
-      "title": "扣减结果构成：200 与实际拒绝",
-      "description": "POST /stock/deduct 的 200 覆盖「真扣了」与「幂等命中没动」两种，标签里写清楚；拒绝侧是六个 reason 之和。两条线反向时说明流量被挡在参数校验或库存上。",
+      "title": "扣减结果构成：真扣了 / 幂等命中 / 被拒绝",
+      "description": "三条线互不重叠：applied=true 真的改了库存，applied=false 撞幂等键没动，被拒绝是六个 reason 之和。三者相加就是全部请求，不需要再用 200 响应数去凑。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -360,10 +360,21 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(http_server_requests_seconds_count{uri=\"/stock/deduct\",status=\"200\",job=~\"$job\"}[5m]))",
-          "legendFormat": "200（生效或幂等命中）",
+          "expr": "sum(rate(athena_stock_deduct_applied_total{applied=\"true\",job=~\"$job\"}[5m]))",
+          "legendFormat": "真扣了",
           "range": true,
           "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "sum(rate(athena_stock_deduct_applied_total{applied=\"false\",job=~\"$job\"}[5m]))",
+          "legendFormat": "幂等命中（库存没动）",
+          "range": true,
+          "refId": "B"
         },
         {
           "datasource": {
@@ -374,7 +385,7 @@
           "expr": "sum(rate(athena_stock_deduct_rejected_total{job=~\"$job\"}[5m]))",
           "legendFormat": "被拒绝（全部原因）",
           "range": true,
-          "refId": "B"
+          "refId": "C"
         }
       ]
     },
@@ -382,7 +393,7 @@
       "id": 7,
       "type": "stat",
       "title": "库存扣减拒绝率",
-      "description": "拒绝 /（拒绝 + 200）。分母不含幂等重放之外的东西，所以它回答的是「有多少请求被挡回去」。>20% 说明调用方在发错参数或真没货，>50% 基本可以判定集成出了问题。",
+      "description": "拒绝 /（拒绝 + 真扣了）。分母里不含幂等重放——重复提交不算有效请求，把它算进成功会人为压低拒绝率。>20% 说明调用方在发错参数或真没货，>50% 基本可以判定集成出了问题。",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -443,7 +454,7 @@
             "uid": "prometheus"
           },
           "editorMode": "code",
-          "expr": "sum(rate(athena_stock_deduct_rejected_total{job=~\"$job\"}[5m])) / clamp_min(sum(rate(athena_stock_deduct_rejected_total{job=~\"$job\"}[5m])) + sum(rate(http_server_requests_seconds_count{uri=\"/stock/deduct\",status=\"200\",job=~\"$job\"}[5m])), 0.001)",
+          "expr": "sum(rate(athena_stock_deduct_rejected_total{job=~\"$job\"}[5m])) / clamp_min(sum(rate(athena_stock_deduct_rejected_total{job=~\"$job\"}[5m])) + sum(rate(athena_stock_deduct_applied_total{applied=\"true\",job=~\"$job\"}[5m])), 0.001)",
           "legendFormat": "拒绝率",
           "range": true,
           "refId": "A"

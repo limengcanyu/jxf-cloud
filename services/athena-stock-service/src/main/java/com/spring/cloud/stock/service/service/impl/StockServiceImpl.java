@@ -7,6 +7,7 @@ import com.spring.cloud.stock.service.entity.Stock;
 import com.spring.cloud.stock.service.entity.StockDeduct;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
+import com.spring.cloud.stock.service.metrics.StockDeductAppliedMetrics;
 import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
 import com.spring.cloud.stock.service.service.StockService;
 import com.baomidou.mybatisplus.core.conditions.query.QueryWrapper;
@@ -65,6 +66,9 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
     @Autowired
     private StockDeductRejectionMetrics rejectionMetrics;
 
+    @Autowired
+    private StockDeductAppliedMetrics appliedMetrics;
+
     @Transactional(rollbackFor = Exception.class)
     @Override
     public StockDeductResult deduct(StockDeductRequest request) {
@@ -93,6 +97,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
             StockDeduct recorded = findByDeductNo(deductNo);
             log.info("扣减幂等命中，未改动：deductNo={}, commodityCode={}, count={}",
                     deductNo, recorded.getCommodityCode(), recorded.getCount());
+            appliedMetrics.record(StockDeductAppliedMetrics.SKIPPED);
             return new StockDeductResult(deductNo, recorded.getCommodityCode(), recorded.getCount(),
                     remaining(recorded.getCommodityCode()), false);
         }
@@ -105,6 +110,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
             reject(HttpStatus.CONFLICT, StockDeductRejectionMetrics.INSUFFICIENT,
                     "库存不足，当前 " + current + "，需要 " + count);
         }
+        appliedMetrics.record(StockDeductAppliedMetrics.APPLIED);
         return new StockDeductResult(deductNo, code, count, remaining(code), true);
     }
 
