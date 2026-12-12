@@ -88,6 +88,13 @@ public class OutboxPatrolMetrics {
         failures.incrementAndGet();
     }
 
+    /**
+     * 上一轮巡检的读数快照，给管理端点用；不暴露内部字段。
+     */
+    public Snapshot snapshot() {
+        return new Snapshot(stalePending.get(), staleSending.get(), deadAgeSeconds.get(), failures.get());
+    }
+
     long stale(OutboxStatus status) {
         return status == OutboxStatus.SENDING ? staleSending.get() : stalePending.get();
     }
@@ -98,5 +105,11 @@ public class OutboxPatrolMetrics {
 
     double failures() {
         return failures.get();
+    }
+
+    /**
+     * 读数快照。{@code deadAgeSeconds} 没有死信时为 0；{@code failures} 是累计值。
+     */
+    public record Snapshot(long stalePending, long staleSending, long deadAgeSeconds, long failures) {
     }
 }

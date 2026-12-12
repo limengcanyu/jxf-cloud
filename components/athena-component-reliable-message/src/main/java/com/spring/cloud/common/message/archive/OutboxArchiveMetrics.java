@@ -42,6 +42,13 @@ public class OutboxArchiveMetrics {
         rows.set(Math.max(0L, count));
     }
 
+    /**
+     * 上一轮的读数快照，给管理端点用；不暴露内部字段。
+     */
+    public Snapshot snapshot() {
+        return new Snapshot(deleted.get(), failed.get(), rows.get());
+    }
+
     long deletedTotal() {
         return deleted.get();
     }
@@ -52,5 +59,11 @@ public class OutboxArchiveMetrics {
 
     long rows() {
         return rows.get();
+    }
+
+    /**
+     * 读数快照。{@code rows} 是上一轮归档后采样的行数，最多滞后一个 {@code interval}。
+     */
+    public record Snapshot(long deleted, long failed, long rows) {
     }
 }

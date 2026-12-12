@@ -69,6 +69,10 @@ class OutboxAdminHttpTest {
         assertTrue(response.body().contains("\"supported\":true"), response.body());
         assertTrue(response.body().contains("\"failed\":1"), response.body());
         assertTrue(response.body().contains("http-dead"), response.body());
+        assertTrue(response.body().contains("\"patrol\":{\"stalePending\":"),
+                "巡检默认开着，概览里应带巡检读数：" + response.body());
+        assertTrue(response.body().contains("\"archive\":null"),
+                "归档默认关，读数是 null 而不是 0：" + response.body());
         assertFalse(response.body().contains("SECRET"), "响应里不能出现 payload：" + response.body());
     }
 

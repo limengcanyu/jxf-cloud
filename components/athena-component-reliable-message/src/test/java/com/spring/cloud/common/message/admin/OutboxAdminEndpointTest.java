@@ -1,15 +1,18 @@
 package com.spring.cloud.common.message.admin;
 
 import com.spring.cloud.common.message.MySqlOutboxSupport;
+import com.spring.cloud.common.message.archive.OutboxArchiveMetrics;
 import com.spring.cloud.common.message.config.ReliableMessageProperties;
 import com.spring.cloud.common.message.core.OutboxDispatcher;
 import com.spring.cloud.common.message.model.OutboxMessage;
 import com.spring.cloud.common.message.model.OutboxStatus;
+import com.spring.cloud.common.message.patrol.OutboxPatrolMetrics;
 import com.spring.cloud.common.message.store.JdbcOutboxStore;
 import com.spring.cloud.common.message.transport.MessageSender;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.boot.actuate.endpoint.InvalidEndpointRequestException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
@@ -47,8 +50,33 @@ class OutboxAdminEndpointTest {
         outboxStore = new JdbcOutboxStore(jdbcTemplate, MySqlOutboxSupport.transactionTemplate(dataSource),
                 "athena_outbox_message");
         properties = new ReliableMessageProperties();
-        endpoint = new OutboxAdminEndpoint(outboxStore, properties);
+        endpoint = endpointOf(new DefaultListableBeanFactory());
         sent.set(0);
+    }
+
+    @Test
+    @DisplayName("巡检与归档都装配时，概览带上它们的读数快照")
+    void overviewCarriesReadingsWhenAssembled() {
+        DefaultListableBeanFactory factory = new DefaultListableBeanFactory();
+        factory.registerSingleton("outboxPatrolMetrics", new OutboxPatrolMetrics(null));
+        factory.registerSingleton("outboxArchiveMetrics", new OutboxArchiveMetrics());
+        OutboxAdminEndpoint withReadings = endpointOf(factory);
+
+        OutboxAdminEndpoint.Overview overview = withReadings.overview();
+
+        assertTrue(overview.supported(), "读数缺失不能把 supported 带成 false");
+        assertEquals(new OutboxPatrolMetrics.Snapshot(0, 0, 0, 0), overview.patrol());
+        assertEquals(new OutboxArchiveMetrics.Snapshot(0, 0, 0), overview.archive());
+    }
+
+    @Test
+    @DisplayName("巡检关掉、归档没开时读数为 null：不是 0，不能读成「没有滞留」「表是空的」")
+    void overviewHasNullReadingsWhenNeitherAssembled() {
+        OutboxAdminEndpoint.Overview overview = endpoint.overview();
+
+        assertTrue(overview.supported());
+        assertNull(overview.patrol());
+        assertNull(overview.archive());
     }
 
     @Test
@@ -133,13 +161,21 @@ class OutboxAdminEndpointTest {
     @Test
     @DisplayName("存储实现不支持时概览降级为 supported=false，而不是抛异常")
     void degradesWhenStoreDoesNotSupportAdmin() {
-        OutboxAdminEndpoint degraded = new OutboxAdminEndpoint(new BareStore(), properties);
+        OutboxAdminEndpoint degraded = new OutboxAdminEndpoint(new BareStore(), properties,
+                new DefaultListableBeanFactory().getBeanProvider(OutboxPatrolMetrics.class),
+                new DefaultListableBeanFactory().getBeanProvider(OutboxArchiveMetrics.class));
 
         OutboxAdminEndpoint.Overview overview = degraded.overview();
 
         assertFalse(overview.supported());
         assertEquals(0, overview.failed());
         assertTrue(overview.deadLetters().isEmpty());
+    }
+
+    private OutboxAdminEndpoint endpointOf(DefaultListableBeanFactory factory) {
+        return new OutboxAdminEndpoint(outboxStore, properties,
+                factory.getBeanProvider(OutboxPatrolMetrics.class),
+                factory.getBeanProvider(OutboxArchiveMetrics.class));
     }
 
     private MessageSender sender() {

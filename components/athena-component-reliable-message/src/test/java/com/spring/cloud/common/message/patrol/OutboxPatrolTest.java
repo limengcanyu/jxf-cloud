@@ -62,6 +62,8 @@ class OutboxPatrolTest {
 
         assertEquals(2, metrics.stale(OutboxStatus.PENDING));
         assertEquals(2.0, registry.get(OutboxPatrolMetrics.STALE_METRIC).tag("status", "pending").gauge().value());
+        assertEquals(new OutboxPatrolMetrics.Snapshot(2, 0, 0, 0), metrics.snapshot(),
+                "管理端点读的快照要和指标一致");
     }
 
     @Test

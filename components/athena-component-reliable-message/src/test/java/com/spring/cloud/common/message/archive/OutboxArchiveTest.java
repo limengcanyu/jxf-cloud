@@ -103,6 +103,8 @@ class OutboxArchiveTest {
         assertEquals(1.0, metrics.deletedTotal());
         assertEquals(1.0, metrics.rows(), "删完还剩一条窗口内的");
         assertEquals(0.0, metrics.failureTotal());
+        assertEquals(new OutboxArchiveMetrics.Snapshot(1, 0, 1), metrics.snapshot(),
+                "管理端点读的快照要和指标一致");
     }
 
     @Test

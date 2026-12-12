@@ -123,10 +123,16 @@ public class ReliableMessageAutoConfiguration {
     @ConditionalOnProperty(prefix = "athena.reliable-message.admin", name = "enabled", havingValue = "true")
     static class OutboxAdminConfiguration {
 
+        /**
+         * 巡检与归档读数用 {@link ObjectProvider} 取：两者都可以被关掉，
+         * 直接注入会让「打开 admin、关掉巡检」的服务启动失败。
+         */
         @Bean
         @ConditionalOnMissingBean
-        OutboxAdminEndpoint outboxAdminEndpoint(OutboxStore outboxStore, ReliableMessageProperties properties) {
-            return new OutboxAdminEndpoint(outboxStore, properties);
+        OutboxAdminEndpoint outboxAdminEndpoint(OutboxStore outboxStore, ReliableMessageProperties properties,
+                                                ObjectProvider<OutboxPatrolMetrics> patrolMetrics,
+                                                ObjectProvider<OutboxArchiveMetrics> archiveMetrics) {
+            return new OutboxAdminEndpoint(outboxStore, properties, patrolMetrics, archiveMetrics);
         }
     }
 

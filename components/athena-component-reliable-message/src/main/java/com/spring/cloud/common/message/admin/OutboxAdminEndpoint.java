@@ -1,10 +1,13 @@
 package com.spring.cloud.common.message.admin;
 
+import com.spring.cloud.common.message.archive.OutboxArchiveMetrics;
 import com.spring.cloud.common.message.config.ReliableMessageProperties;
 import com.spring.cloud.common.message.model.OutboxMessage;
 import com.spring.cloud.common.message.model.OutboxStatus;
+import com.spring.cloud.common.message.patrol.OutboxPatrolMetrics;
 import com.spring.cloud.common.message.store.OutboxStore;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.actuate.endpoint.InvalidEndpointRequestException;
 import org.springframework.boot.actuate.endpoint.annotation.Endpoint;
 import org.springframework.boot.actuate.endpoint.annotation.ReadOperation;
@@ -41,15 +44,32 @@ public class OutboxAdminEndpoint {
 
     private final ReliableMessageProperties properties;
 
-    public OutboxAdminEndpoint(OutboxStore outboxStore, ReliableMessageProperties properties) {
+    /**
+     * 巡检读数：巡检被关掉时为 {@code null}，概览里 {@code patrol} 就是 {@code null}。
+     */
+    private final ObjectProvider<OutboxPatrolMetrics> patrolMetrics;
+
+    /**
+     * 归档读数：归档默认关，没装时为 {@code null}。
+     */
+    private final ObjectProvider<OutboxArchiveMetrics> archiveMetrics;
+
+    public OutboxAdminEndpoint(OutboxStore outboxStore, ReliableMessageProperties properties,
+                               ObjectProvider<OutboxPatrolMetrics> patrolMetrics,
+                               ObjectProvider<OutboxArchiveMetrics> archiveMetrics) {
         this.outboxStore = outboxStore;
         this.properties = properties;
+        this.patrolMetrics = patrolMetrics;
+        this.archiveMetrics = archiveMetrics;
     }
 
     /**
-     * 概览：各状态计数 + 最近死信摘要。
+     * 概览：各状态计数 + 最近死信摘要 + 巡检与归档读数。
      * <p>
      * 存储实现不支持统计时返回 {@code supported=false}，而不是 500。
+     * <p>
+     * {@code patrol}、{@code archive} 为 {@code null} 表示对应组件没装配（巡检被关掉 / 归档没开），
+     * 不是「读数是 0」——这两件事必须能分清。读数是上一轮的快照，最多滞后一个 interval。
      */
     @ReadOperation
     public Overview overview() {
@@ -62,11 +82,15 @@ public class OutboxAdminEndpoint {
             log.debug("当前 OutboxStore 不支持死信管理：{}", e.getMessage());
             return Overview.unsupported();
         }
+        OutboxPatrolMetrics patrol = patrolMetrics.getIfAvailable();
+        OutboxArchiveMetrics archive = archiveMetrics.getIfAvailable();
         return new Overview(true,
                 counts.getOrDefault(OutboxStatus.PENDING, 0L),
                 counts.getOrDefault(OutboxStatus.SENDING, 0L),
                 counts.getOrDefault(OutboxStatus.SENT, 0L),
                 counts.getOrDefault(OutboxStatus.FAILED, 0L),
+                patrol == null ? null : patrol.snapshot(),
+                archive == null ? null : archive.snapshot(),
                 dead.stream().map(DeadLetter::of).toList());
     }
 
@@ -115,16 +139,18 @@ public class OutboxAdminEndpoint {
     }
 
     /**
-     * 概览响应。{@code supported=false} 表示当前存储实现没实现统计与重投。
+     * 概览响应。{@code supported=false} 表示当前存储实现没实现统计与重投；
+     * {@code patrol}/{@code archive} 为 {@code null} 表示对应组件没装配。
      */
     public record Overview(boolean supported, long pending, long sending, long sent, long failed,
+                           OutboxPatrolMetrics.Snapshot patrol, OutboxArchiveMetrics.Snapshot archive,
                            List<DeadLetter> deadLetters) {
 
         /**
          * 存储实现不支持时的占位响应。
          */
         public static Overview unsupported() {
-            return new Overview(false, 0, 0, 0, 0, List.of());
+            return new Overview(false, 0, 0, 0, 0, null, null, List.of());
         }
     }
 
