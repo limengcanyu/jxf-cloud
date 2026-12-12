@@ -30,6 +30,20 @@ class GatewayRouteTimeoutConfigTest {
             "point-service", 10_000,
             "user-service", 3_000);
 
+    /**
+     * 连接超时按链路长度分两档：跨服务的 2s，单表服务 1s。RT 短的服务不该在握手上等更久。
+     */
+    private static final Map<String, Integer> EXPECTED_CONNECT = Map.of(
+            "order-service", 2_000,
+            "stock-service", 1_000,
+            "point-service", 2_000,
+            "user-service", 1_000);
+
+    /**
+     * 全局兜底：不写 metadata 的路由不能让 Reactor Netty 默认的 30s 生效。
+     */
+    private static final int EXPECTED_GLOBAL_CONNECT = 3_000;
+
     @Test
     @DisplayName("四条路由都显式配了 metadata.response-timeout，值符合约定")
     void everyRouteDeclaresResponseTimeout() throws IOException {
@@ -59,6 +73,36 @@ class GatewayRouteTimeoutConfigTest {
 
         assertEquals("10s", String.valueOf(httpclient.get("response-timeout")),
                 "没有 metadata 的路由要退回全局值，这条不能删");
+    }
+
+    @Test
+    @DisplayName("四条路由都显式配了 metadata.connect-timeout，且不比全局值更宽")
+    void everyRouteDeclaresConnectTimeout() throws IOException {
+        int global = globalConnectTimeout();
+        for (Map<String, Object> route : routes()) {
+            String id = String.valueOf(route.get("id"));
+            Object connect = metadata(route).get("connect-timeout");
+            assertNotNull(connect, id + " 没配 metadata.connect-timeout，会退回全局值");
+            int millis = Integer.parseInt(String.valueOf(connect));
+            assertEquals(EXPECTED_CONNECT.get(id), millis, id + " 的连接超时值和设计文档不一致");
+            assertTrue(millis <= global, id + " 的连接超时比全局值还宽，等于没收紧");
+        }
+    }
+
+    @Test
+    @DisplayName("全局连接超时仍是 3s：不写 metadata 的路由要退回它，不能落到 30s 默认值")
+    void globalConnectTimeoutStaysAsFallback() throws IOException {
+        assertEquals(EXPECTED_GLOBAL_CONNECT, globalConnectTimeout(),
+                "没有它，声明了 3s 响应超时的路由在握手阶段还要等满 30s");
+    }
+
+    private static int globalConnectTimeout() throws IOException {
+        Map<String, Object> root = load();
+        Map<String, Object> gateway = map(map(map(root, "spring"), "cloud"), "gateway");
+        Map<String, Object> httpclient = map(map(map(gateway, "server"), "webflux"), "httpclient");
+        Object value = httpclient.get("connect-timeout");
+        assertNotNull(value, "httpclient.connect-timeout 不能删");
+        return Integer.parseInt(String.valueOf(value));
     }
 
     @SuppressWarnings("unchecked")

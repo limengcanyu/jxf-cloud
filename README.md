@@ -136,7 +136,7 @@ spring:
 
 免鉴权路径通过 `gateway.auth.whitelist` 配置，默认包含 `/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`。名单只增不减是安全风险（命中白名单等于不校验 token），所以每条命中都计到 `athena.gateway.auth.whitelisted{pattern=<配置项>}`：标签值是配置项本身、不是请求路径（否则 series 无界），OPTIONS 预检不计。跑一段时间后没有任何增量的条目就是死配置，可以删掉；默认名单本身也被 `GatewayAuthWhitelistConfigTest` 约束成「不许有 `/**`、不许出现业务前缀、不许被 yml 覆盖」。
 
-网关路由统一写在 `platform/athena-gateway/src/main/resources/application.yml`（order、stock、point、user 四条，`lb://` 走服务发现），dev / k8s 两个 profile 只保留注册中心地址等差异项，不再各自声明路由；路由**不剥路径前缀**，`/point/lot` 原样转给下游的 `/point` 映射。Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。下游连不上（`ConnectException`、找不到实例）统一转 503「下游服务不可用，请稍后重试」，等不到响应（超过 `response-timeout`，默认 10s）转 504「下游服务响应超时，请稍后重试」，下游自己返回的 4xx/5xx 原样透传；两种转换分别计 `athena.gateway.downstream.failure{type=unavailable|timeout, route=<路由 id>}`（路由匹配前就失败的记 `route=unknown`），日志里带 route 与 path 便于定位。超时按路由收紧：stock、user 两条 3 秒（单表单行操作），order、point 两条保持 10 秒（下单含两次 Feign 与 Seata 分支事务、积分对账是全表扫描），用 `metadata.response-timeout`（毫秒）声明，没写的路由退回全局 10 秒兜底。
+网关路由统一写在 `platform/athena-gateway/src/main/resources/application.yml`（order、stock、point、user 四条，`lb://` 走服务发现），dev / k8s 两个 profile 只保留注册中心地址等差异项，不再各自声明路由；路由**不剥路径前缀**，`/point/lot` 原样转给下游的 `/point` 映射。Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。下游连不上（`ConnectException`、找不到实例）统一转 503「下游服务不可用，请稍后重试」，等不到响应（超过 `response-timeout`，默认 10s）转 504「下游服务响应超时，请稍后重试」，下游自己返回的 4xx/5xx 原样透传；两种转换分别计 `athena.gateway.downstream.failure{type=unavailable|timeout, route=<路由 id>}`（路由匹配前就失败的记 `route=unknown`），日志里带 route 与 path 便于定位。超时按路由收紧：stock、user 两条 3 秒（单表单行操作），order、point 两条保持 10 秒（下单含两次 Feign 与 Seata 分支事务、积分对账是全表扫描），用 `metadata.response-timeout`（毫秒）声明，没写的路由退回全局 10 秒兜底。**连接超时也按路由收紧**：`metadata.connect-timeout`（毫秒）order/point 2000、stock/user 1000，全局 `httpclient.connect-timeout=3000` 兜底——Reactor Netty 默认 30 秒，实例网络半瘫（SYN 有去无回）时会把声明了 3 秒超时的路由拖到 30 秒才失败，这是「配了 3 秒却挂半分钟」的根因。
 
 生成 RSA 密钥（Base64 后写入环境变量，注意去掉换行）：
 
@@ -212,7 +212,7 @@ http://localhost:8081/actuator/prometheus
 
 覆盖范围：四个业务服务通过 `athena-service-parent` 继承，网关与 Eureka 单独声明，`athena-alert-service` 在自身 pom 里声明（它不继承 `athena-service-parent`）。`athena-admin-server` 只暴露 `health`、`info`，作为监控面板本身不需要被 Prometheus 抓取。
 
-网关另有一个只读诊断端点 `/actuator/gateway-routes`（bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关）：逐路由给出**实际生效的超时**（`timeoutMillis` + `timeoutSource`：`metadata` 表示被 `metadata.response-timeout` 覆盖、`global` 表示退回全局兜底、`none` 表示不设超时）、`lb://` 服务名与注册中心里的实例数；查实例数失败只降级成 `instanceCount=null` + `instanceError`，端点不会因此 500。它会把内网服务名和实例数摊开，所以**没有**进默认的 `management.endpoints.web.exposure.include`——排障时在网关配置里显式加上 `gateway-routes` 再重启，用完记得撤掉。
+网关另有一个只读诊断端点 `/actuator/gateway-routes`（bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关）：逐路由给出**实际生效的两个超时**——响应超时 `timeoutMillis` + `timeoutSource`、连接超时 `connectTimeoutMillis` + `connectTimeoutSource`（来源含义相同，连接超时里 `0` 表示明确不设超时），顶层另有 `globalTimeoutMillis` / `globalConnectTimeoutMillis`；「连不上」和「连上了不返回」是两类故障，必须分开看、`lb://` 服务名与注册中心里的实例数；查实例数失败只降级成 `instanceCount=null` + `instanceError`，端点不会因此 500。它会把内网服务名和实例数摊开，所以**没有**进默认的 `management.endpoints.web.exposure.include`——排障时在网关配置里显式加上 `gateway-routes` 再重启，用完记得撤掉。
 
 `/actuator/shutdown` 默认关闭。如果确实需要远程停机，必须在目标服务的配置里单独打开，并且不要把它放进网关的免鉴权白名单。
 

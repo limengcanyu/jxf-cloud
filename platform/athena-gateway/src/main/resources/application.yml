@@ -32,6 +32,9 @@ spring:
           # 没写 metadata 的路由退回这里；超时后由 DownstreamFailureFilter 统一转成 504
           httpclient:
             response-timeout: 10s
+            # TCP 握手时限：Reactor Netty 默认 30s，实例网络半瘫（SYN 有去无回）时会把
+            # 声明了 3s 超时的路由拖到 30s 才失败。per-route 用 metadata.connect-timeout（毫秒）收紧
+            connect-timeout: 3000
           discovery:
             locator:
               lower-case-service-id: true
@@ -47,6 +50,8 @@ spring:
                 # 显式写 10s 而不是省略：placeOrder 含库存+积分两次 Feign 与 Seata 分支事务，
                 # 这里是刻意保持宽值，不是漏配
                 response-timeout: 10000
+                # 握手不该比业务响应还慢：订单链路跨两个服务，留 2s
+                connect-timeout: 2000
             - id: stock-service
               uri: lb://spring-cloud-stock-service
               predicates:
@@ -54,6 +59,8 @@ spring:
               metadata:
                 # 单表单行操作，3s 没回就是故障，没必要拖满全局 10s 占着连接
                 response-timeout: 3000
+                # 同机房单表服务，1s 连不上就是那台实例有问题，交给负载均衡换一台
+                connect-timeout: 1000
             - id: point-service
               uri: lb://spring-cloud-point-service
               predicates:
@@ -61,6 +68,8 @@ spring:
               metadata:
                 # /point/reconcile 是全表扫描、/point/backfill 是回填 Job，收紧会误杀
                 response-timeout: 10000
+                # 慢在查询不在握手，连接超时不必跟着放宽
+                connect-timeout: 2000
             - id: user-service
               uri: lb://spring-cloud-user-service
               predicates:
@@ -68,6 +77,7 @@ spring:
               metadata:
                 # 登录 = 一次用户查询 + JWT 签名，毫秒级
                 response-timeout: 3000
+                connect-timeout: 1000
 
 # 网关层限流：按「用户优先、IP 兜底」的维度扣 Redis 令牌桶
 athena:

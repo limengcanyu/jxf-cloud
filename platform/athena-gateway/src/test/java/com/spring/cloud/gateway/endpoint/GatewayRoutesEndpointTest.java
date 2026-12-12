@@ -31,10 +31,17 @@ class GatewayRoutesEndpointTest {
     private static final String SERVICE = "spring-cloud-order-service";
 
     private static Route route(String id, String uri, Object responseTimeout) {
+        return route(id, uri, responseTimeout, null);
+    }
+
+    private static Route route(String id, String uri, Object responseTimeout, Object connectTimeout) {
         // Route.Builder.build() 要求有 predicate，这里给一个永远匹配的
         Route.AsyncBuilder builder = Route.async().id(id).uri(URI.create(uri)).predicate(exchange -> true);
         if (responseTimeout != null) {
             builder.metadata("response-timeout", responseTimeout);
+        }
+        if (connectTimeout != null) {
+            builder.metadata("connect-timeout", connectTimeout);
         }
         return builder.build();
     }
@@ -51,6 +58,7 @@ class GatewayRoutesEndpointTest {
         }
         HttpClientProperties properties = new HttpClientProperties();
         properties.setResponseTimeout(Duration.ofMillis(globalMs));
+        properties.setConnectTimeout((int) globalMs / 4);
         return new GatewayRoutesEndpoint(locator(routes.toArray(new Route[0])),
                 factory.getBeanProvider(ReactiveDiscoveryClient.class), properties);
     }
@@ -204,6 +212,61 @@ class GatewayRoutesEndpointTest {
         assertThat(view).isNotNull();
         assertThat(view.routes()).extracting(GatewayRoutesEndpoint.RouteView::id)
                 .containsExactly("order-service", "stock-service");
+    }
+
+    @Test
+    @DisplayName("连接超时：metadata 有值就用它，来源标 metadata")
+    void connectTimeoutFromMetadata() {
+        GatewayRoutesEndpoint.RoutesView view = endpoint(
+                List.of(route("stock-service", "lb://" + SERVICE, 3000, 1000)), discovery(List.of()), 10000)
+                .routes().block();
+
+        assertThat(view).isNotNull();
+        assertThat(view.globalConnectTimeoutMillis()).isEqualTo(2500);
+        assertThat(view.routes()).singleElement().satisfies(route -> {
+            assertThat(route.connectTimeoutMillis()).isEqualTo(1000);
+            assertThat(route.connectTimeoutSource()).isEqualTo("metadata");
+        });
+    }
+
+    @Test
+    @DisplayName("连接超时：没写 metadata 时回退全局值")
+    void connectTimeoutFallsBackToGlobal() {
+        GatewayRoutesEndpoint.RoutesView view = endpoint(
+                List.of(route("legacy-report", "http://report.internal:8080", null)), null, 10000).routes().block();
+
+        assertThat(view).isNotNull();
+        assertThat(view.routes()).singleElement().satisfies(route ->
+                assertThat(route.connectTimeoutSource()).isEqualTo("global"));
+    }
+
+    @Test
+    @DisplayName("连接超时：负数与非法值等于不设超时（0），不回退全局")
+    void connectTimeoutNegativeOrGarbageMeansDisabled() {
+        GatewayRoutesEndpoint.RoutesView view = endpoint(
+                List.of(route("long-poll", "lb://" + SERVICE, null, -1),
+                        route("typo", "lb://" + SERVICE, null, "1s")),
+                discovery(List.of()), 10000).routes().block();
+
+        assertThat(view).isNotNull();
+        assertThat(view.routes()).hasSize(2).allSatisfy(route -> {
+            assertThat(route.connectTimeoutMillis()).isZero();
+            assertThat(route.connectTimeoutSource()).isEqualTo("metadata");
+        });
+    }
+
+    @Test
+    @DisplayName("连接超时与响应超时互不影响：只配一个时另一个照常回退")
+    void connectAndResponseTimeoutAreIndependent() {
+        GatewayRoutesEndpoint.RoutesView view = endpoint(
+                List.of(route("only-connect", "lb://" + SERVICE, null, 800)), discovery(List.of()), 10000)
+                .routes().block();
+
+        assertThat(view).isNotNull();
+        assertThat(view.routes()).singleElement().satisfies(route -> {
+            assertThat(route.connectTimeoutMillis()).isEqualTo(800);
+            assertThat(route.timeoutSource()).isEqualTo("global");
+        });
     }
 
     @Test
