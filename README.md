@@ -134,7 +134,7 @@ spring:
 
 返回 `data.token`，后续请求把 token 放入请求头 `token`（不加 Bearer 前缀）。网关 `AuthGlobalFilter` 校验签名后，用 token 中的 `tenantId/companyId/userId` 覆盖同名请求头，并写入 `verifySignature=succed`；校验失败返回 401 与 `{"code":"401","message":"..."}`。
 
-免鉴权路径通过 `gateway.auth.whitelist` 配置，默认包含 `/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`。
+免鉴权路径通过 `gateway.auth.whitelist` 配置，默认包含 `/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`。名单只增不减是安全风险（命中白名单等于不校验 token），所以每条命中都计到 `athena.gateway.auth.whitelisted{pattern=<配置项>}`：标签值是配置项本身、不是请求路径（否则 series 无界），OPTIONS 预检不计。跑一段时间后没有任何增量的条目就是死配置，可以删掉；默认名单本身也被 `GatewayAuthWhitelistConfigTest` 约束成「不许有 `/**`、不许出现业务前缀、不许被 yml 覆盖」。
 
 网关路由统一写在 `platform/athena-gateway/src/main/resources/application.yml`（order、stock、point、user 四条，`lb://` 走服务发现），dev / k8s 两个 profile 只保留注册中心地址等差异项，不再各自声明路由；路由**不剥路径前缀**，`/point/lot` 原样转给下游的 `/point` 映射。Spring Cloud 2025.1 起属性前缀为 `spring.cloud.gateway.server.webflux.routes`；网关直接返回的错误响应体与服务端一致，都是 `Result` 结构（`code` 为字符串状态码，`message` 为提示语）。下游连不上（`ConnectException`、找不到实例）统一转 503「下游服务不可用，请稍后重试」，等不到响应（超过 `response-timeout`，默认 10s）转 504「下游服务响应超时，请稍后重试」，下游自己返回的 4xx/5xx 原样透传；两种转换分别计 `athena.gateway.downstream.failure{type=unavailable|timeout, route=<路由 id>}`（路由匹配前就失败的记 `route=unknown`），日志里带 route 与 path 便于定位。超时按路由收紧：stock、user 两条 3 秒（单表单行操作），order、point 两条保持 10 秒（下单含两次 Feign 与 Seata 分支事务、积分对账是全表扫描），用 `metadata.response-timeout`（毫秒）声明，没写的路由退回全局 10 秒兜底。
 

@@ -95,6 +95,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `OrderRequestIdempotentIntegrationTest`（athena-order-service）验的是入口幂等本身：Testcontainers 起 `mysql:8.4`（`order.sql`），JDK `HttpServer` 冒充库存服务并记录命中次数与请求体，`@SpringBootTest(RANDOM_PORT)` 全程走真实 HTTP。六组用例：首次下单回复订单视图、`order_request` 的 `order_id` 已回填、桩上 `deductNo=order-<id>`；同号重发 `duplicated=true` 且 `orderId` 不变、订单数与桩命中数都不涨；两个线程 `CyclicBarrier` 同时提交同一个号，两个请求都 200 但只落一笔订单、只扣一次库存（撞唯一键那个走重放分支）；库存返回 409 时下单 503 且**订单表与占号表都为空**，恢复后同号能重新下成（占号行随事务回滚，号不会被烧掉）；参数矩阵 `requestNo` 缺失/空白/65 字符、`userId` 空白、`count=0` 一律 400 且不落任何行、不打下游；老 `GET /order/placeOrder` 返回 405。有效性实测：把 `claim` 的撞键分支改成 `return true`（关闭幂等），重发与并发两个用例变红（`第二次必须是幂等重放 ==> expected: <true> but was: <false>`、`expected: <1> but was: <2>`）。
 
+`AuthGlobalFilterTest`（athena-gateway）用 `MockServerWebExchange` 不起容器，7 例覆盖鉴权过滤器的全部分支：缺 token/无效 token 各 401、claims 覆盖伪造身份头、白名单放行；新增三例钉住白名单计数——命中 `/actuator/**` 时标签是**配置项**而不是请求路径（并显式断言不存在以 `/actuator/health/readiness` 为标签的 series，防止请求路径这种无界基数进指标）、同一配置项命中三次累加到 3 且只有一条 series、OPTIONS 预检放行但不产生任何 series（预检频繁且与名单条目无关，算进去「死配置」判断就失效了）。有效性实测：删掉 `recordWhitelisted` 调用，两例变红（`expected: <1.0> but was: <0.0>`）。
+
+`GatewayAuthWhitelistConfigTest`（athena-gateway）守住白名单的静态面：默认名单里不许有 `/**` 或 `/`（等于关掉整个网关鉴权）、不许出现 `/order/**`、`/stock/**`、`/point/**`、`/user/**` 这类业务前缀（要放开就该精确到 `/user/login`），并且 `application.yml` 与 `deploy/kubernetes/10-config.yaml` 都不许覆盖 `gateway.auth.whitelist`（有覆盖就等于代码里看不出生产实际名单）。有效性实测：往默认名单加一条 `/order/**`，`defaultWhitelistHasNoBusinessPrefix` 变红。
+
 `GatewayRouteTimeoutIntegrationTest`（athena-gateway）用两条指向同一个「睡 800ms」桩的路由验 per-route 超时：带 `metadata.response-timeout=300` 的路由在 300ms 就 504，且断言耗时 < 800ms（若 per-route 没生效，它会等桩返回、变 200）；不带 metadata 的路由在全局 `response-timeout=5s` 下正常返回 200，证明收紧没污染别的路由；超时计数落在 `route=fast-api` 上。
 
 `GatewayRouteTimeoutConfigTest`（athena-gateway）读 `application.yml` 守护配置：四条路由都必须有 `metadata.response-timeout`（漏配只会静默退回全局 10s）、值须与设计口径一致（stock/user 3000、order/point 10000）、不得小于 1000ms，且全局 `httpclient.response-timeout=10s` 兜底仍在。有效性实测：删掉 stock 路由的 metadata，`everyRouteDeclaresResponseTimeout` 变红（`stock-service 没配 metadata.response-timeout，会静默退回全局值`）。

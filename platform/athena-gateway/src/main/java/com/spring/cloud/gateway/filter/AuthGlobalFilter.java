@@ -4,6 +4,7 @@ import com.spring.cloud.common.constant.RequestConst;
 import com.spring.cloud.common.constant.TokenConst;
 import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.gateway.config.AuthProperties;
+import com.spring.cloud.gateway.support.AuthWhitelistMetrics;
 import com.spring.cloud.gateway.support.TokenVerifier;
 import com.spring.cloud.gateway.util.ServerHttpUtil;
 import io.jsonwebtoken.Claims;
@@ -38,11 +39,20 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
 
     private final TokenVerifier tokenVerifier;
 
+    private final AuthWhitelistMetrics whitelistMetrics;
+
     @Override
     public Mono<Void> filter(ServerWebExchange exchange, GatewayFilterChain chain) {
         ServerHttpRequest request = exchange.getRequest();
 
-        if (HttpMethod.OPTIONS.equals(request.getMethod()) || isWhitelisted(request.getURI().getPath())) {
+        // CORS 预检不走白名单判断，也不计数：它频繁且与名单条目无关，算进去会让「死配置」判断失效
+        if (HttpMethod.OPTIONS.equals(request.getMethod())) {
+            return chain.filter(exchange);
+        }
+
+        String whitelistedPattern = whitelistPattern(request.getURI().getPath());
+        if (whitelistedPattern != null) {
+            whitelistMetrics.recordWhitelisted(whitelistedPattern);
             return chain.filter(exchange);
         }
 
@@ -91,8 +101,16 @@ public class AuthGlobalFilter implements GlobalFilter, Ordered {
         }
     }
 
-    private boolean isWhitelisted(String path) {
-        return authProperties.getWhitelist().stream().anyMatch(pattern -> PATH_MATCHER.match(pattern, path));
+    /**
+     * 返回命中的白名单配置项（而不是请求路径），没有命中返回 {@code null}。
+     * <p>
+     * 计数用的就是这里算出来的配置项：判断与计数共用同一次匹配，不会出现两套规则。
+     */
+    private String whitelistPattern(String path) {
+        return authProperties.getWhitelist().stream()
+                .filter(pattern -> PATH_MATCHER.match(pattern, path))
+                .findFirst()
+                .orElse(null);
     }
 
     private Mono<Void> reject(ServerWebExchange exchange, HttpStatus status, String message) {
