@@ -1,0 +1,73 @@
+# 库存不足两端对账告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/rejection-cross-check.test.yml
+# 三组用例分别覆盖：两侧一致、订单多库存无、反向多（故意不报）。
+rule_files:
+  - ../rules/athena-rejection-cross-check.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 两侧都是 0.5 次/秒（每分钟 30 次）：不应告警
+  - interval: 1m
+    input_series:
+      - series: 'athena_order_request_rejected_total{reason="stock-insufficient",job="order-service"}'
+        values: '0+30x20'
+      - series: 'athena_stock_deduct_rejected_total{reason="insufficient",job="stock-service"}'
+        values: '0+30x20'
+    promql_expr_test:
+      - expr: athena:order_stock_insufficient:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'athena:order_stock_insufficient:rate5m'
+            value: 0.5
+      - expr: athena:stock_insufficient:rate5m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'athena:stock_insufficient:rate5m'
+            value: 0.5
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: AthenaStockInsufficientNotMatching
+        exp_alerts: []
+
+  # 2. 订单 0.5 次/秒、库存侧恒为 0：一条 insufficient 都没记下来，10 分钟后必须告警
+  - interval: 1m
+    input_series:
+      - series: 'athena_order_request_rejected_total{reason="stock-insufficient",job="order-service"}'
+        values: '0+30x25'
+      - series: 'athena_stock_deduct_rejected_total{reason="insufficient",job="stock-service"}'
+        values: '0+0x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaStockInsufficientNotMatching
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "订单说库存不足，库存服务却没记录"
+              description: "最近 5 分钟订单侧 stock-insufficient 比库存侧 insufficient 每秒多 0.5 次；说明有一批请求没到库存服务（网关 503/504、熔断降级或连接池打满）。对照 athena_gateway_downstream_failure_total 与订单日志里的「下游服务已熔断/暂不可用」定位"
+
+  # 3. 库存侧 series 完全不存在（服务没起过/指标从未建出来）：也按 0 处理并告警
+  - interval: 1m
+    input_series:
+      - series: 'athena_order_request_rejected_total{reason="stock-insufficient",job="order-service"}'
+        values: '0+30x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaStockInsufficientNotMatching
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "订单说库存不足，库存服务却没记录"
+              description: "最近 5 分钟订单侧 stock-insufficient 比库存侧 insufficient 每秒多 0.5 次；说明有一批请求没到库存服务（网关 503/504、熔断降级或连接池打满）。对照 athena_gateway_downstream_failure_total 与订单日志里的「下游服务已熔断/暂不可用」定位"
+
+  # 4. 反向：库存侧多、订单侧没有（别人直接打库存）。这是别人的事，故意不告警
+  - interval: 1m
+    input_series:
+      - series: 'athena_stock_deduct_rejected_total{reason="insufficient",job="stock-service"}'
+        values: '0+60x25'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaStockInsufficientNotMatching
+        exp_alerts: []

@@ -280,6 +280,30 @@ print("[monitoring] OK")
 PY
 }
 
+check_prometheus() {
+  local dir="$ROOT_DIR/deploy/monitoring/prometheus"
+  [ -d "$dir" ] || return 0
+  if ! command -v promtool >/dev/null 2>&1; then
+    echo "[prometheus] PATH 上没有 promtool，跳过规则与用例校验（手动：docker run --rm -v \"$dir:/p:ro\" --entrypoint promtool prom/prometheus:v3.5.0 check config /p/prometheus.yml）"
+    return 0
+  fi
+  if ! promtool check config "$dir/prometheus.yml" >"$LOG.prometheus" 2>&1; then
+    echo "[prometheus] FAILED 规则语法"
+    grep -E "FAILED|error" "$LOG.prometheus" | head -10
+    return 1
+  fi
+  if compgen -G "$dir/tests/*.test.yml" >/dev/null; then
+    if ! promtool test rules "$dir"/tests/*.test.yml >"$LOG.prometheus.test" 2>&1; then
+      echo "[prometheus] FAILED 规则用例"
+      grep -A3 "FAILED:" "$LOG.prometheus.test" | head -20
+      return 1
+    fi
+    echo "[prometheus] 规则文件 $(grep -c 'SUCCESS: ' "$LOG.prometheus") 个，用例 $(grep -hc '^  - interval:' "$dir"/tests/*.test.yml | awk '{s+=$1} END {print s+0}') 段 OK"
+    return 0
+  fi
+  echo "[prometheus] 规则文件 $(grep -c 'SUCCESS: ' "$LOG.prometheus") 个 OK（没有用例文件）"
+}
+
 STATUS=0
 if [ "$K8S_ONLY" -eq 0 ]; then
   echo "== athena 回归验证 =="
@@ -318,6 +342,7 @@ if [ "$K8S_ONLY" -eq 0 ]; then
 fi
 
 check_monitoring || STATUS=1
+check_prometheus || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1
 
 if [ "$RUN_K8S" -eq 0 ]; then

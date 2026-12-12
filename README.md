@@ -231,6 +231,7 @@ docker compose up -d
 - 库存拒绝原因：`athena_stock_deduct_rejected_total{reason=…}`，六个 reason 见上；与订单侧 `athena_order_request_rejected_total{reason="stock-insufficient"}` 是同一件事的两端，上面那块看板已把两组放在一起对比。
 - 消费积压：`athena_kafka_consumer_lag{group,topic,partition}`、`athena_kafka_consumer_members{group}`、`athena_kafka_consumer_collect_success`，由 `ConsumerLagMonitor` 用 `AdminClient` 定时采「已提交 offset vs 分区最新 offset」；只在打开 `athena.reliable-message.kafka.lag.enabled=true` 后出现（默认关），告警规则见 `deploy/monitoring/prometheus/rules/athena-kafka-lag.yml`（有积压且无消费者 / 积压过高 / 采集失败）。上面那组指标讲「处理得对不对」，这组讲「有没有在落后」。
 - 积分过期指标：`athena_point_expire_expired_total`（已过期积分总量）与 `athena_point_expire_failed_total`（失败批次数），只在打开 `athena.point.expiry.enabled=true` 后出现；失败批次的账已不平，由上面的对账告警兜住。
+- 两端对账告警：`AthenaStockInsufficientNotMatching`（`rules/athena-rejection-cross-check.yml`）比较订单侧 `athena:order_stock_insufficient:rate5m` 与库存侧 `athena:stock_insufficient:rate5m`，差值持续 10 分钟超过 0.2 次/秒就报——订单说没货、库存侧却没记录，说明请求没走到库存服务（网关 503/504、熔断降级）。反向差不报（库存可能被别的调用方直接打）。
 - 告警：在 Grafana 里建 alert rule，Webhook 指向 `http://host.docker.internal:8085/alertByGrafana`，由 `athena-alert-service` 接收并记录。
 
 `athena-point-service` 是 `order.created` 的账务消费者：按订单金额（每 1 元 1 分，向下取整）给下单用户加积分，账户维度是 `userId`。它需要执行 `docs/sql/point.sql`（积分账户 + 流水 + 调账审计 + 批次，流水上的 `uk_message_id` 是比去重表更长久的幂等键）与 `docs/sql/reliable-message.sql`。`placePoint` 演示接口仍走同步 Feign、按 `pointCode` 记账，两条路径账户不重叠。

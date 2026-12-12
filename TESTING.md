@@ -35,7 +35,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 ### 回归验证脚本
 
-`scripts/verify.sh` 把「全量构建 + 全部用例 + 面板校验 + 清单校验」合成一条命令，失败时只打印失败的模块与用例，不刷整份日志。
+`scripts/verify.sh` 把「全量构建 + 全部用例 + 面板校验 + 规则校验 + 清单校验」合成一条命令，失败时只打印失败的模块与用例，不刷整份日志。
 
 ```bash
 ./scripts/verify.sh                            # 全量 clean install，成功后打印各模块用例数
@@ -49,6 +49,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 - **改了共享模块必须跑全量或带 `-am`**。`mvn -pl :athena-point-service test` 解析的是本地仓库里已安装的 `athena-common-web` jar，改源码后单跑该模块读不到新配置。
 - 脚本按 `-pl :xxx -am` 构建，因此 `-m` 模式也会先安装被依赖的公共模块。
 - 面板校验（`[monitoring]`）解析 `deploy/monitoring/grafana/provisioning/dashboards/*.json`：JSON 合法性、uid 是否重复、每个查询里的 `athena_*` 指标能否在 Java 源码的指标常量里找到（`_total`/`_seconds`/`_count` 后缀会对齐）、面板引用的数据源 uid 是否在 provisioning 里声明。指标改名而忘了改面板时，这里会直接报出来，不用等 Grafana 上看到空图。
+- 规则校验（`[prometheus]`）：`promtool` 在 PATH 上时跑 `check config`（13 个规则文件）与 `test rules`（`deploy/monitoring/prometheus/tests/*.test.yml`，目前 4 段用例覆盖两端对账告警的「一致/订单多/库存无/反向多」）；没装 promtool 时打印 docker 兜底命令后跳过，不静默放过——CI 里装一个 promtool 就能拦住规则写错。
 - 清单校验优先用 `kubectl apply --dry-run=server`；集群不可达时退化为结构校验（Deployment 三段探针是否齐全、`timeoutSeconds` 是否过小、探针端口是否在 `containerPort` 中、`terminationGracePeriodSeconds` 是否大于停机窗口）。**结构校验不能替代 API Server 的 schema 校验**，有集群时仍应跑一次真 dry-run。
 
 ### 集成测试
