@@ -191,6 +191,95 @@ print("[k8s] OK")
 PY
 }
 
+check_monitoring() {
+  local dir="$ROOT_DIR/deploy/monitoring"
+  [ -d "$dir" ] || return 0
+  python3 - "$ROOT_DIR" "$dir" <<'PY'
+import glob
+import json
+import os
+import re
+import sys
+
+root, monitoring = sys.argv[1], sys.argv[2]
+errors = []
+
+# 1. Java 里声明过的指标名（点分）→ Prometheus 下划线形式
+declared = set()
+for path in glob.glob(os.path.join(root, "**", "*.java"), recursive=True):
+    if os.path.sep + "target" + os.path.sep in path:
+        continue
+    with open(path, encoding="utf-8") as handle:
+        for match in re.finditer(r'"(athena\.[a-z0-9.\-]+)"', handle.read()):
+            declared.add(match.group(1).replace(".", "_").replace("-", "_"))
+
+# 不是我们自己的常量：Spring/Micrometer 自动提供
+external = {"http_server_requests_seconds_count", "up"}
+
+# 2. 数据源 uid
+datasource_file = os.path.join(monitoring, "grafana", "provisioning", "datasources", "prometheus.yml")
+uids = set()
+if os.path.exists(datasource_file):
+    with open(datasource_file, encoding="utf-8") as handle:
+        uids = set(re.findall(r"^\s*uid:\s*(\S+)", handle.read(), re.M))
+else:
+    errors.append("缺少 provisioning/datasources/prometheus.yml")
+
+# 3. 逐块 dashboard
+dashboards = sorted(glob.glob(os.path.join(monitoring, "grafana", "provisioning", "dashboards") + "/**/*.json",
+                              recursive=True))
+seen_uids = {}
+for path in dashboards:
+    name = os.path.basename(path)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            dash = json.load(handle)
+    except ValueError as ex:
+        errors.append("%s: 不是合法 JSON（%s）" % (name, ex))
+        continue
+    uid = dash.get("uid")
+    if not uid:
+        errors.append("%s: 缺 uid，provisioning 会每次重建一份" % name)
+    elif uid in seen_uids:
+        errors.append("%s: uid 与 %s 重复（%s）" % (name, seen_uids[uid], uid))
+    else:
+        seen_uids[uid] = name
+    if not dash.get("title"):
+        errors.append("%s: 缺 title" % name)
+
+    for panel in dash.get("panels", []):
+        title = panel.get("title") or panel.get("type")
+        if "gridPos" not in panel and panel.get("type") != "row":
+            errors.append("%s/%s: 缺 gridPos" % (name, title))
+        for target in panel.get("targets", []):
+            expr = target.get("expr", "")
+            if not expr:
+                errors.append("%s/%s: 查询为空" % (name, title))
+            for metric in set(re.findall(r"\b(athena_[a-z0-9_]+|[a-z_]+_seconds_count)\b", expr)):
+                base = metric
+                for suffix in ("_total", "_seconds", "_count"):
+                    if base.endswith(suffix):
+                        base = base[: -len(suffix)]
+                        break
+                if metric in external or base in declared:
+                    continue
+                errors.append("%s/%s: 指标 %s 在代码里找不到" % (name, title, metric))
+        for where in [panel.get("datasource")] + [t.get("datasource") for t in panel.get("targets", [])]:
+            if not where:
+                continue
+            uid = where.get("uid")
+            if uid and uid not in uids:
+                errors.append("%s/%s: 数据源 uid=%s 未在 provisioning 里声明" % (name, title, uid))
+
+print("[monitoring] 面板 %d 个，代码里的指标 %d 个" % (len(dashboards), len(declared)))
+if errors:
+    for item in errors:
+        print("[monitoring] FAILED " + item)
+    sys.exit(1)
+print("[monitoring] OK")
+PY
+}
+
 STATUS=0
 if [ "$K8S_ONLY" -eq 0 ]; then
   echo "== athena 回归验证 =="
@@ -227,6 +316,9 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   echo "===== BUILD SUCCESS ($((SECONDS - START_SECONDS))s) ====="
   print_test_totals
 fi
+
+check_monitoring || STATUS=1
+[ "$STATUS" -ne 0 ] && exit 1
 
 if [ "$RUN_K8S" -eq 0 ]; then
   echo "[k8s] 已按 --no-k8s 跳过清单校验"

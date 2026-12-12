@@ -35,12 +35,12 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 ### 回归验证脚本
 
-`scripts/verify.sh` 把「全量构建 + 全部用例 + 清单校验」合成一条命令，失败时只打印失败的模块与用例，不刷整份日志。
+`scripts/verify.sh` 把「全量构建 + 全部用例 + 面板校验 + 清单校验」合成一条命令，失败时只打印失败的模块与用例，不刷整份日志。
 
 ```bash
 ./scripts/verify.sh                            # 全量 clean install，成功后打印各模块用例数
 ./scripts/verify.sh -m athena-point-service    # 单模块，自动带 -am 一并构建依赖链
-./scripts/verify.sh --k8s-only                 # 只校验 deploy/kubernetes，不跑构建
+./scripts/verify.sh --k8s-only                 # 只校验面板与 deploy/kubernetes，不跑构建
 ./scripts/verify.sh --no-k8s                   # 只跑构建与测试
 ```
 
@@ -48,6 +48,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 - **改了共享模块必须跑全量或带 `-am`**。`mvn -pl :athena-point-service test` 解析的是本地仓库里已安装的 `athena-common-web` jar，改源码后单跑该模块读不到新配置。
 - 脚本按 `-pl :xxx -am` 构建，因此 `-m` 模式也会先安装被依赖的公共模块。
+- 面板校验（`[monitoring]`）解析 `deploy/monitoring/grafana/provisioning/dashboards/*.json`：JSON 合法性、uid 是否重复、每个查询里的 `athena_*` 指标能否在 Java 源码的指标常量里找到（`_total`/`_seconds`/`_count` 后缀会对齐）、面板引用的数据源 uid 是否在 provisioning 里声明。指标改名而忘了改面板时，这里会直接报出来，不用等 Grafana 上看到空图。
 - 清单校验优先用 `kubectl apply --dry-run=server`；集群不可达时退化为结构校验（Deployment 三段探针是否齐全、`timeoutSeconds` 是否过小、探针端口是否在 `containerPort` 中、`terminationGracePeriodSeconds` 是否大于停机窗口）。**结构校验不能替代 API Server 的 schema 校验**，有集群时仍应跑一次真 dry-run。
 
 ### 集成测试

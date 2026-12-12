@@ -8,6 +8,6 @@ providers:
     disableDeletion: false
     updateIntervalSeconds: 30
     options:
-      # 把导出的 dashboard JSON 放到同目录下的 dashboards/ 里，Grafana 会自动加载
+      # 本目录（含子目录）下的 .json 会被递归扫描；改完不用重启，30 秒内自动生效
       path: /etc/grafana/provisioning/dashboards
       foldersFromFilesStructure: false
