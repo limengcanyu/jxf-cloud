@@ -161,8 +161,13 @@ class PlaceOrderDegradeIntegrationTest {
     }
 
     private HttpResponse<String> placeOrder() throws IOException, InterruptedException {
-        URI uri = URI.create("http://localhost:" + port + "/order/placeOrder?userId=U000001&commodityCode=p1&count=1");
-        HttpRequest request = HttpRequest.newBuilder(uri).GET().build();
+        URI uri = URI.create("http://localhost:" + port + "/order/placeOrder");
+        String body = "{\"requestNo\":\"R-" + java.util.UUID.randomUUID() + "\","
+                + "\"userId\":\"U000001\",\"commodityCode\":\"p1\",\"count\":1}";
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
         for (int attempt = 1; ; attempt++) {
             try {
                 return HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());

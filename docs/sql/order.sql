@@ -8,3 +8,12 @@ CREATE TABLE IF NOT EXISTS order_tbl
     count          INT            NOT NULL COMMENT '数量',
     money          DECIMAL(10, 2) NOT NULL COMMENT '金额，单价 5 元'
 ) COMMENT '订单表';
+
+CREATE TABLE IF NOT EXISTS order_request
+(
+    id         BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    request_no VARCHAR(64) NOT NULL COMMENT '调用方生成的幂等键',
+    order_id   INT         NULL COMMENT '受理后回填的订单号；为空说明还没走完',
+    created_at DATETIME    NOT NULL COMMENT '创建时间',
+    UNIQUE KEY uk_request_no (request_no)
+) COMMENT '下单请求幂等记录';

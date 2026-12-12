@@ -140,9 +140,13 @@ class OrderCreatedKafkaIntegrationTest {
     }
 
     private HttpResponse<String> placeOrder() throws IOException, InterruptedException {
-        URI uri = URI.create("http://localhost:" + port
-                + "/order/placeOrder?userId=U000042&commodityCode=product-42&count=2");
-        HttpRequest request = HttpRequest.newBuilder(uri).GET().build();
+        URI uri = URI.create("http://localhost:" + port + "/order/placeOrder");
+        String body = "{\"requestNo\":\"R-KAFKA\",\"userId\":\"U000042\","
+                + "\"commodityCode\":\"product-42\",\"count\":2}";
+        HttpRequest request = HttpRequest.newBuilder(uri)
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
         for (int attempt = 1; ; attempt++) {
             try {
                 return HTTP_CLIENT.send(request, HttpResponse.BodyHandlers.ofString());
