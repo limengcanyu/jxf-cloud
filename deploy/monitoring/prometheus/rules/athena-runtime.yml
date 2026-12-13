@@ -1,0 +1,24 @@
+# 服务自身的 HTTP 告警，指标来自 Spring Boot 自带的 micrometer 绑定：
+#   http_server_requests_seconds_count{application,method,uri,status,outcome}（Observation 生成，uri 已是路径模板）
+# 只留「用户真的受影响」这一条：JVM 堆/GC、连接池排队都只进看板（athena-runtime）——
+# 那些是变慢的前兆，不是已经坏了，给前兆配告警只会训练人忽略告警。
+groups:
+  - name: athena-runtime
+    rules:
+      # 分母用全部请求（含 4xx）：4xx 也是请求，剔掉会让「客户端大量打错参数」时 5xx 比例被放大。
+      # 第二个条件（0.2 req/s）是流量门槛：低流量下 1 个 500 / 3 个请求就是 33%，不设门槛会天天误报。
+      - alert: AthenaHttpServerErrorRateHigh
+        expr: |
+          (
+            sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+            sum by (application) (rate(http_server_requests_seconds_count[5m]))
+          ) > 0.05
+          and
+          sum by (application) (rate(http_server_requests_seconds_count[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "服务 5xx 比例超过 5%"
+          description: "近 5 分钟该服务 5xx 占比超过 5%，且总请求量高于 0.2 req/s（低于此不报，避免 1/3 这种噪声）。先看 athena 运行时看板的 5xx 与 P95 定位接口，再用网关「下游失败（按 type）」区分是自身异常还是下游 5xx 透传"

@@ -35,6 +35,11 @@ management:
   metrics:
     tags:
       application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        # 运行时看板的 P95 靠它：默认只出 count/sum/max，histogram_quantile 没有桶可用。
+        # 代价是每个 (uri,status,method,outcome) 组合乘以桶数，本项目接口有限可以接受。
+        http.server.requests: true
 
 spring:
   lifecycle:

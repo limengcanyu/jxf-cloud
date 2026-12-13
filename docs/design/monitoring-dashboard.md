@@ -52,7 +52,15 @@ Grafana 11.6 的 file provider 每 30 秒扫一次目录，改 JSON 无需重启
 拒绝率的分母是「真扣了 + 拒绝」，幂等重放不进分母——它不算有效请求。
 `http_server_requests` 只留给人看接口总量，不再当业务口径。
 
-## 5. 环境变量
+## 5. 运行时看板（另一块）
+
+业务口径在这块看板；资源口径在 **athena 运行时**（`athena-runtime.json`，uid `athena-runtime`）：
+JVM 堆与 GC、线程数、HTTP 速率与 P95、5xx 比例、Hikari 连接池。为什么要分开、指标名怎么实测出来的、
+为什么只配一条 5xx 告警，见 [运行时看板](runtime-dashboard.md)。
+
+同一份 `job` 变量约定两块看板共用，`prometheus.yml` 改 job 名时两块一起生效。
+
+## 5.1 环境变量
 
 面板用 `job` 变量过滤（`label_values(up, job)`），默认 All。Prometheus 的 job 名与
 `prometheus.yml` 的 `job_name` 一致（`order-service`、`stock-service`、`gateway`），

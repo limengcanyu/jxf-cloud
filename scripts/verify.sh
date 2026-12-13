@@ -214,7 +214,12 @@ for path in glob.glob(os.path.join(root, "**", "*.java"), recursive=True):
             declared.add(match.group(1).replace(".", "_").replace("-", "_"))
 
 # 不是我们自己的常量：Spring/Micrometer 自动提供
-external = {"http_server_requests_seconds_count", "up"}
+external = {
+    "http_server_requests_seconds_count",
+    "hikaricp_connections_acquire_seconds_count",
+    "hikaricp_connections_usage_seconds_count",
+    "up",
+}
 
 # 2. 数据源 uid
 datasource_file = os.path.join(monitoring, "grafana", "provisioning", "datasources", "prometheus.yml")

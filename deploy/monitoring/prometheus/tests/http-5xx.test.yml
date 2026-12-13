@@ -1,0 +1,56 @@
+# 5xx 比例告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/http-5xx.test.yml
+# 四段用例：全 200 不报、全 500 报、低流量 100% 5xx 不报（流量门槛）、4% 5xx 不报（阈值）。
+rule_files:
+  - ../rules/athena-runtime.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 正常：只有 200，1 req/s。5xx 序列不存在，比值没有左操作数，任何时刻都不该报
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="spring-cloud-order-service",status="200",outcome="SUCCESS",uri="/order/place",method="POST"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaHttpServerErrorRateHigh
+        exp_alerts: []
+
+  # 2. 真出事：全 500，1 req/s。for: 5m + 5m 速率窗口，11 分钟时已 firing，15 分钟再确认一次
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="spring-cloud-order-service",status="500",outcome="SERVER_ERROR",uri="/order/place",method="POST"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaHttpServerErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              application: spring-cloud-order-service
+            exp_annotations:
+              summary: "服务 5xx 比例超过 5%"
+              description: "近 5 分钟该服务 5xx 占比超过 5%，且总请求量高于 0.2 req/s（低于此不报，避免 1/3 这种噪声）。先看 athena 运行时看板的 5xx 与 P95 定位接口，再用网关「下游失败（按 type）」区分是自身异常还是下游 5xx 透传"
+
+  # 3. 流量门槛：每分钟才 1 个请求，全是 500。比例是 100%，但 0.017 req/s 远低于 0.2，不许报
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="spring-cloud-user-service",status="500",outcome="SERVER_ERROR",uri="/user/{id}",method="GET"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaHttpServerErrorRateHigh
+        exp_alerts: []
+
+  # 4. 阈值：4% 的 5xx（4/100）低于 5%，流量也够，仍然不许报
+  - interval: 1m
+    input_series:
+      - series: 'http_server_requests_seconds_count{application="spring-cloud-point-service",status="500",outcome="SERVER_ERROR",uri="/point/credit",method="POST"}'
+        values: '0+4x30'
+      - series: 'http_server_requests_seconds_count{application="spring-cloud-point-service",status="200",outcome="SUCCESS",uri="/point/credit",method="POST"}'
+        values: '0+96x30'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaHttpServerErrorRateHigh
+        exp_alerts: []

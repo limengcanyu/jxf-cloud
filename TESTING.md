@@ -49,7 +49,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 - **改了共享模块必须跑全量或带 `-am`**。`mvn -pl :athena-point-service test` 解析的是本地仓库里已安装的 `athena-common-web` jar，改源码后单跑该模块读不到新配置。
 - 脚本按 `-pl :xxx -am` 构建，因此 `-m` 模式也会先安装被依赖的公共模块。
 - 面板校验（`[monitoring]`）解析 `deploy/monitoring/grafana/provisioning/dashboards/*.json`：JSON 合法性、uid 是否重复、每个查询里的 `athena_*` 指标能否在 Java 源码的指标常量里找到（`_total`/`_seconds`/`_count` 后缀会对齐）、面板引用的数据源 uid 是否在 provisioning 里声明。指标改名而忘了改面板时，这里会直接报出来，不用等 Grafana 上看到空图。
-- 规则校验（`[prometheus]`）：`promtool` 在 PATH 上时跑 `check config`（13 个规则文件）与 `test rules`（`deploy/monitoring/prometheus/tests/*.test.yml`，目前 4 段用例覆盖两端对账告警的「一致/订单多/库存无/反向多」）；没装 promtool 时打印 docker 兜底命令后跳过，不静默放过——CI 里装一个 promtool 就能拦住规则写错。
+- 规则校验（`[prometheus]`）：`promtool` 在 PATH 上时跑 `check config`（12 个规则文件、14 组规则）与 `test rules`（`deploy/monitoring/prometheus/tests/*.test.yml`：4 段覆盖两端对账告警的「一致/订单多/库存无/反向多」，3 段覆盖巡检停摆，4 段覆盖 5xx 比例告警）；没装 promtool 时打印 docker 兜底命令后跳过，不静默放过——CI 里装一个 promtool 就能拦住规则写错。
 - 清单校验优先用 `kubectl apply --dry-run=server`；集群不可达时退化为结构校验（Deployment 三段探针是否齐全、`timeoutSeconds` 是否过小、探针端口是否在 `containerPort` 中、`terminationGracePeriodSeconds` 是否大于停机窗口）。**结构校验不能替代 API Server 的 schema 校验**，有集群时仍应跑一次真 dry-run。
 
 ### 集成测试
@@ -78,6 +78,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 `OutboxAdminEndpointTest`（athena-component-reliable-message）在真实 MySQL 上验死信管理端点：概览给各状态计数与死信摘要且**不含 payload**（按 `DeadLetter` 的 record components 断言，防止以后加字段把 payload 带出来）；按 messageId 重投后字段归位、能被真实 `OutboxDispatcher` 送出去、重复重投返回 0；`replayAllDead` 只动死信；参数二义或缺参数抛 `InvalidEndpointRequestException`；存储实现不支持时降级 `supported=false` 而不抛异常。读数为空时 `patrol`/`archive` 是 `null`（「没开」不是「是 0」），两者装配时给出 `Snapshot`。配套断言：`OutboxPatrolTest`/`OutboxArchiveTest` 各校验 `snapshot()` 与指标同值，保证端点读的和监控看的是同一份数。有效性实测：把概览里的 `patrol.snapshot()` 改成写死 `null`，`overviewCarriesReadingsWhenAssembled` 与真实 Tomcat 的 `OutboxAdminHttpTest.readOperationExposed` 同时变红（响应体 `"patrol":null`），确认读到的是活数据而不是常量。
 
 `OutboxPatrolTest` 里还有三处钉住「巡检心跳」：空表连跑三轮后 `runs()==3`、`athena_outbox_patrol_runs_total` 计数同为 3，且 `stalePending` 仍是 0——巡检干的是「确认没有」，空表也算活着；跑一轮后计数为 1；`schedulerToleratesMissingTable`（表不存在、整轮抛异常）同样断言 `runs()==1`，因为失败轮也证明调度器在跑，把它算成停摆会让两类故障混在一起（失败看日志，停摆看调度器）。有效性实测：删掉 `inspectSafely` 里的 `metrics.recordRun()`，三处一起变红（`expected: <3> but was: <0>`）。
+
+`http-5xx.test.yml`（promtool）覆盖 `AthenaHttpServerErrorRateHigh` 四段：只有 200（1 req/s）不报；全 500（1 req/s）15 分钟时触发并逐字比对 annotations；每分钟 1 个 500（0.017 req/s，比例 100%）不报——钉住流量门槛；4% 的 5xx（4/100，流量够）不报——钉住 5% 阈值。有效性实测：① 去掉 `and ... > 0.2` 那段门槛，低流量那段立刻变红（`exp:[] got:[...]`）；② 把 `> 0.05` 改成 `> 0.01`，4% 那段变红。看板侧另用真实 Grafana 11.6 加载 provisioning，`/api/dashboards/uid/athena-runtime` 取到 13 个面板（10 个数据面板 + 3 个 row）。
 
 `outbox-patrol-stalled.test.yml`（promtool）覆盖停摆告警三段：两个副本各每分钟一轮 → 不报；计数器冻在 500 不动 → 20 分钟时 `AthenaOutboxPatrolStalled` 触发（含完整 annotations 比对）；一个副本冻住、另一个正常 → 不报。第三段专门钉住表达式里的 `sum`：去掉后逐实例计算，冻住的那个实例 `increase=0` 会直接误报，实测打出两条多余告警。另用 `promtool check config` 确认整份规则集仍可加载。
 
