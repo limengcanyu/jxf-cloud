@@ -86,6 +86,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `point-expiry-stalled.test.yml`（promtool）覆盖积分过期任务三条告警六段：轮数正常增长（每分钟一轮近似默认 1h 的单调增长）时 `AthenaPointExpireStalled` 不报；计数器冻住 90 分钟时触发并逐字比对 annotations；一个副本冻住、另一个在跑时不报（钉住 `sum`，去掉会按实例误报）；`round.failures` 从 0 涨到 1 时 `AthenaPointExpireRoundFailed` 触发；只有业务失败 `athena_point_expire_failed_total` 增长、轮数正常时不报（业务失败属于对账范围）；单轮 2400s 时 `AthenaPointExpireSlow` 触发。
 
+`PointExpireSchedulerTest` 另有 4 例端点用例（直接调 `@Endpoint` 方法，不起 Spring）：一次没跑过时快照里 `runs=0`、`nextRunAt=null`、`inFlight=false`；有到期批次时触发 → `success=true`、`expiredBatches=1`、余额与负流水真实变化、快照 `nextRunAt` 落在现在之后；**另一个线程**占住 `roundLock` 后触发 → `skipped=true`、轮数不变（ReentrantLock 同线程可重入，本线程持锁再 `tryLock` 会成功，所以必须换线程才能测到跳过分支）；把 `point_lot` 改名后触发 → `success=false`、`roundFailures=1`、不抛异常且 `nextRunAt` 仍写。有效性实测：① 把 `tryLock` 改成 `lock()`（排队等待）→ `endpointSkipsWhileRoundInFlight` 变红；② 把 `nextRunAt` 的写入从 `finally` 挪进成功分支 → `endpointReportsFailureWithoutThrowing` 变红。
+
+端点还做过真实 HTTP 验收：`java -jar` 起 point-service（MySQL 容器，`athena.point.expiry.enabled=true`、`athena.point.expiry.admin.enabled=true`、exposure 带 `point-expiry`），`GET /actuator/point-expiry` 得到快照、`POST` 返回 `{"skipped":false,"success":true,"expiredBatches":1}` 且 `athena_point_expire_runs_total` 从 0 变 1、库里批次剩 0 / 余额 0 / 负流水 -60；同配置但不开 `admin.enabled` 再起一个实例，`/actuator/point-expiry` 返回 404（钉住「默认不装配」，只开 exposure 不够）。
+
 `OutboxPatrolTest` 另有两条耗时用例，用动态代理把 `OutboxStore` 包成「每次调用先睡 300ms」：跑一轮后 `lastRunMillis >= 250`（证明这个数是 `nanoTime` 真测出来的，不是写死的 0），且 `duration` Gauge 的秒值与毫秒读数一致；代理改成一睡完就抛异常，断言失败轮同样记耗时——否则「慢且一直失败」的巡检在监控上完全看不见。有效性实测：删掉 `inspectSafely` 里的 `recordRunMillis`，两条用例都变红（`实际 0`）。
 
 `OutboxPatrolTest` / `OutboxArchiveTest` 各加了一条 `nextRunAt` 用例：新建 metrics 时快照里的 `nextRunAt` 是 `null`（一次都没跑过，不能编一个时间出来），调度器跑一轮后落在「现在 + interval」附近（巡检 1 分钟给 ±5s 容差、归档 1 小时给 ±5 分钟容差）。`schedulerToleratesMissingTable` 里补断言：**失败轮也必须写 `nextRunAt`**——如果只在成功分支写，任务一直失败时这个时间会停在过去，看起来像「任务死了」而不是「任务在报错」。`OutboxAdminHttpTest` 断言响应体里出现 `"nextRunAt":`。有效性实测：把归档调度器的写入从 `finally` 挪到成功分支，`schedulerToleratesMissingTable` 变红。

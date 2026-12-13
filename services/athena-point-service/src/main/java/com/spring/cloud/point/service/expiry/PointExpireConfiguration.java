@@ -1,6 +1,8 @@
 package com.spring.cloud.point.service.expiry;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -32,5 +34,25 @@ public class PointExpireConfiguration {
     public PointExpireScheduler pointExpireScheduler(PointExpirer expirer, PointExpireMetrics metrics,
                                                      PointExpireProperties properties) {
         return new PointExpireScheduler(expirer, metrics, properties.getInterval());
+    }
+
+    /**
+     * 管理端点：默认关闭，要显式打开 {@code athena.point.expiry.admin.enabled}，
+     * 并把 {@code point-expiry} 加进 {@code management.endpoints.web.exposure.include}。
+     * <p>
+     * {@code @ConditionalOnClass} 用类名判断：没装 actuator 的场景不会因为引用了
+     * {@link PointExpireEndpoint} 而启动失败。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.endpoint.annotation.Endpoint")
+    @ConditionalOnProperty(prefix = "athena.point.expiry.admin", name = "enabled", havingValue = "true")
+    static class PointExpireAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        PointExpireEndpoint pointExpireEndpoint(PointExpireScheduler scheduler, PointExpireMetrics metrics,
+                                                PointExpireProperties properties) {
+            return new PointExpireEndpoint(scheduler, metrics, properties);
+        }
     }
 }

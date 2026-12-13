@@ -88,4 +88,18 @@ public class PointExpireMetrics {
     public long lastRunMillis() {
         return lastRunMillis.get();
     }
+
+    /**
+     * 累计跑完的轮数，管理端点用；没有注册表时为 0。
+     */
+    public long runs() {
+        return runs == null ? 0 : (long) runs.count();
+    }
+
+    /**
+     * 整轮失败的次数，管理端点用；没有注册表时为 0。
+     */
+    public long failures() {
+        return failures == null ? 0 : (long) failures.count();
+    }
 }

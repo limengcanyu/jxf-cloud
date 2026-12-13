@@ -9,6 +9,8 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +24,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -198,6 +201,108 @@ class PointExpireSchedulerTest {
         scheduler.expireSafely();
 
         assertEquals(60, registry.find(PointExpirer.EXPIRED_METRIC).counter().count());
+    }
+
+    @Test
+    @DisplayName("端点：一次没跑过时读数是 0，下一轮时间为空")
+    void endpointReportsSnapshotBeforeAnyRound() {
+        PointExpireEndpoint endpoint = endpoint(metrics());
+
+        PointExpireEndpoint.Snapshot snapshot = endpoint.snapshot();
+
+        assertFalse(snapshot.running(), "没 start 时定时器不算在跑");
+        assertFalse(snapshot.inFlight());
+        assertEquals(Duration.ofHours(1), snapshot.interval());
+        assertEquals(200, snapshot.batchSize());
+        assertEquals(0, snapshot.runs());
+        assertEquals(0, snapshot.roundFailures());
+        assertEquals(0, snapshot.lastExpiredBatches());
+        assertNull(snapshot.nextRunAt());
+    }
+
+    @Test
+    @DisplayName("端点：手动触发同步跑一轮，读数与真实余额一致")
+    void endpointTriggersRoundAndReportsResult() {
+        seedLot("lot-expired", 60, -1);
+        seedBalance(100);
+        PointExpireMetrics metrics = metrics();
+        PointExpireEndpoint endpoint = endpoint(metrics);
+
+        PointExpireEndpoint.TriggerResult result = endpoint.trigger();
+
+        assertFalse(result.skipped());
+        assertTrue(result.success());
+        assertEquals(1, result.expiredBatches());
+        assertEquals(40, balance(), "触发走的是真实过期链路");
+        PointExpireEndpoint.Snapshot snapshot = endpoint.snapshot();
+        assertEquals(1, snapshot.runs());
+        assertEquals(1, snapshot.lastExpiredBatches());
+        assertTrue(snapshot.nextRunAt() != null && snapshot.nextRunAt().toEpochMilli()
+                > System.currentTimeMillis() - 1000, "下一轮时间应落在 now+interval 之后");
+    }
+
+    @Test
+    @DisplayName("端点：已有一轮在跑时触发直接跳过，不改计数")
+    void endpointSkipsWhileRoundInFlight() throws InterruptedException {
+        PointExpireMetrics metrics = metrics();
+        PointExpireScheduler scheduler = new PointExpireScheduler(expirer(200), metrics, Duration.ofHours(1));
+        PointExpireEndpoint endpoint = new PointExpireEndpoint(scheduler, metrics, new PointExpireProperties());
+
+        // 锁必须由另一个线程持有：ReentrantLock 在同线程内可重入，本线程持锁再 tryLock 会成功
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            scheduler.roundLock.lock();
+            locked.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                scheduler.roundLock.unlock();
+            }
+        }, "round-holder");
+        holder.start();
+        assertTrue(locked.await(5, TimeUnit.SECONDS));
+        try {
+            assertTrue(scheduler.inFlight());
+            PointExpireEndpoint.TriggerResult result = endpoint.trigger();
+
+            assertTrue(result.skipped());
+            assertFalse(result.success());
+            assertEquals(0, endpoint.snapshot().runs(), "跳过的一轮不算跑过");
+        } finally {
+            release.countDown();
+        }
+        holder.join(5000);
+        assertFalse(scheduler.inFlight());
+    }
+
+    @Test
+    @DisplayName("端点：整轮抛异常返回 success=false，不向外抛")
+    void endpointReportsFailureWithoutThrowing() {
+        PointExpireMetrics metrics = metrics();
+        PointExpireEndpoint endpoint = endpoint(metrics);
+
+        jdbcTemplate.execute("RENAME TABLE point_lot TO point_lot_offline");
+        PointExpireEndpoint.TriggerResult result;
+        try {
+            result = endpoint.trigger();
+        } finally {
+            jdbcTemplate.execute("RENAME TABLE point_lot_offline TO point_lot");
+        }
+
+        assertFalse(result.skipped());
+        assertFalse(result.success());
+        assertEquals(0, result.expiredBatches());
+        PointExpireEndpoint.Snapshot snapshot = endpoint.snapshot();
+        assertEquals(1, snapshot.roundFailures());
+        assertTrue(snapshot.nextRunAt() != null, "失败的一轮也要排下一轮");
+    }
+
+    private PointExpireEndpoint endpoint(PointExpireMetrics metrics) {
+        PointExpireScheduler scheduler = new PointExpireScheduler(expirer(200), metrics, Duration.ofHours(1));
+        return new PointExpireEndpoint(scheduler, metrics, new PointExpireProperties());
     }
 
     private PointExpireMetrics metrics() {
