@@ -62,7 +62,7 @@ Dockerfile                   通用运行时镜像，任意服务的 -execute.ja
 - 服务之间禁止在 pom 里互相依赖，跨服务调用走 OpenFeign 接口（如 order → stock/point）。
 - `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
 
-组件怎么用、配置怎么写、测试覆盖到哪，见 `docs/design/README.md`（组件索引）与各篇设计文档。
+组件怎么用、配置怎么写、测试覆盖到哪，见 `docs/design/README.md`（组件索引）与各篇设计文档。半夜收到告警先看 `docs/runbook.md`：按 30 条告警名分节，每条给「含义 / 第一眼看哪个面板或端点 / 常见原因与处置 / 要不要停机」，末尾有端点速查表和「明确不要做的事」。
 
 Kafka 桥接的生产者参数落在服务侧配置里（模块不硬编码，也不出样例文件）：
 

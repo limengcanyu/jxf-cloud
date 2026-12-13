@@ -1,0 +1,297 @@
+# 值班手册：告警怎么处置
+
+这份手册按告警名分节，只回答三件事：**这条告警到底在说什么、第一眼看哪里、什么情况下必须停机**。
+规则定义在 `deploy/monitoring/prometheus/rules/*.yml`，面板在 `deploy/monitoring/grafana/provisioning/dashboards/`。
+告警名与规则文件一一对应，`scripts/verify.sh` 的 `[runbook]` 会检查每条规则都在这份手册里有对应小节。
+
+## 0. 通用步骤
+
+收到任何告警，先按顺序做这四步，不要直接重启：
+
+1. **确认告警是不是真的**：`[runbook]` 不校验，但要自己看一眼告警的 `for` 时长和面板曲线。
+   counter 类告警（`increase(...[5m]) > 0`）在实例重启后会因计数器回绕误报一次，重启完等 10 分钟再看。
+2. **看面板**：`athena 运行时`（uid `athena-runtime`）看资源与 5xx；`athena 拒绝与失败`（uid `athena-rejections`）
+   看业务拒绝、outbox、积分过期。
+3. **看端点**：服务自己的管理端点给的是「读数」，不用连数据库就能判断任务是否在跑、上一轮删了多少、
+   下一轮什么时候。端点 id 与开关见第 6 节。
+4. **看日志和库**：日志关键字在每个小节里给了原文；确认结论后再动数据。
+
+**通用判断：要不要停机**
+
+| 情况 | 处置 |
+| --- | --- |
+| 后台任务失败/停摆，但业务写入正常（归档、巡检、对账） | 不停机。这些任务只影响清理与发现问题的速度，不影响下单 |
+| 消费失败导致消息被丢、死信堆积 | 不停机，但要按 messageId 补；先止血（下游恢复）再补数据 |
+| 订单说库存不足、库存服务没记录 | 先查网关；可能是请求根本没到库存服务，不要先去改库存 |
+| 余额与流水不一致 | 不停机，禁止手工 `UPDATE` 余额，走 `/point/adjust` 的 `REPAIR` 且必须留人工记录 |
+| 5xx 比例高且流量大 | 看是否单实例；必要时从网关摘掉该实例，不要整服务重启 |
+
+## 1. 订单/库存幂等表归档
+
+规则文件：`athena-order-request.yml`、`athena-stock-deduct.yml`、`athena-outbox-archive.yml`。
+
+### AthenaOrderRequestArchiveFailed（下单幂等表归档在失败）
+
+- **含义**：最近 1 小时出现归档失败轮次。失败轮也会排下一轮，所以它会持续触发而不是报一次就停。
+- **第一眼看**：`GET /actuator/order-request-archive` 的 `failedRounds`、`lastRunMillis`、`nextRunAt`；
+  面板「归档任务 → 归档失败轮数」。
+- **常见原因**：`order_request` 表被删/改名；数据库连不上或从库只读；连接池被打满。
+  日志关键字：`下单幂等表归档失败`。
+- **处置**：先修数据库连通性；表在但不是预期结构时按 `docs/sql/order.sql` 对齐。
+  确认修好后 `POST /actuator/order-request-archive` 手动跑一轮，`success=true` 且 `deleted` 有值即恢复。
+- **不要做**：不要把 `admin.enabled` 当成修复手段——端点只是手动跑一轮，绕不过数据库问题。
+
+### AthenaOrderRequestTableGrowing（下单幂等表行数偏大）
+
+- **含义**：`order_request` 超过 500 万行且持续 6 小时。行数每轮归档后采样一次，不是实时 `COUNT(*)`。
+- **第一眼看**：面板「归档任务 → 幂等表行数」的趋势；`ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED` 是否为 `true`。
+- **常见原因**：归档没开（默认就是关的）；`retention` 被调到几百天；调用方每次生成新的 `requestNo`
+  （双击、重发本该带同一个号，用新号等于绕过幂等）。
+- **处置**：确认归档开启后看「订单归档删除行数」是否 > 0；删除量为 0 但失败轮数也在 0 → 窗口内本来就没积压，
+  去查调用方；两者都为 0 → 任务没跑，按 `AthenaOrderRequestArchiveFailed` 排查。
+- **不要做**：不要为了让行数掉下来调小 `retention` 到 1 天以内（构造器会拒绝），也不要手工 `DELETE`
+  ——删掉的键等于不再去重，迟到的重发会再下一单、再扣一次库存。
+
+### AthenaStockDeductArchiveFailed（库存幂等表归档在失败）
+
+- **含义/看哪里**：同上，换 `GET /actuator/stock-deduct-archive`，日志关键字 `库存扣减幂等表归档失败`。
+- **处置**：先修数据库；恢复后 `POST /actuator/stock-deduct-archive` 验证，返回 `deleted` 有值即恢复。
+
+### AthenaStockDeductTableGrowing（库存幂等表行数偏大）
+
+- **第一眼看**：面板「归档任务 → 幂等表行数」；`ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED`。
+- **常见原因**：归档没开；`deductNo` 没按订单生成（订单侧约定是 `order-<id>`，写错就永远不重复）。
+- **不要做**：同订单侧，不手工删、不调小窗口。
+
+### AthenaOutboxArchiveFailed（outbox 表归档失败）
+
+- **含义**：最近 1 小时本地消息表归档失败。日志关键字：`outbox 表归档失败`。
+- **第一眼看**：`GET /actuator/outbox` 的归档读数（上一轮删除量、表行数、下一轮时间）。
+- **常见原因**：`outbox_message` 表未建、从库只读、数据库抖动。
+- **处置**：修连通性后等一轮；`AthenaOutboxTableGrowing` 会跟着恢复。归档只删 `SENT` 且超窗口的行，
+  不影响未投递消息——不必因为这条告警停投递。
+
+### AthenaOutboxTableGrowing（outbox 表行数持续偏高）
+
+- **含义**：表超过 200 万行且持续 6 小时。按「日发送量 × 保留窗口」估算是否合理。
+- **第一眼看**：`GET /actuator/outbox` 的 `rows`；`ATHENA_RELIABLE_MESSAGE_OUTBOX_ARCHIVE_ENABLED`。
+- **常见原因**：归档没开、`retention` 过长、消息量确实涨了（这时该加分区/换存储，不是调窗口）。
+- **不要做**：不要为了让告警消失把 `retention` 调到 1 天——未投递消息不会被归档，但已投递的行删早了会让
+  重放失去依据。
+
+## 2. outbox 投递与巡检
+
+规则文件：`athena-outbox.yml`、`athena-outbox-patrol.yml`。
+
+### AthenaOutboxDeadLetters（本地消息表出现死信）
+
+- **含义**：死信 ≥ 1 条持续 30 分钟。死信是重试耗尽仍失败的消息，不会再自动投。
+- **第一眼看**：`GET /actuator/outbox` 的死信条数与最老死信年龄；面板「outbox 滞留/死信」。
+- **处置**：按 `messageId` 查日志里的失败原因（下游 4xx 还是序列化错误）；下游修好后
+  `POST /actuator/outbox {"replayAllDead":true}` 重投。重投是幂等的（消费侧按 messageId 去重），
+  但**必须先确认下游能接**，否则只是把死信再打一遍。
+- **不要做**：不要直接 `DELETE` 死信行，丢的是业务消息。
+
+### AthenaOutboxBacklog（本地消息表积压）
+
+- **含义**：`PENDING` 超过 1000 条持续 10 分钟。
+- **第一眼看**：`athena_outbox_pending` 曲线与「按 topic」分布；`MessageSender` 是否可用；Kafka 是否在。
+- **处置**：下游 MQ 恢复后积压会自动消化；持续不降看投递线程日志（`dispatch` 相关）与
+  `athena.reliable-message.dispatch-enabled`。
+
+### AthenaOutboxStalePending（outbox 消息长期未被投递）
+
+- **含义**：`PENDING` 超过 `pending-stale`（默认 10m）没被动过——比积压更严重，通常意味着**投递定时器没跑**。
+- **第一眼看**：该服务的 `athena.reliable-message.dispatch-enabled`；`OutboxDispatchScheduler` 是否启动。
+- **常见原因**：配置里把 dispatch 关了；实例被缩容到没有定时任务；调度线程被异常打死（这一版不会，
+  但要看日志有没有反复 ERROR）。
+- **处置**：恢复定时任务后消息会被重新捞起；确认没有重复投递（消费侧按 messageId 去重）。
+
+### AthenaOutboxStaleSending（outbox 存在僵死锁）
+
+- **含义**：`SENDING` 超过 `sending-stale`（默认 5m）仍被锁住。这些消息既不会重试也不会转死信，是最隐蔽的一种。
+- **第一眼看**：`GET /actuator/outbox` 的 `stale.sending`；数据库与应用服务器的时钟差。
+- **常见原因**：`lock-timeout` 大于 `sending-stale`；应用机器时钟漂移；进程在发送中被 kill -9。
+- **处置**：等 `lock-timeout` 过期后它们会被重新捞起；若持续，先把 `lock-timeout` 调到小于 stale 窗口，
+  再看该实例是否频繁重启。
+
+### AthenaOutboxDeadAged（死信超过一天没人处理）
+
+- **含义**：最老死信年龄 > 86400 秒。`AthenaOutboxDeadLetters` 的升级版，说明没人管。
+- **处置**：必须当天处理，流程同上（查原因 → 修下游 → `replayAllDead`）；处理不了就升级到业务负责人。
+
+### AthenaOutboxPatrolSlow（outbox 巡检单轮耗时过长）
+
+- **含义**：最近一轮巡检 > 30s（默认 interval 1m 的一半）。巡检慢会挤占下一次巡检。
+- **第一眼看**：`GET /actuator/outbox` 的 `lastRunMillis`；`athena_outbox_message` 的
+  `idx_status_updated` 是否还在；表有多大。
+- **处置**：索引被删就补；表太大先让归档跑起来（第 1 节）；改过 `patrol.interval` 的话这条阈值要同步改。
+
+### AthenaOutboxPatrolStalled（outbox 巡检停摆）
+
+- **含义**：最近 5 分钟零轮次。**最危险的一种**：stale / dead.age / 耗时这些 Gauge 会停在最后一轮的值上，
+  面板看起来一切正常。
+- **第一眼看**：日志 `outbox 补偿巡检已启动`；`athena.reliable-message.patrol.enabled`；
+  `GET /actuator/outbox` 的 `nextRunAt` 是否停在过去。
+- **常见原因**：patrol 被关；实例缩容到 0 副本或只剩一个不做定时任务的实例；线程池被别的任务占死。
+- **处置**：恢复 patrol 后等一轮，`nextRunAt` 往前推进即恢复；这期间 stale 数据不可信，要手工查库确认。
+
+### AthenaOutboxPatrolFailing（outbox 巡检自己失败）
+
+- **含义**：最近 10 分钟巡检失败。日志关键字：`outbox 巡检失败`。
+- **第一眼看**：`GET /actuator/outbox` 的 `nextRunAt` 有没有推进；`stale` / `dead.age` 这些读数是不是
+  还停在失败前那一轮——巡检失败时它们不会更新，看起来「一切正常」。
+- **常见原因**：`outbox_message` 表未建、数据库不可用或从库只读。
+- **处置**：修连通性，等一轮 `nextRunAt` 推进即恢复。巡检失败**不代表投递失败**：投递是独立线程，
+  这期间照样在发消息，不要因为这条告警去停投递。
+
+## 3. 积分任务
+
+规则文件：`athena-point-expiry.yml`、`athena-point-reconcile.yml`。
+
+### AthenaPointExpireStalled（积分过期任务停摆）
+
+- **含义**：近 2 小时零轮次（默认 interval 1h，本应有 2 轮）。窗口是 interval 的两倍，改 interval 要同步改规则。
+- **第一眼看**：`GET /actuator/point-expiry` 的 `nextRunAt`、`runs`；日志 `积分过期任务已启动`；
+  `athena.point.expiry.enabled`。
+- **处置**：恢复后 `POST /actuator/point-expiry` 手动跑一轮；停摆期间积分不会过期，恢复后会把积压一次性清掉，
+  注意看 `expiredBatches` 和数据库压力。
+
+### AthenaPointExpireRoundFailed（积分过期任务整轮失败）
+
+- **含义**：近 1 小时有轮次整体抛异常，过期不推进。日志关键字：`积分过期任务失败`。
+- **第一眼看**：`failedRounds`；表 `point_lot` 是否存在、数据库是否可用。
+- **注意**：单批失败（余额不足等业务原因）只记 `athena_point_expire_failed_total`，**不会**触发这条；
+  触发了就是整轮挂了。
+
+### AthenaPointExpireSlow（积分过期单轮耗时过长）
+
+- **含义**：单轮 > 1800s（默认 interval 的一半）。
+- **第一眼看**：`lastRunMillis`；`point_lot` 的到期索引；表量级。
+- **处置**：索引缺失先补；量太大先确认 `batchSize`/`maxBatches` 没被调得过大。
+
+### AthenaPointBalanceMismatch（积分余额与流水不一致）
+
+- **含义**：对账发现账户余额 ≠ 流水合计，持续 10 分钟。这是**账不平**，不是任务故障。
+- **第一眼看**：point-service 日志里的 `pointCode/balance/flowTotal/diff`；`GET /point/flow?pointCode=...`。
+- **处置**：先判断是流水缺还是余额错（流水与业务单据对得上 → 余额错；流水本身缺 → 查写入方）。
+  确认后用 `POST /point/adjust` 的 `REPAIR`（以流水为准修余额），不要在数据库里 `UPDATE`。
+  上线前的批次回填没执行也会长期报这条，见 README「上线前必须执行 `docs/sql/point.sql` 末尾脚本」。
+- **不要做**：不要自动修复、不要批量调账——这一版刻意只报警，人工确认后才动账。
+
+## 4. 消费与 Kafka
+
+规则文件：`athena-consumer.yml`、`athena-kafka-lag.yml`。
+
+### AthenaConsumerFailed（消费失败，消息在丢）
+
+- **含义**：5 分钟内失败 > 0。重试 3 次后被 `DefaultErrorHandler` 丢弃——**这条最急**。
+- **第一眼看**：日志里按 `consumer` 与 `messageId` 找失败原因；面板「下游与消息」。
+- **处置**：先修原因（下游、反序列化、约束冲突），再按 messageId 补发；补发走原始业务入口，
+  不要直接写库。
+- **不要做**：不要只把日志级别调高让它不报——丢弃是真实的。
+
+### AthenaConsumerDuplicateSpike（重复消息占比过高）
+
+- **含义**：近 10 分钟重复消息占比过高。
+- **常见原因**：上游投递重复（outbox 重投、Kafka 至少一次）；实例反复重启导致 offset 回退。
+- **处置**：消费侧按 messageId 去重是设计内的，重复本身不丢数据；要查的是**为什么变多**：
+  看 `athena_outbox` 的重投记录与实例重启历史。
+
+### AthenaConsumerSlow（消费处理变慢）
+
+- **含义**：平均单条处理时间持续 15 分钟偏高。
+- **第一眼看**：数据库慢查询、下游调用耗时；分区数是否不够（同一 group 内并行度）。
+- **处置**：慢 SQL 先优化；下游慢先限流/降级；确实是量涨了再加分区（加分区要评估顺序性要求）。
+
+### AthenaConsumerStalled（消费停摆：有积压但没有活着的消费者）
+
+- **含义**：group 有积压但成员数为 0。
+- **第一眼看**：消费者容器是否在跑；是否卡在重平衡；订阅是否失败（日志里的 `Rebalance` / `subscribed`）。
+- **处置**：把消费者拉起来即可，积压会自己消化；不要删 topic 或重置 offset。
+
+### AthenaConsumerLagHigh（消费积压持续偏高）
+
+- **含义**：group 的积压 15 分钟没降下来，但消费者还活着（活着的判断见 `AthenaConsumerStalled`）。
+- **第一眼看**：`athena_kafka_consumer_lag` 的斜率；对应消费者的处理耗时（`AthenaConsumerSlow`）；
+  这段时间是否有流量突增或重放。
+- **常见原因**：单条处理变慢（数据库/下游）；消息量确实涨了；分区数太少，实例加再多也用不上。
+- **处置**：慢就先修慢；量大先加实例，实例数到分区数上限后再加分区（加分区前确认该 topic 是否要求顺序性，
+  需要顺序的只能在分区内有序）。
+
+### AthenaConsumerLagCollectFailed（lag 采集失败，积压数据不可信）
+
+- **含义**：最近一次采集失败持续 10 分钟，停摆/积压告警被自动抑制——**这段时间的 lag 数据全是旧的**。
+- **第一眼看**：broker 连通性、ACL、消费组名是否写错。
+- **处置**：修好后等一次采集成功；期间判断积压只能用 `kafka-consumer-groups.sh` 手工看。
+
+## 5. 网关、5xx 与两端对账
+
+规则文件：`athena-gateway-downstream.yml`、`athena-gateway-route-timeout.yml`、`athena-runtime.yml`、
+`athena-rejection-cross-check.yml`。
+
+### AthenaGatewayDownstreamUnavailable（网关连不上下游）
+
+- **含义**：5 分钟内网关把若干请求转成 503。日志关键字：`下游调用失败，已转成 503`，后面带 path。
+- **第一眼看**：日志里的 path → 哪个服务；注册中心里该服务有没有实例；`GET /actuator/gateway-routes` 与
+  `/actuator/health` 的路由健康分量。
+- **处置**：服务没起来就先拉起；起了但没注册看注册中心配置；只有一个实例挂了从网关摘掉它。
+
+### AthenaGatewayDownstreamTimeout（网关等下游响应超时）
+
+- **含义**：5 分钟内转成 504（全局 `response-timeout=10s`）。日志里同样带 path。
+- **第一眼看**：该服务 P95；是否慢 SQL、线程池打满、单实例卡住。
+- **处置**：先定位是全局慢还是单实例；单实例摘掉，全局慢优化下游。**不要**直接把超时调大掩盖问题。
+
+### AthenaGatewayRouteTimeouts（网关路由 X 持续超时）
+
+- **含义**：某条路由 10 分钟超时 > 5 次，`route` 标签给出路由 id。
+- **第一眼看**：该路由的 per-route 超时（stock/user 是 3s，其余 10s）是否过紧；下游 P99。
+- **处置**：下游确实变慢先修下游；确认是超时值过紧再调 per-route，改完要在网关配置里留注释说明原因。
+
+### AthenaGatewayRouteUnknownFailure（有请求在路由匹配前就失败）
+
+- **含义**：失败拿不到 route id（`route="unknown"`）。
+- **第一眼看**：注册中心是否缺服务、路由表是否为空（`GET /actuator/gateway-routes`）。
+- **处置**：补路由配置或拉起服务；这类失败对调用方是 404/503，不会进任何服务日志，只能从网关看。
+
+### AthenaHttpServerErrorRateHigh（服务 5xx 比例超过 5%）
+
+- **含义**：近 5 分钟 5xx 占比 > 5% 且流量 > 0.2 req/s（低于阈值不报，避免 1/3 这种噪声）。
+- **第一眼看**：`athena 运行时`的 5xx 与 P95 → 哪个 uri；再用网关「下游失败（按 type）」区分自身异常与下游透传。
+- **处置**：自身异常看该服务日志堆栈；下游透传看被调服务。必要时先从网关摘实例，不要整服务重启。
+
+### AthenaStockInsufficientNotMatching（订单说库存不足，库存服务却没记录）
+
+- **含义**：订单侧 `stock-insufficient` 比库存侧 `insufficient` 每秒多 > 0.2 次，持续 10 分钟。
+  说明有一批下单请求**根本没到库存服务**就被判成库存不足。
+- **第一眼看**：`athena_gateway_downstream_failure_total`（503/504）、库存服务实例数与熔断状态、
+  订单日志里的 `下游服务已熔断/暂不可用`。
+- **处置**：按网关链路查——服务挂了拉起、熔断半开等自愈、连接池打满扩池；**不要**去改库存数据，
+  库存侧的账是平的。
+- **口径**：这条只报「订单多、库存少」单向；反向（库存拒绝多于订单记录）是订单侧回滚/重试造成的，不告警。
+
+## 6. 管理端点速查
+
+端点默认都不暴露，需要两把锁都开：装配开关 + `management.endpoints.web.exposure.include` 里加端点 id。
+
+| 端点 | 装配开关 | 读什么 | 写什么 |
+| --- | --- | --- | --- |
+| `GET/POST /actuator/outbox` | `athena.reliable-message.admin.enabled` | outbox 滞留/死信、巡检与归档读数、`nextRunAt` | `{"replayAllDead":true}` 重投死信 |
+| `GET/POST /actuator/point-expiry` | `athena.point.expiry.admin.enabled` | 轮数、失败轮、耗时、下一轮时间 | 手动跑一轮过期 |
+| `GET/POST /actuator/stock-deduct-archive` | `athena.stock.deduct-archive.admin.enabled` | 删除量、失败轮、表行数、下一轮时间 | 手动跑一轮归档 |
+| `GET/POST /actuator/order-request-archive` | `athena.order.request-archive.admin.enabled` | 同上（订单侧） | 手动跑一轮归档 |
+| `GET /actuator/gateway-routes` | bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关（默认**不在** exposure 里，排障时临时加，用完撤掉） | 每条路由生效的响应/连接超时、目标实例数 | 无 |
+| `GET /actuator/health`、`/metrics`、`/prometheus` | 内建 | 健康分量（含路由健康）、指标 | 无 |
+
+触发类操作有两个共同约束：**已有轮次在跑时返回 `skipped=true`（不排队）**；**失败返回 `success=false`
+而不是 5xx**。看到 `skipped=true` 不是故障，等当前轮跑完再触发。
+
+## 7. 明确不要做的事
+
+- 不要手工 `DELETE` 幂等表（`order_request`、`stock_deduct`）——删键等于放弃去重。
+- 不要为了让告警消失调小 `retention` 到 1 天以内（构造器会拒绝）或关掉归档开关。
+- 不要手工 `UPDATE point` 余额；调账只走 `/point/adjust`，`REPAIR` 也要留原因。
+- 不要用重启掩盖 `AthenaOutboxPatrolStalled` 与 `AthenaPointExpireStalled`：重启后要看 `nextRunAt`
+  是否推进，否则 30 分钟后还会报。
+- 不要把 `AthenaConsumerLagCollectFailed` 期间的 lag 当真实数据做扩缩容决策。

@@ -319,6 +319,57 @@ print("[monitoring] OK")
 PY
 }
 
+check_runbook() {
+  local doc="$ROOT_DIR/docs/runbook.md"
+  if [ ! -f "$doc" ]; then
+    echo "[runbook] FAILED 缺 docs/runbook.md"
+    return 1
+  fi
+  python3 - "$ROOT_DIR" <<'PYRUNBOOK'
+import glob
+import os
+import re
+import sys
+
+root = sys.argv[1]
+doc = open(os.path.join(root, "docs", "runbook.md"), encoding="utf-8").read()
+errors = []
+
+# 1. 每条告警规则都要有对应小节，且至少出现两次（标题 + 正文引用），否则等于只有标题没有处置
+alerts = set()
+for path in glob.glob(os.path.join(root, "deploy", "monitoring", "prometheus", "rules", "*.yml")):
+    with open(path, encoding="utf-8") as handle:
+        alerts.update(re.findall(r"-\s+alert:\s*(\w+)", handle.read()))
+sections = {}
+for match in re.finditer(r"^###\s+(\w+).*?$(.*?)(?=^###\s|^##\s|\Z)", doc, re.M | re.S):
+    sections[match.group(1)] = match.group(2).strip()
+for alert in sorted(alerts):
+    if alert not in sections:
+        errors.append("告警 %s 在 rules 里有、runbook 里没有 ### 小节" % alert)
+    elif len(sections[alert]) < 100:
+        errors.append("告警 %s 的小节不足 100 字，等于只有标题" % alert)
+
+# 2. runbook 提到的自定义端点必须在代码里存在
+declared = set()
+for path in glob.glob(os.path.join(root, "**", "*.java"), recursive=True):
+    if os.path.sep + "target" + os.path.sep in path:
+        continue
+    with open(path, encoding="utf-8") as handle:
+        declared.update(re.findall(r'@Endpoint\(id\s*=\s*"([a-z0-9-]+)"\)', handle.read()))
+builtin = {"health", "info", "metrics", "prometheus"}
+for endpoint in sorted(set(re.findall(r"/actuator/([a-z0-9-]+)", doc))):
+    if endpoint not in declared and endpoint not in builtin:
+        errors.append("runbook 写了 /actuator/%s，代码里没有这个端点" % endpoint)
+
+print("[runbook] 告警 %d 条、自定义端点 %d 个" % (len(alerts), len(declared)))
+if errors:
+    for item in errors:
+        print("[runbook] FAILED " + item)
+    sys.exit(1)
+print("[runbook] OK")
+PYRUNBOOK
+}
+
 check_prometheus() {
   local dir="$ROOT_DIR/deploy/monitoring/prometheus"
   [ -d "$dir" ] || return 0
@@ -382,6 +433,7 @@ fi
 
 check_packaging || STATUS=1
 check_monitoring || STATUS=1
+check_runbook || STATUS=1
 check_prometheus || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1
 
