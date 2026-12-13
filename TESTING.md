@@ -54,6 +54,16 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 - 规则校验（`[prometheus]`）：`promtool` 在 PATH 上时跑 `check config`（13 个规则文件、15 组规则）与 `test rules`（`deploy/monitoring/prometheus/tests/*.test.yml`：4 段覆盖两端对账告警的「一致/订单多/库存无/反向多」，3 段覆盖巡检停摆，4 段覆盖 5xx 比例告警，6 段覆盖积分过期任务的停摆/整轮失败/变慢）；没装 promtool 时打印 docker 兜底命令后跳过，不静默放过——CI 里装一个 promtool 就能拦住规则写错。
 - 清单校验优先用 `kubectl apply --dry-run=server`；集群不可达时退化为结构校验（Deployment 三段探针是否齐全、`timeoutSeconds` 是否过小、探针端口是否在 `containerPort` 中、`terminationGracePeriodSeconds` 是否大于停机窗口）。**结构校验不能替代 API Server 的 schema 校验**，有集群时仍应跑一次真 dry-run。
 
+### 运维演练
+
+`scripts/drill.sh` 用 Docker MySQL 8.4 + 已构建的 `*-execute.jar`，把 `docs/runbook.md` 里三段关键操作端到端跑一遍，断言全部读数据库与端点，**不看日志文本**：
+
+- `order-archive-recovery`：启动前把 `order_request` 改名 → `POST /actuator/order-request-archive` 必须 `success=false` 且 `failedRounds>=1`、指标 `result="failed"` 有值；按手册把表名改回来后再次 `POST` 必须 `success=true`、`deleted=1`，库里只剩窗口内一行与 `order_id` 为空的占号行。
+- `stock-archive-trigger`：`POST /actuator/stock-deduct-archive` 返回 `deleted=1`、`rows=1`，库里只剩 10 天前那行。
+- `point-expire-trigger`：造一条已到期批次（余额 60），`POST /actuator/point-expiry` 返回 `expiredBatches=1`，批次 `remaining=0`、余额 `0`、多一条 `-60` 的过期流水。
+
+当前 3 段、21 条断言全过。有效性实测：① 注释掉「恢复表名」那行 → 订单演练 6 条断言红（`恢复后触发 success 期望 True，实际 False`），退出码 1；② 把批次到期时间改成明天 → 积分演练 4 条断言红（`expiredBatches 期望 1，实际 0`、批次剩余仍是 60），退出码 1。脚本退出时清理容器、进程与 `logs`，`git status` 保持干净。
+
 ### 集成测试
 
 `LoginIntegrationTest`（user-service）用 Testcontainers 启动 MySQL 8.4 容器，跑通「查账号 → 校验口令 → 签发 token」，建表脚本直接读取 `docs/sql/user.sql`，不另维护一份 DDL。
