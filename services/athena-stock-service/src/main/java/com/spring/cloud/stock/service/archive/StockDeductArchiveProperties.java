@@ -37,4 +37,22 @@ public class StockDeductArchiveProperties {
      * 单轮最多跑几批，积压再多也分摊到多轮。
      */
     private int maxBatches = 20;
+
+    /**
+     * 管理端点（{@code /actuator/stock-deduct-archive}）配置。
+     */
+    private Admin admin = new Admin();
+
+    /**
+     * 管理端点开关。端点会给归档加一个「手动跑一轮」的入口，默认不装配；
+     * 打开后还要把 {@code stock-deduct-archive} 加进 {@code management.endpoints.web.exposure.include}。
+     */
+    @Data
+    public static class Admin {
+
+        /**
+         * 是否装配 {@code /actuator/stock-deduct-archive}。
+         */
+        private boolean enabled = false;
+    }
 }

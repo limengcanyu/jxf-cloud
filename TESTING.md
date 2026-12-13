@@ -90,6 +90,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 端点还做过真实 HTTP 验收：`java -jar` 起 point-service（MySQL 容器，`athena.point.expiry.enabled=true`、`athena.point.expiry.admin.enabled=true`、exposure 带 `point-expiry`），`GET /actuator/point-expiry` 得到快照、`POST` 返回 `{"skipped":false,"success":true,"expiredBatches":1}` 且 `athena_point_expire_runs_total` 从 0 变 1、库里批次剩 0 / 余额 0 / 负流水 -60；同配置但不开 `admin.enabled` 再起一个实例，`/actuator/point-expiry` 返回 404（钉住「默认不装配」，只开 exposure 不够）。
 
+`StockDeductArchiveTest` 另有 4 例归档端点（不起 Spring）：未跑过时快照 `deletedTotal=0`、`rows=0`、`nextRunAt=null`；40 天前的触发后删 1 条、10 天前的一行不动，快照读数同步；另一线程占住 `roundLock` 时 `skipped=true` 且一行不删；用不存在的表触发 → `success=false`、`failedRounds=1`、`nextRunAt` 仍写。有效性实测：① `tryLock` 改成 `lock()` → 跳过用例红；② `nextRunAt` 挪出 `finally` → 失败轮用例红。
+
+同款真实 HTTP 验收：起 stock-service（MySQL 容器，`athena.stock.deduct-archive.enabled=true`、`admin.enabled=true`、exposure 带 `stock-deduct-archive`），`POST` 返回 `{"deleted":1,"rows":1}`，库里只剩 10 天前那条，`athena_stock_deduct_archive_total{result="deleted"}=1`、`athena_stock_deduct_rows=1`、耗时 Gauge 有值；不开 `admin.enabled` 的实例路径 404。
+
 `OutboxPatrolTest` 另有两条耗时用例，用动态代理把 `OutboxStore` 包成「每次调用先睡 300ms」：跑一轮后 `lastRunMillis >= 250`（证明这个数是 `nanoTime` 真测出来的，不是写死的 0），且 `duration` Gauge 的秒值与毫秒读数一致；代理改成一睡完就抛异常，断言失败轮同样记耗时——否则「慢且一直失败」的巡检在监控上完全看不见。有效性实测：删掉 `inspectSafely` 里的 `recordRunMillis`，两条用例都变红（`实际 0`）。
 
 `OutboxPatrolTest` / `OutboxArchiveTest` 各加了一条 `nextRunAt` 用例：新建 metrics 时快照里的 `nextRunAt` 是 `null`（一次都没跑过，不能编一个时间出来），调度器跑一轮后落在「现在 + interval」附近（巡检 1 分钟给 ±5s 容差、归档 1 小时给 ±5 分钟容差）。`schedulerToleratesMissingTable` 里补断言：**失败轮也必须写 `nextRunAt`**——如果只在成功分支写，任务一直失败时这个时间会停在过去，看起来像「任务死了」而不是「任务在报错」。`OutboxAdminHttpTest` 断言响应体里出现 `"nextRunAt":`。有效性实测：把归档调度器的写入从 `finally` 挪到成功分支，`schedulerToleratesMissingTable` 变红。

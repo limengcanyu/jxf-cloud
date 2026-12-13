@@ -1,6 +1,8 @@
 package com.spring.cloud.stock.service.archive;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -35,5 +37,26 @@ public class StockDeductArchiveConfiguration {
                                                                    StockDeductArchiveProperties properties) {
         return new StockDeductArchiveScheduler(archiver, metrics, properties.getRetention(),
                 properties.getInterval());
+    }
+
+    /**
+     * 管理端点：默认关闭，要显式打开 {@code athena.stock.deduct-archive.admin.enabled}，
+     * 并把 {@code stock-deduct-archive} 加进 {@code management.endpoints.web.exposure.include}。
+     * <p>
+     * {@code @ConditionalOnClass} 用类名判断：没装 actuator 的场景不会因为引用了
+     * {@link StockDeductArchiveEndpoint} 而启动失败。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.endpoint.annotation.Endpoint")
+    @ConditionalOnProperty(prefix = "athena.stock.deduct-archive.admin", name = "enabled", havingValue = "true")
+    static class StockDeductArchiveAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        StockDeductArchiveEndpoint stockDeductArchiveEndpoint(StockDeductArchiveScheduler scheduler,
+                                                              StockDeductArchiveMetrics metrics,
+                                                              StockDeductArchiveProperties properties) {
+            return new StockDeductArchiveEndpoint(scheduler, metrics, properties);
+        }
     }
 }
