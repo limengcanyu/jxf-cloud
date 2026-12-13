@@ -33,6 +33,7 @@
   与 Java 里的点分常量比对，写错指标名直接失败。
 - 用 Grafana 11.6 真实加载 provisioning，`/api/dashboards/uid/athena-runtime` 取回 19 个面板
   （13 个数据面板 + 6 个 row），新面板 `gridPos` 与 `id` 无冲突。
+  后续加入「告警回执」一行后是 24 个面板（17 + 7），见 [告警回执看板](alert-receipt-dashboard.md)。
 
 ## 4. 已知取舍
 

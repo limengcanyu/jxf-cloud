@@ -67,6 +67,8 @@ receivers:
         send_resolved: true
 ```
 
+指标同时进「athena 运行时」看板的一行「告警回执」（见 [回执看板](alert-receipt-dashboard.md)）。
+
 ## 5. 指标与告警
 
 | 指标 | 类型 | 标签 | 含义 |
