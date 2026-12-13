@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警通知链路端到端跑一遍。
+# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警通知链路 + 发布静默端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 五段全跑
+#   ./scripts/drill.sh                      # 六段全跑
 #   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-notify
+#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-notify silence-window
 #
 # 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar。
 # 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、19094 alertmanager、19093 webhook（与日常探针错开）。
@@ -41,7 +41,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-notify)
+  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-notify silence-window)
 fi
 
 ok() {
@@ -346,20 +346,18 @@ drill_outbox_replay() {
   assert_eq "Kafka 上 order.created 的消息条数" "$delivered" "1"
 }
 
-drill_alert_notify() {
-  echo
-  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警通知里的手册链接（runbook_url）"
+# 起一套「仓库配置 + 本地接收端」的 Alertmanager：分组、压制、模板全用仓库原文，
+# 只把消息发到本机 HTTP 接收端。用 msteams 而不是 webhook —— webhook 只发原始 JSON、不渲染模板。
+start_alertmanager() {
   local dir="$LOG_DIR/alertmanager" inbox="$LOG_DIR/alertmanager-webhook.jsonl"
   rm -rf "$dir"
   mkdir -p "$dir/templates"
   cp "$ROOT_DIR/deploy/monitoring/alertmanager/alertmanager.yml" "$dir/alertmanager.yml"
   cp "$ROOT_DIR"/deploy/monitoring/alertmanager/templates/*.tmpl "$dir/templates/"
   : > "$inbox"
-  # 上一轮演练异常退出可能留着 webhook 进程，占着端口会让这一轮的接收端根本起不来
+  # 上一轮演练异常退出可能留着接收端进程，占着端口会让这一轮的接收端根本起不来
   lsof -ti "tcp:${WEBHOOK_PORT}" 2>/dev/null | xargs -r kill -9 2>/dev/null
 
-  # 只改「消息发到哪」：route.receiver 指向演练 webhook；分组、抑制、模板全部用仓库原文，
-  # 这样这条链路（规则里的 runbook_url → 模板 → 通知正文）才算真被验证过。
   python3 - "$dir/alertmanager.yml" "$WEBHOOK_PORT" <<'PYAM'
 import sys
 import yaml
@@ -370,7 +368,6 @@ with open(path, encoding="utf-8") as handle:
 config["route"]["receiver"] = "drill-webhook"
 config["route"]["group_wait"] = "5s"
 config["route"]["routes"] = []
-# 用 msteams 而不是 webhook：webhook 只发原始 JSON、不渲染模板，测不出正文里有没有手册链接
 config["receivers"].append(
     {
         "name": "drill-webhook",
@@ -411,15 +408,6 @@ http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
 PYHOOK
   PIDS+=($!)
 
-  # 规则里的 runbook_url 原样取出来：通知正文必须一字不差地带上它
-  local url
-  url="$(grep -A12 'alert: AthenaOutboxDeadLetters' \
-    "$ROOT_DIR/deploy/monitoring/prometheus/rules/athena-outbox.yml" | grep runbook_url | head -1 | sed 's/.*"\(.*\)"/\1/')"
-  if [ -z "$url" ]; then
-    bad "rules 里找不到 AthenaOutboxDeadLetters 的 runbook_url"
-    return
-  fi
-
   docker rm -f "$ALERTMANAGER_CONTAINER" >/dev/null 2>&1
   docker run -d --name "$ALERTMANAGER_CONTAINER" \
     -p "127.0.0.1:${ALERTMANAGER_PORT}:9093" \
@@ -431,38 +419,115 @@ PYHOOK
 
   local i
   for i in $(seq 1 30); do
-    curl -sf "http://127.0.0.1:${ALERTMANAGER_PORT}/-/ready" >/dev/null && break
+    curl -sf "http://127.0.0.1:${ALERTMANAGER_PORT}/-/ready" >/dev/null && return 0
     sleep 1
   done
-  if ! curl -sf "http://127.0.0.1:${ALERTMANAGER_PORT}/-/ready" >/dev/null; then
-    bad "alertmanager 30s 内没起来"
-    docker logs "$ALERTMANAGER_CONTAINER" 2>&1 | tail -10
-    return
-  fi
+  docker logs "$ALERTMANAGER_CONTAINER" 2>&1 | tail -10
+  return 1
+}
 
+# 往 Alertmanager 自己的 API 注入一条告警；返回 HTTP 状态码
+post_alert() {
+  local alertname="$1" application="$2" runbook_url="${3:-}"
+  local annotations="\"summary\":\"演练注入\",\"description\":\"演练注入的告警\""
+  [ -n "$runbook_url" ] && annotations="${annotations},\"runbook_url\":\"${runbook_url}\""
   curl -s -o /dev/null -w '%{http_code}' -X POST \
     -H 'Content-Type: application/json' \
     "http://127.0.0.1:${ALERTMANAGER_PORT}/api/v2/alerts" \
-    -d "[{\"labels\":{\"alertname\":\"AthenaOutboxDeadLetters\",\"severity\":\"warning\",\"application\":\"order-service\"},\"annotations\":{\"summary\":\"本地消息表出现死信\",\"description\":\"演练注入的死信告警\",\"runbook_url\":\"${url}\"},\"startsAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]" \
-    > "$LOG_DIR/alertmanager-post.code"
+    -d "[{\"labels\":{\"alertname\":\"${alertname}\",\"severity\":\"warning\",\"application\":\"${application}\"},\"annotations\":{${annotations}},\"startsAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]"
+}
 
-  for i in $(seq 1 60); do
-    [ -s "$inbox" ] && break
-    sleep 2
+# 等通知落到接收端，最多 $1 秒
+wait_notification() {
+  local seconds="$1" inbox="$LOG_DIR/alertmanager-webhook.jsonl" i
+  for i in $(seq 1 "$seconds"); do
+    [ -s "$inbox" ] && return 0
+    sleep 1
   done
-  if [ ! -s "$inbox" ]; then
-    bad "120s 内没收到通知（group_wait 已压到 5s）"
+  [ -s "$inbox" ]
+}
+
+drill_alert_notify() {
+  echo
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警通知里的手册链接（runbook_url）"
+  if ! start_alertmanager; then
+    bad "alertmanager 30s 内没起来"
+    return
+  fi
+  local inbox="$LOG_DIR/alertmanager-webhook.jsonl" url
+  # 规则里的 runbook_url 原样取出来：通知正文必须一字不差地带上它
+  url="$(grep -A12 'alert: AthenaOutboxDeadLetters' \
+    "$ROOT_DIR/deploy/monitoring/prometheus/rules/athena-outbox.yml" | grep runbook_url | head -1 | sed 's/.*"\(.*\)"/\1/')"
+  if [ -z "$url" ]; then
+    bad "rules 里找不到 AthenaOutboxDeadLetters 的 runbook_url"
+    return
+  fi
+
+  assert_eq "告警投递被接收（HTTP）" "$(post_alert AthenaOutboxDeadLetters order-service "$url")" "200"
+  if ! wait_notification 60; then
+    bad "60s 内没收到通知（group_wait 已压到 5s）"
     docker logs "$ALERTMANAGER_CONTAINER" 2>&1 | tail -10
     return
   fi
 
-  assert_eq "告警投递被接收（HTTP）" "$(cat "$LOG_DIR/alertmanager-post.code")" "200"
   assert_eq "通知里有告警名" "$(grep -c 'AthenaOutboxDeadLetters' "$inbox")" "1"
   assert_eq "通知里带手册链接（与规则里一字不差）" "$(grep -cF "处置手册：${url}" "$inbox")" "1"
   assert_eq "链接锚点就是告警小节" "$(printf '%s' "$url" | sed 's/.*#//')" "alert-athenaoutboxdeadletters"
   assert_eq "通知里有级别" "$(grep -c '级别：warning' "$inbox")" "1"
   assert_eq "通知里有服务" "$(grep -c '服务：order-service' "$inbox")" "1"
   assert_eq "标题说了几条在响" "$(grep -cF '[FIRING 1] AthenaOutboxDeadLetters' "$inbox")" "1"
+}
+
+drill_silence_window() {
+  echo
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：发布静默（静默期内不投递、解除后恢复）"
+  if ! start_alertmanager; then
+    bad "alertmanager 30s 内没起来"
+    return
+  fi
+  local inbox="$LOG_DIR/alertmanager-webhook.jsonl"
+  local script="$ROOT_DIR/scripts/silence.sh"
+  local url="http://127.0.0.1:${ALERTMANAGER_PORT}" out code
+
+  # 1. 护栏：超过 4 小时直接拒绝（长期静默等于把告警关掉）
+  ALERTMANAGER_URL="$url" "$script" start point-service --for 8h >"$LOG_DIR/silence-guard.out" 2>&1
+  code=$?
+  assert_eq "8 小时静默被拒（退出码）" "$code" "2"
+  assert_eq "拒绝原因写在 stderr" "$(grep -c '最多静默 4 小时' "$LOG_DIR/silence-guard.out")" "1"
+
+  # 2. 建静默
+  out="$(ALERTMANAGER_URL="$url" "$script" start order-service --for 3m)" || {
+    bad "建静默失败：$out"
+    return
+  }
+  assert_eq "静默已生效" "$(printf '%s' "$out" | grep -c '静默已生效（order-service）')" "1"
+  assert_eq "list 里能看到这一条" \
+    "$(ALERTMANAGER_URL="$url" "$script" list | grep -c 'application="order-service"')" "1"
+
+  # 3. 静默期内，同服务告警不能投递（group_wait 5s，等 20s 足够）
+  : > "$inbox"
+  post_alert AthenaOutboxDeadLetters order-service >/dev/null
+  sleep 20
+  assert_eq "静默期内同服务告警不投递（收到字节数）" "$(wc -c < "$inbox" | tr -d ' ')" "0"
+
+  # 4. 别的服务照常投递：静默只挡 order-service，不是一刀切
+  post_alert AthenaOutboxDeadLetters point-service >/dev/null
+  if wait_notification 30; then
+    ok "静默期内别的服务照常收到通知"
+  else
+    bad "静默期内别的服务也没收到通知（静默范围过大）"
+  fi
+
+  # 5. 解除后，同服务的新告警要能重新投递（换一个 alertname，另起一组，不用等 group_interval）
+  assert_eq "解除静默" "$(ALERTMANAGER_URL="$url" "$script" stop order-service | grep -c '已解除 1 条')" "1"
+  assert_eq "解除后 list 为空" "$(ALERTMANAGER_URL="$url" "$script" list | grep -c '当前没有生效中的静默')" "1"
+  : > "$inbox"
+  post_alert AthenaOutboxBacklog order-service >/dev/null
+  if wait_notification 30; then
+    ok "解除后同服务新告警恢复投递"
+  else
+    bad "解除后同服务新告警仍收不到（静默没真解除）"
+  fi
 }
 
 echo "== athena 运维演练 =="
@@ -474,10 +539,18 @@ require java
 require curl
 require python3
 
-start_mysql
-mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_order"
-mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_stock"
-mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_point"
+# 只有前四段要数据库；告警相关的两段（alert-notify / silence-window）不用起 MySQL
+for drill in "${DRILLS[@]}"; do
+  case "$drill" in
+    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay)
+      start_mysql
+      mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_order"
+      mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_stock"
+      mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_point"
+      break
+      ;;
+  esac
+done
 
 DRILL_TOTAL=${#DRILLS[@]}
 for drill in "${DRILLS[@]}"; do
@@ -488,6 +561,7 @@ for drill in "${DRILLS[@]}"; do
     point-expire-trigger) drill_point_expire_trigger ;;
     outbox-replay) drill_outbox_replay ;;
     alert-notify) drill_alert_notify ;;
+    silence-window) drill_silence_window ;;
     *) echo "未知演练：$drill" >&2; exit 2 ;;
   esac
   stop_services

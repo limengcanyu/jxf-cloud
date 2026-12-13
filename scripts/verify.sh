@@ -506,6 +506,63 @@ PYALERTMANAGER
   echo "[alertmanager] amtool check-config + athena.body 渲染 OK"
 }
 
+check_silence() {
+  local script="$ROOT_DIR/scripts/silence.sh"
+  if [ ! -f "$script" ]; then
+    echo "[silence] 没有 scripts/silence.sh，跳过"
+    return 0
+  fi
+  local errors=0 out code
+  bash -n "$script" 2>"$LOG.silence" || {
+    echo "[silence] FAILED 语法错误"
+    cat "$LOG.silence"
+    return 1
+  }
+  # 不带参数：打印用法、退出 0（当作帮助）
+  "$script" >"$LOG.silence" 2>&1
+  code=$?
+  if [ "$code" -ne 0 ] || ! grep -q "用法：" "$LOG.silence"; then
+    echo "[silence] FAILED 不带参数时应打印用法并退出 0（实际退出 $code）"
+    errors=$((errors + 1))
+  fi
+  # 缺 application：用法错误，退出 2
+  "$script" start >"$LOG.silence" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[silence] FAILED 缺 application 应退出 2"
+    errors=$((errors + 1))
+  }
+  # 护栏：超过 4 小时不许静默（这条不联网，必须在发请求之前拦下）
+  "$script" start order-service --for 8h >"$LOG.silence" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[silence] FAILED --for 8h 应退出 2"
+    errors=$((errors + 1))
+  }
+  grep -q "最多静默 4 小时" "$LOG.silence" || {
+    echo "[silence] FAILED --for 8h 的拒绝原因没写出来"
+    errors=$((errors + 1))
+  }
+  # 时长写法不合法：也要在发请求之前拦下
+  "$script" start order-service --for 30x >"$LOG.silence" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[silence] FAILED --for 30x 应退出 2"
+    errors=$((errors + 1))
+  }
+  # 实现约束：只碰 v2 silences API、只删自己建的（comment 前缀）
+  grep -q "/api/v2/silences" "$script" || {
+    echo "[silence] FAILED 没有走 Alertmanager v2 silences API"
+    errors=$((errors + 1))
+  }
+  grep -q 'MARK="\[silence.sh\]"' "$script" || {
+    echo "[silence] FAILED 缺 comment 标记，stop 会误删手工静默"
+    errors=$((errors + 1))
+  }
+  if [ "$errors" -ne 0 ]; then
+    echo "[silence] FAILED $errors 条"
+    return 1
+  fi
+  echo "[silence] 用法/护栏 5 条 + v2 API/标记 OK"
+}
+
 check_prometheus() {
   local dir="$ROOT_DIR/deploy/monitoring/prometheus"
   [ -d "$dir" ] || return 0
@@ -572,6 +629,7 @@ check_monitoring || STATUS=1
 check_runbook || STATUS=1
 check_prometheus || STATUS=1
 check_alertmanager || STATUS=1
+check_silence || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1
 
 if [ "$RUN_K8S" -eq 0 ]; then

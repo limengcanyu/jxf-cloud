@@ -370,3 +370,34 @@ Alertmanager 用 `deploy/monitoring/alertmanager/templates/athena.tmpl` 把它�
 | 规则里漏了 `runbook_url`，或链接指错锚点 | `[alertmanager]` 报「没有 annotations.runbook_url」/「手册里没有这个锚点」 |
 | 模板里「处置手册：」那行被换成别的字段 | `[alertmanager]` 报「没有渲染 .Annotations.runbook_url」 |
 | 上面都对，但通知实际发不出来 | `./scripts/drill.sh alert-notify` 用真容器 + 真 webhook 断言正文里有链接 |
+
+## 9. 发布时先静默（`scripts/silence.sh`）
+
+滚动重启那两分钟，`AthenaHttpServerErrorRateHigh`、`AthenaConsumerStalled` 这类会照常报。
+假告警把人训练两三次，人就学会忽略真告警了——所以**发布前先静默这个服务**，发布完解除。
+
+```bash
+# 本机同时跑着别的 compose 时，先确认这个地址是你这个栈的 Alertmanager
+export ALERTMANAGER_URL=http://127.0.0.1:9093
+curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
+
+./scripts/silence.sh start order-service --for 30m --comment "发 1.4.0"
+./scripts/silence.sh list
+./scripts/silence.sh stop order-service
+```
+
+三条约束，都不是建议：
+
+- **按 `application` 匹配，不问告警名**：发布影响的是一个服务，不是某一条规则。
+  静默期内这个服务的新老告警都不发，别的服务照常发（演练里专门断言了这一点）。
+- **默认 30 分钟、最长 4 小时**：超过要显式 `--force`，否则脚本直接拒绝。
+  长期静默等于把告警关掉，而且没人记得回来解除。
+- **`stop` 只删自己建的**：只处理 `comment` 以 `[silence.sh]` 开头的静默，
+  别人在 Alertmanager UI 上手工加的不动。所以发布完放心 `stop <application>`。
+
+发布流程里插在哪：`start` → 滚动重启 → 冒烟（下单、查单、看板 5xx）→ `stop`。
+如果冒烟没过要回滚，**先回滚再 `stop`**：静默留到回滚结束，否则回滚过程中的真异常也被吞掉。
+静默到期时间到了会自动失效，忘了 `stop` 也只是最多多静 4 小时。
+
+验证这条链路：`./scripts/drill.sh silence-window`（9 条断言：8 小时被拒、建静默、list 可见、
+静默期内同服务不投递、别的服务照常投递、解除、解除后恢复投递）。
