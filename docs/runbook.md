@@ -1,7 +1,7 @@
 # 值班手册：告警怎么处置
 
 这份手册按告警名分节，只回答三件事：**这条告警到底在说什么、第一眼看哪里、什么情况下必须停机**。
-手册里最关键的三段操作（归档失败恢复、库存归档触发、积分过期触发）由 `scripts/drill.sh` 端到端演练，改过端点或开关后先跑它。规则定义在 `deploy/monitoring/prometheus/rules/*.yml`，面板在 `deploy/monitoring/grafana/provisioning/dashboards/`。
+手册里最关键的四段写操作（归档失败恢复、库存归档触发、积分过期触发、死信重投）由 `scripts/drill.sh` 端到端演练，改过端点或开关后先跑它。规则定义在 `deploy/monitoring/prometheus/rules/*.yml`，面板在 `deploy/monitoring/grafana/provisioning/dashboards/`。
 告警名与规则文件一一对应，`scripts/verify.sh` 的 `[runbook]` 会检查每条规则都在这份手册里有对应小节。
 
 ## 0. 通用步骤

@@ -6,7 +6,7 @@
 这些操作此前只在单件开发时各自验证过一次，靠的是手工起容器、手工 curl。**手册本身没有被执行过**：
 改坏一个参数、端点改名、开关名写错，手册里的步骤就悄悄失效了。
 
-这一件做 `scripts/drill.sh`：用 Docker + 打好的 `*-execute.jar` 把手册里最危险的三段操作端到端跑一遍，
+这一件做 `scripts/drill.sh`：用 Docker + 打好的 `*-execute.jar` 把手册里最危险的四段写操作端到端跑一遍，
 每条断言都对应手册里的一句话，失败了直接非 0 退出。
 
 ## 2. 演练内容
@@ -16,13 +16,18 @@
 | 1 | `order-archive-recovery` | 启动前把 `order_request` 改名，归档必然报「表不存在」 | `POST /actuator/order-request-archive` 先失败；改名恢复后再 `POST` | 第一次 `success=false` 且 `failedRounds>=1`；恢复后 `success=true`、`deleted=1`；库里只剩窗口内一行与占号未回填一行；`athena_order_request_archive_total{result="failed"}>=1` |
 | 2 | `stock-archive-trigger` | 无（正常路径） | 直接 `POST /actuator/stock-deduct-archive` | `deleted=1`、`rows=1`；库里只剩 10 天前那一行 |
 | 3 | `point-expire-trigger` | 无（正常路径） | `POST /actuator/point-expiry` | `expiredBatches=1`；批次 `remaining=0`、余额 `0`、多出一条 `count=-60` 的过期流水 |
+| 4 | `outbox-replay` | 直接插一条 `FAILED` 死信（`retry_count=3`） | `POST /actuator/outbox?replayAllDead=true`，等投递线程跑完再重投一次 | 首次 `requested=1`、`replayed=1`，随后 `sent=1`/`failed=0`、库里状态 `SENT`；第二次 `requested=0`、`replayed=0`；Kafka 上 `order.created` 正好 1 条消息 |
 
-**没有覆盖 `replayAllDead`**：它需要真的 Kafka 与一条死信消息，起一套环境的成本远超这一件，
-按「一次只做一个组件」留到下一次单独做（届时加 `outbox-replay` 演练）。
+演练 4 额外起一个单节点 KRaft Kafka（`apache/kafka:3.9.1`），**双 listener**：容器内用
+`localhost:29092` 自测，宿主机用 `127.0.0.1:19092` 给服务连。用单 listener 把 advertised 写成
+`127.0.0.1:19092` 时，容器里的 `kafka-topics.sh` 会被元数据指回一个容器内不存在的地址，命令挂住不返回——
+这是本次踩到的第二个坑。
 
 ## 3. 脚本约定
 
-- 一条命令：`./scripts/drill.sh`；可 `./scripts/drill.sh order-archive-recovery` 只跑一段。
+- 一条命令：`./scripts/drill.sh`；可 `./scripts/drill.sh outbox-replay` 只跑一段。
+- 写操作统一带 `Content-Type: application/json`：Spring Boot 4 下带参数的写操作缺这个头直接 415
+  （`Content-Type 'null' is not supported`），演练第一次跑就撞上了。
 - 端口固定为 18401（MySQL）、18011（order）、18031（stock）、18021（point），与日常探针错开；
   启动前先删同名容器，退出时（含失败）清理容器、进程、`logs`。
 - 前置：本机有 Docker 与 Java 21+，且 `services/*/target/*-execute.jar` 已构建（脚本会检查并提示
@@ -33,7 +38,7 @@
 
 ## 4. 验收
 
-- 三段演练全部通过，退出码 0；
-- 有效性实测：把演练 1 的「恢复改名」注释掉，脚本必须在第二次 `POST` 处失败并以 1 退出；
-  把积分演练的过期时间改成未来，`expiredBatches` 断言必须失败。
+- 四段演练全部通过（30 条断言），退出码 0；
+- 有效性实测：把演练 1 的「恢复改名」注释掉 → 6 条断言红；把积分演练的过期时间改成未来 →
+  4 条断言红；把死信行状态插成 `SENT` → 4 条断言红；三处都以 1 退出。
 - 跑完 `git status` 干净（脚本自己清理 `logs` 与容器）。

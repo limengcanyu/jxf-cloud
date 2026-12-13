@@ -56,13 +56,14 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 ### 运维演练
 
-`scripts/drill.sh` 用 Docker MySQL 8.4 + 已构建的 `*-execute.jar`，把 `docs/runbook.md` 里三段关键操作端到端跑一遍，断言全部读数据库与端点，**不看日志文本**：
+`scripts/drill.sh` 用 Docker MySQL 8.4 + 已构建的 `*-execute.jar`，把 `docs/runbook.md` 里四段关键操作端到端跑一遍，断言全部读数据库与端点，**不看日志文本**：
 
 - `order-archive-recovery`：启动前把 `order_request` 改名 → `POST /actuator/order-request-archive` 必须 `success=false` 且 `failedRounds>=1`、指标 `result="failed"` 有值；按手册把表名改回来后再次 `POST` 必须 `success=true`、`deleted=1`，库里只剩窗口内一行与 `order_id` 为空的占号行。
 - `stock-archive-trigger`：`POST /actuator/stock-deduct-archive` 返回 `deleted=1`、`rows=1`，库里只剩 10 天前那行。
 - `point-expire-trigger`：造一条已到期批次（余额 60），`POST /actuator/point-expiry` 返回 `expiredBatches=1`，批次 `remaining=0`、余额 `0`、多一条 `-60` 的过期流水。
+- `outbox-replay`（额外起一个单节点 KRaft Kafka `apache/kafka:3.9.1`，双 listener：容器内 `localhost:29092`、宿主机 `127.0.0.1:19092`）：直接插一条 `FAILED` 死信（`retry_count=3`），`GET /actuator/outbox` 的 `failed=1`；`POST /actuator/outbox?replayAllDead=true` 返回 `requested=1`、`replayed=1`，等投递线程跑完 `sent=1`/`failed=0`、库里状态变 `SENT`；再次重投返回 `requested=0`/`replayed=0`；最后用 `kafka-console-consumer --from-beginning` 数 `order.created` 的消息，必须正好 1 条——重复重投不产生第二条。
 
-当前 3 段、21 条断言全过。有效性实测：① 注释掉「恢复表名」那行 → 订单演练 6 条断言红（`恢复后触发 success 期望 True，实际 False`），退出码 1；② 把批次到期时间改成明天 → 积分演练 4 条断言红（`expiredBatches 期望 1，实际 0`、批次剩余仍是 60），退出码 1。脚本退出时清理容器、进程与 `logs`，`git status` 保持干净。
+当前 4 段、30 条断言全过。有效性实测：① 注释掉「恢复表名」那行 → 订单演练 6 条断言红（`恢复后触发 success 期望 True，实际 False`），退出码 1；② 把批次到期时间改成明天 → 积分演练 4 条断言红（`expiredBatches 期望 1，实际 0`、批次剩余仍是 60），退出码 1；③ 把死信行的状态插成 `SENT` → 重投演练 4 条断言红（`重投前死信条数 failed 期望 1，实际 0`，`requested/replayed` 都是 0），退出码 1。脚本退出时清理容器、进程与 `logs`，`git status` 保持干净。写操作统一带 `Content-Type: application/json`：Spring Boot 4 的带参数写操作没有这个头会直接 415（`Content-Type 'null' is not supported`），这是本次演练暴露出来的第一坑。
 
 ### 集成测试
 

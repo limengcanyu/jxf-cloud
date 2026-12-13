@@ -3,12 +3,12 @@
 # 运维演练：把 docs/runbook.md 里最危险的三段操作端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 三段全跑
+#   ./scripts/drill.sh                      # 四段全跑
 #   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger
+#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay
 #
 # 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar。
-# 端口：18401 MySQL、18011 order、18031 stock、18021 point（与日常探针错开）。
+# 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point（与日常探针错开）。
 # 退出码：全部断言通过为 0，任何一条失败为 1。
 
 set -uo pipefail
@@ -16,6 +16,8 @@ set -uo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MYSQL_CONTAINER="athena-drill-mysql"
 MYSQL_PORT=18401
+KAFKA_CONTAINER="athena-drill-kafka"
+KAFKA_PORT=19092
 MYSQL_PASSWORD=root
 LOG_DIR="${TMPDIR:-/tmp}/athena-drill"
 PIDS=()
@@ -34,7 +36,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger)
+  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay)
 fi
 
 ok() {
@@ -73,7 +75,7 @@ stop_services() {
 
 cleanup() {
   stop_services
-  docker rm -f "$MYSQL_CONTAINER" >/dev/null 2>&1
+  docker rm -f "$MYSQL_CONTAINER" "$KAFKA_CONTAINER" >/dev/null 2>&1
   rm -rf "$ROOT_DIR/logs" "$ROOT_DIR"/services/*/logs
 }
 
@@ -151,7 +153,8 @@ start_service() {
 }
 
 post() {
-  curl -s -X POST "http://127.0.0.1:$1/actuator/$2"
+  # Spring Boot 4 的写操作要求带 Content-Type，否则 415「Content-Type 'null' is not supported」
+  curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$1/actuator/$2"
 }
 
 get() {
@@ -160,6 +163,36 @@ get() {
 
 json_field() {
   python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]))' "$1"
+}
+
+start_kafka() {
+  echo "== 启动 Kafka（${KAFKA_PORT}，单节点 KRaft）"
+  docker rm -f "$KAFKA_CONTAINER" >/dev/null 2>&1
+  docker run -d --name "$KAFKA_CONTAINER" -p "$KAFKA_PORT":9092 \
+    -e KAFKA_NODE_ID=1 \
+    -e KAFKA_PROCESS_ROLES=broker,controller \
+    -e KAFKA_LISTENERS=INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093 \
+    -e KAFKA_ADVERTISED_LISTENERS=INTERNAL://localhost:29092,EXTERNAL://127.0.0.1:${KAFKA_PORT} \
+    -e KAFKA_CONTROLLER_LISTENER_NAMES=CONTROLLER \
+    -e KAFKA_LISTENER_SECURITY_PROTOCOL_MAP=INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT \
+    -e KAFKA_CONTROLLER_QUORUM_VOTERS=1@localhost:9093 \
+    -e KAFKA_INTER_BROKER_LISTENER_NAME=INTERNAL \
+    -e KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR=1 \
+    -e KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR=1 \
+    -e KAFKA_TRANSACTION_STATE_LOG_MIN_ISR=1 \
+    -e KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS=0 \
+    apache/kafka:3.9.1 >/dev/null || { echo "起不来 Kafka 容器" >&2; exit 2; }
+  local i
+  for i in $(seq 1 40); do
+    if docker exec "$KAFKA_CONTAINER" /opt/kafka/bin/kafka-topics.sh \
+      --bootstrap-server localhost:29092 --list >/dev/null 2>&1; then
+      echo "   Kafka 就绪"
+      return 0
+    fi
+    sleep 3
+  done
+  echo "Kafka 120s 内没就绪" >&2
+  exit 2
 }
 
 drill_order_archive_recovery() {
@@ -253,6 +286,53 @@ drill_point_expire_trigger() {
   assert_eq "写了一条 -60 的过期流水" "$(mysql_q seata_point "SELECT count FROM point_flow WHERE message_id LIKE 'point-expire:%'")" "-60"
 }
 
+drill_outbox_replay() {
+  echo
+  echo "== 演练 4/4：outbox 死信重投（replayAllDead）"
+  start_kafka
+  mysql_file seata_order "$ROOT_DIR/docs/sql/order.sql"
+  mysql_file seata_order "$ROOT_DIR/docs/sql/reliable-message.sql"
+  mysql_q seata_order "INSERT INTO athena_outbox_message(message_id, topic, payload, status, retry_count, next_retry_at, last_error, created_at, updated_at) VALUES \
+    ('drill-dead-1', 'order.created', '{\"orderId\":990001,\"userId\":\"drill-user\",\"commodityCode\":\"SKU-DRILL\",\"count\":1}', 'FAILED', 3, NOW(3), 'drill: 下游 500', NOW(3), NOW(3))"
+
+  start_service drill-outbox athena-order-service 18011 \
+    ATHENA_RELIABLE_MESSAGE_ADMIN_ENABLED=true \
+    KAFKA_BOOTSTRAP_SERVERS=127.0.0.1:${KAFKA_PORT} \
+    MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics,prometheus,outbox
+
+  local overview body
+  overview="$(get 18011 outbox)"
+  assert_eq "重投前死信条数 failed" "$(printf '%s' "$overview" | json_field failed)" "1"
+
+  body="$(post 18011 'outbox?replayAllDead=true')"
+  assert_eq "重投请求条数 requested" "$(printf '%s' "$body" | json_field requested)" "1"
+  assert_eq "实际放回队列条数 replayed" "$(printf '%s' "$body" | json_field replayed)" "1"
+
+  local i sent failed
+  sent=0
+  failed=1
+  for i in $(seq 1 20); do
+    overview="$(get 18011 outbox)"
+    sent="$(printf '%s' "$overview" | json_field sent)"
+    failed="$(printf '%s' "$overview" | json_field failed)"
+    [ "$sent" = "1" ] && [ "$failed" = "0" ] && break
+    sleep 2
+  done
+  assert_eq "重投后已发送 sent" "$sent" "1"
+  assert_eq "重投后死信 failed" "$failed" "0"
+  assert_eq "库里状态已是 SENT" "$(mysql_q seata_order "SELECT status FROM athena_outbox_message WHERE message_id='drill-dead-1'")" "SENT"
+
+  body="$(post 18011 'outbox?replayAllDead=true')"
+  assert_eq "重复重投 requested" "$(printf '%s' "$body" | json_field requested)" "0"
+  assert_eq "重复重投 replayed" "$(printf '%s' "$body" | json_field replayed)" "0"
+
+  local delivered
+  delivered="$(docker exec "$KAFKA_CONTAINER" /opt/kafka/bin/kafka-console-consumer.sh \
+    --bootstrap-server localhost:29092 --topic order.created --from-beginning \
+    --max-messages 5 --timeout-ms 15000 2>/dev/null | grep -c .)"
+  assert_eq "Kafka 上 order.created 的消息条数" "$delivered" "1"
+}
+
 echo "== athena 运维演练 =="
 echo "   根目录 : $ROOT_DIR"
 echo "   演练项 : ${DRILLS[*]}"
@@ -272,6 +352,7 @@ for drill in "${DRILLS[@]}"; do
     order-archive-recovery) drill_order_archive_recovery ;;
     stock-archive-trigger) drill_stock_archive_trigger ;;
     point-expire-trigger) drill_point_expire_trigger ;;
+    outbox-replay) drill_outbox_replay ;;
     *) echo "未知演练：$drill" >&2; exit 2 ;;
   esac
   stop_services
