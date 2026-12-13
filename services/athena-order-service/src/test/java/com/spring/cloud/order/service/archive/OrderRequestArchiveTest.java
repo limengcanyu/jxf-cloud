@@ -20,9 +20,14 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -47,6 +52,8 @@ class OrderRequestArchiveTest {
 
     private JdbcTemplate jdbcTemplate;
 
+    private SimpleMeterRegistry registry;
+
     private OrderRequestArchiveMetrics metrics;
 
     @BeforeEach
@@ -57,7 +64,8 @@ class OrderRequestArchiveTest {
         dataSource.setPassword(MYSQL.getPassword());
         jdbcTemplate = new JdbcTemplate(dataSource);
         jdbcTemplate.update("DELETE FROM order_request");
-        metrics = new OrderRequestArchiveMetrics(new SimpleMeterRegistry());
+        registry = new SimpleMeterRegistry();
+        metrics = new OrderRequestArchiveMetrics(registry);
     }
 
     @Test
@@ -188,6 +196,110 @@ class OrderRequestArchiveTest {
         assertTrue(assertThrows(IllegalArgumentException.class,
                 () -> new OrderRequestArchiveScheduler(archiver, metrics, Duration.ofDays(30), Duration.ZERO))
                 .getMessage().contains("interval"));
+    }
+
+    @Test
+    @DisplayName("端点：一次没跑过时读数是 0，下一轮时间为空")
+    void endpointReportsSnapshotBeforeAnyRound() {
+        OrderRequestArchiveEndpoint endpoint = endpoint(archiver(100, 10));
+
+        OrderRequestArchiveEndpoint.Snapshot snapshot = endpoint.snapshot();
+
+        assertFalse(snapshot.running(), "没 start 时定时器不算在跑");
+        assertFalse(snapshot.inFlight());
+        assertEquals(Duration.ofDays(30), snapshot.retention());
+        assertEquals(0, snapshot.deletedTotal());
+        assertEquals(0, snapshot.failedRounds());
+        assertEquals(0, snapshot.rows());
+        assertEquals(0, snapshot.lastDeleted());
+        assertNull(snapshot.nextRunAt());
+    }
+
+    @Test
+    @DisplayName("端点：手动触发只删窗口外已回填的行，占号行留着")
+    void endpointTriggersRoundAndReportsResult() {
+        insert("too-old", 40, 1001);
+        insert("just-inside", 10, 1002);
+        insert("too-old-unfilled", 40, null);
+        OrderRequestArchiveEndpoint endpoint = endpoint(archiver(100, 10));
+
+        OrderRequestArchiveEndpoint.TriggerResult result = endpoint.trigger();
+
+        assertFalse(result.skipped());
+        assertTrue(result.success());
+        assertEquals(1, result.deleted());
+        assertEquals(1, countOf("too-old-unfilled"), "占号未回填的行不能由端点顺手删掉");
+        assertEquals(1, countOf("just-inside"));
+        OrderRequestArchiveEndpoint.Snapshot snapshot = endpoint.snapshot();
+        assertEquals(1, snapshot.deletedTotal());
+        assertEquals(2, snapshot.rows());
+        assertEquals(1, snapshot.lastDeleted());
+        assertNotNull(snapshot.nextRunAt());
+        double seconds = registry.get("athena.order.request.archive.duration").gauge().value();
+        assertEquals(snapshot.lastRunMillis() / 1000.0, seconds, 0.001, "Gauge 是秒，别把毫秒数当秒报出去");
+    }
+
+    @Test
+    @DisplayName("端点：已有一轮在跑时触发直接跳过，不删任何行")
+    void endpointSkipsWhileRoundInFlight() throws InterruptedException {
+        insert("too-old", 40, 1001);
+        OrderRequestArchiveScheduler scheduler = new OrderRequestArchiveScheduler(archiver(100, 10), metrics,
+                Duration.ofDays(30), Duration.ofHours(1));
+        OrderRequestArchiveEndpoint endpoint = new OrderRequestArchiveEndpoint(scheduler, metrics,
+                new OrderRequestArchiveProperties());
+
+        // 锁必须由另一个线程持有：ReentrantLock 同线程可重入，本线程持锁再 tryLock 会成功
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            scheduler.roundLock.lock();
+            locked.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                scheduler.roundLock.unlock();
+            }
+        }, "request-archive-holder");
+        holder.start();
+        assertTrue(locked.await(5, TimeUnit.SECONDS));
+        try {
+            assertTrue(scheduler.inFlight());
+            OrderRequestArchiveEndpoint.TriggerResult result = endpoint.trigger();
+
+            assertTrue(result.skipped());
+            assertFalse(result.success());
+            assertEquals(1, countOf("too-old"), "跳过的一轮不能删任何行");
+            assertEquals(0, endpoint.snapshot().deletedTotal());
+        } finally {
+            release.countDown();
+        }
+        holder.join(5000);
+        assertFalse(scheduler.inFlight());
+    }
+
+    @Test
+    @DisplayName("端点：表缺失时返回 success=false，不向外抛，失败轮也排下一轮")
+    void endpointReportsFailureWithoutThrowing() {
+        OrderRequestArchiver broken = new OrderRequestArchiver(jdbcTemplate, "order_request_missing", 100, 10,
+                metrics);
+        OrderRequestArchiveEndpoint endpoint = endpoint(broken);
+
+        OrderRequestArchiveEndpoint.TriggerResult result = endpoint.trigger();
+
+        assertFalse(result.skipped());
+        assertFalse(result.success());
+        assertEquals(0, result.deleted());
+        OrderRequestArchiveEndpoint.Snapshot snapshot = endpoint.snapshot();
+        assertEquals(1, snapshot.failedRounds());
+        assertNotNull(snapshot.nextRunAt(), "失败的一轮也要排下一轮");
+    }
+
+    private OrderRequestArchiveEndpoint endpoint(OrderRequestArchiver archiver) {
+        OrderRequestArchiveScheduler scheduler = new OrderRequestArchiveScheduler(archiver, metrics,
+                Duration.ofDays(30), Duration.ofHours(1));
+        return new OrderRequestArchiveEndpoint(scheduler, metrics, new OrderRequestArchiveProperties());
     }
 
     private OrderRequestArchiver archiver(int batchSize, int maxBatches) {

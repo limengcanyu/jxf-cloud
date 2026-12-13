@@ -39,7 +39,7 @@ public class StockDeductArchiveMetrics {
         Gauge.builder("athena.stock.deduct.rows", rows, AtomicLong::doubleValue)
                 .description("库存幂等表当前行数（每轮归档后采样）")
                 .register(registry);
-        Gauge.builder("athena.stock.deduct.archive.duration", lastRunMillis, AtomicLong::doubleValue)
+        Gauge.builder("athena.stock.deduct.archive.duration", lastRunMillis, value -> value.get() / 1000.0)
                 .baseUnit("seconds")
                 .description("库存幂等表归档最近一轮耗时")
                 .register(registry);
@@ -81,7 +81,7 @@ public class StockDeductArchiveMetrics {
     }
 
     /**
-     * 记录最近一轮耗时（毫秒），Gauge 以秒为单位暴露。
+     * 记录最近一轮耗时（毫秒）；Gauge 读数除以 1000 暴露成秒，别把毫秒数当秒报出去。
      */
     void updateLastRunMillis(long millis) {
         lastRunMillis.set(Math.max(millis, 0L));

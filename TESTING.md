@@ -94,6 +94,10 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 同款真实 HTTP 验收：起 stock-service（MySQL 容器，`athena.stock.deduct-archive.enabled=true`、`admin.enabled=true`、exposure 带 `stock-deduct-archive`），`POST` 返回 `{"deleted":1,"rows":1}`，库里只剩 10 天前那条，`athena_stock_deduct_archive_total{result="deleted"}=1`、`athena_stock_deduct_rows=1`、耗时 Gauge 有值；不开 `admin.enabled` 的实例路径 404。
 
+`OrderRequestArchiveTest` 另有 4 例归档端点（同样不起 Spring）：未跑过时快照 `deletedTotal=0`、`rows=0`、`nextRunAt=null`；手动触发后 40 天前且 `order_id` 已回填的那行被删、10 天前的和 40 天前但 `order_id` 为空的两行都留着（端点不带绕过归档条件的参数），快照读数同步；另一线程占住 `roundLock` 时 `skipped=true` 且一行不删；用不存在的表触发 → `success=false`、`failedRounds=1`、`nextRunAt` 仍写。有效性实测：把 `runOnce` 的 `tryLock` 换成 `lock()` 后跳过用例红（等持锁线程释放后照删，`skipped` 断言失败）；把 `nextRunAt` 挪出 `finally` 则失败轮用例红（`expected: not <null>`）。
+
+同款真实 HTTP 验收：起 order-service（MySQL 容器，`athena.order.request-archive.enabled=true`、`admin.enabled=true`、exposure 带 `order-request-archive`），`POST` 返回 `{"deleted":1,"rows":2}`，窗口外已回填的删掉、10 天前的与占号未回填的都在，`athena_order_request_archive_total{result="deleted"}=1`、`athena_order_request_rows=2`、耗时 Gauge 有值；不开 `admin.enabled` 的实例路径 404。
+
 `OutboxPatrolTest` 另有两条耗时用例，用动态代理把 `OutboxStore` 包成「每次调用先睡 300ms」：跑一轮后 `lastRunMillis >= 250`（证明这个数是 `nanoTime` 真测出来的，不是写死的 0），且 `duration` Gauge 的秒值与毫秒读数一致；代理改成一睡完就抛异常，断言失败轮同样记耗时——否则「慢且一直失败」的巡检在监控上完全看不见。有效性实测：删掉 `inspectSafely` 里的 `recordRunMillis`，两条用例都变红（`实际 0`）。
 
 `OutboxPatrolTest` / `OutboxArchiveTest` 各加了一条 `nextRunAt` 用例：新建 metrics 时快照里的 `nextRunAt` 是 `null`（一次都没跑过，不能编一个时间出来），调度器跑一轮后落在「现在 + interval」附近（巡检 1 分钟给 ±5s 容差、归档 1 小时给 ±5 分钟容差）。`schedulerToleratesMissingTable` 里补断言：**失败轮也必须写 `nextRunAt`**——如果只在成功分支写，任务一直失败时这个时间会停在过去，看起来像「任务死了」而不是「任务在报错」。`OutboxAdminHttpTest` 断言响应体里出现 `"nextRunAt":`。有效性实测：把归档调度器的写入从 `finally` 挪到成功分支，`schedulerToleratesMissingTable` 变红。

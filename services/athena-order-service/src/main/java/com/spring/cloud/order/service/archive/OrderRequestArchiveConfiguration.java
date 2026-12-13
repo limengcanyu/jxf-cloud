@@ -1,6 +1,8 @@
 package com.spring.cloud.order.service.archive;
 
 import io.micrometer.core.instrument.MeterRegistry;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
@@ -35,5 +37,26 @@ public class OrderRequestArchiveConfiguration {
                                                                      OrderRequestArchiveProperties properties) {
         return new OrderRequestArchiveScheduler(archiver, metrics, properties.getRetention(),
                 properties.getInterval());
+    }
+
+    /**
+     * 管理端点：默认关闭，要显式打开 {@code athena.order.request-archive.admin.enabled}，
+     * 并把 {@code order-request-archive} 加进 {@code management.endpoints.web.exposure.include}。
+     * <p>
+     * {@code @ConditionalOnClass} 用类名判断：没装 actuator 的场景不会因为引用了
+     * {@link OrderRequestArchiveEndpoint} 而启动失败。
+     */
+    @Configuration(proxyBeanMethods = false)
+    @ConditionalOnClass(name = "org.springframework.boot.actuate.endpoint.annotation.Endpoint")
+    @ConditionalOnProperty(prefix = "athena.order.request-archive.admin", name = "enabled", havingValue = "true")
+    static class OrderRequestArchiveAdminConfiguration {
+
+        @Bean
+        @ConditionalOnMissingBean
+        OrderRequestArchiveEndpoint orderRequestArchiveEndpoint(OrderRequestArchiveScheduler scheduler,
+                                                                OrderRequestArchiveMetrics metrics,
+                                                                OrderRequestArchiveProperties properties) {
+            return new OrderRequestArchiveEndpoint(scheduler, metrics, properties);
+        }
     }
 }
