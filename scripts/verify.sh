@@ -376,6 +376,12 @@ for number, line in curls:
 if re.search(r"/actuator/outbox\s*\{", doc):
     errors.append("runbook 里重投写成了 JSON body（/actuator/outbox {…}），端点只认查询参数")
 
+# 5. 每条告警小节都要带固定锚点：告警通知里的 runbook_url 就是 #alert-<小写告警名>
+for alert in sorted(alerts):
+    anchor = '<a id="alert-%s">' % alert.lower()
+    if anchor not in doc:
+        errors.append("告警 %s 的小节缺锚点 %s，通知里的链接跳不过来" % (alert, anchor))
+
 print("[runbook] 告警 %d 条、自定义端点 %d 个、curl 示例 %d 条" % (len(alerts), len(declared), len(curls)))
 if errors:
     for item in errors:
@@ -383,6 +389,121 @@ if errors:
     sys.exit(1)
 print("[runbook] OK")
 PYRUNBOOK
+}
+
+check_alertmanager() {
+  local dir="$ROOT_DIR/deploy/monitoring/alertmanager"
+  if [ ! -d "$dir" ]; then
+    echo "[alertmanager] 没有 deploy/monitoring/alertmanager，跳过"
+    return 0
+  fi
+  if ! python3 - "$ROOT_DIR" <<'PYALERTMANAGER'
+import glob
+import os
+import re
+import sys
+
+import yaml
+
+root = sys.argv[1]
+am_dir = os.path.join(root, "deploy", "monitoring", "alertmanager")
+rules_dir = os.path.join(root, "deploy", "monitoring", "prometheus", "rules")
+runbook = open(os.path.join(root, "docs", "runbook.md"), encoding="utf-8").read()
+errors = []
+
+# 本仓库手册的固定地址：告警通知点了要能跳。仓库搬走/换分支时改这里 + 30 条规则（会被下面的比对逼着改）
+BASE = "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md"
+
+config_path = os.path.join(am_dir, "alertmanager.yml")
+try:
+    config = yaml.safe_load(open(config_path, encoding="utf-8"))
+except Exception as exc:  # noqa: BLE001 - 校验脚本，语法错误要原样报给用户
+    print("[alertmanager] FAILED alertmanager.yml 解析失败：%s" % exc)
+    sys.exit(1)
+
+# 1. 路由指到的 receiver 必须真的存在，否则告警静默丢弃（alertmanager 启动时才报错）
+receivers = {item.get("name") for item in config.get("receivers") or []}
+route = config.get("route") or {}
+if not receivers:
+    errors.append("alertmanager.yml 里一个 receiver 都没有")
+if route.get("receiver") not in receivers:
+    errors.append("route.receiver=%r 不在 receivers 里，告警会被丢掉" % route.get("receiver"))
+for sub in route.get("routes") or []:
+    if sub.get("receiver") not in receivers:
+        errors.append("子路由 %r 指向不存在的 receiver" % sub.get("receiver"))
+for rule in config.get("inhibit_rules") or []:
+    if not rule.get("source_matchers"):
+        errors.append("inhibit_rules 有一条没写 source_matchers")
+
+# 2. 模板必须存在，且正文必须带 runbook_url（否则通知里没有手册链接，这一件就白做了）
+template_paths = config.get("templates") or []
+if not template_paths:
+    errors.append("alertmanager.yml 没配 templates，通知正文不会带手册链接")
+local_templates = []
+for path in template_paths:
+    pattern = path.replace("/etc/alertmanager/templates", os.path.join(am_dir, "templates"))
+    hits = sorted(glob.glob(pattern))
+    if not hits:
+        errors.append("templates 指向 %s，本地 deploy/monitoring/alertmanager 下找不到对应文件" % path)
+    local_templates.extend(hits)
+for path in local_templates:
+    body = open(path, encoding="utf-8").read()
+    # 必须是「处置手册：」那一行真的把这个注解渲染出来；光在文件里出现字符串不算
+    # （改坏成 summary 时，if 条件里还留着 runbook_url，只查字符串会漏）
+    if not re.search(r"^处置手册：\{\{\s*\.Annotations\.runbook_url\s*\}\}\s*$", body, re.M):
+        errors.append("%s 的「处置手册：」那行没有渲染 .Annotations.runbook_url" % os.path.basename(path))
+
+# 3. 每条规则都要有 runbook_url，且指向手册里真实存在的锚点
+alerts = {}
+for path in sorted(glob.glob(os.path.join(rules_dir, "*.yml"))):
+    data = yaml.safe_load(open(path, encoding="utf-8")) or {}
+    for group in data.get("groups") or []:
+        for rule in group.get("rules") or []:
+            if "alert" in rule:
+                alerts[rule["alert"]] = (rule.get("annotations") or {}, os.path.basename(path))
+for name, (annotations, filename) in sorted(alerts.items()):
+    url = annotations.get("runbook_url")
+    if not url:
+        errors.append("%s 的 %s 没有 annotations.runbook_url" % (filename, name))
+        continue
+    expected = "%s#alert-%s" % (BASE, name.lower())
+    if url != expected:
+        errors.append("%s 的 %s runbook_url 应为 %s" % (filename, name, expected))
+        continue
+    if ('<a id="alert-%s">' % name.lower()) not in runbook:
+        errors.append("%s 的 %s 指向手册锚点 #alert-%s，但手册里没有这个锚点" % (filename, name, name.lower()))
+
+print("[alertmanager] 告警 %d 条、receiver %d 个、模板 %d 个、手册链接自带" % (len(alerts), len(receivers), len(local_templates)))
+if errors:
+    for item in errors:
+        print("[alertmanager] FAILED " + item)
+    sys.exit(1)
+PYALERTMANAGER
+  then
+    return 1
+  fi
+
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "[alertmanager] 没有 docker，跳过 amtool 实跑（手动：docker run --rm -v \"$dir:/am:ro\" --entrypoint amtool prom/alertmanager:v0.28.1 check-config /am/alertmanager.yml）"
+    return 0
+  fi
+  local image="prom/alertmanager:v0.28.1"
+  if ! docker run --rm -v "$dir:/am:ro" --entrypoint amtool "$image" check-config /am/alertmanager.yml >"$LOG.alertmanager" 2>&1; then
+    echo "[alertmanager] FAILED amtool check-config"
+    tail -10 "$LOG.alertmanager"
+    return 1
+  fi
+  # 模板只有 Alertmanager 渲染时才报错（比如 .Alerts.Firing 写错），这里先让它渲染一遍
+  for tpl in "$dir"/templates/*.tmpl; do
+    [ -f "$tpl" ] || continue
+    if ! docker run --rm -v "$dir/templates:/tpl:ro" --entrypoint amtool "$image" \
+      template render --template.glob='/tpl/*.tmpl' --template.text='{{ template "athena.body" . }}' >"$LOG.alertmanager.tpl" 2>&1; then
+      echo "[alertmanager] FAILED 模板渲染失败：$(basename "$tpl")"
+      tail -10 "$LOG.alertmanager.tpl"
+      return 1
+    fi
+  done
+  echo "[alertmanager] amtool check-config + athena.body 渲染 OK"
 }
 
 check_prometheus() {
@@ -450,6 +571,7 @@ check_packaging || STATUS=1
 check_monitoring || STATUS=1
 check_runbook || STATUS=1
 check_prometheus || STATUS=1
+check_alertmanager || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1
 
 if [ "$RUN_K8S" -eq 0 ]; then

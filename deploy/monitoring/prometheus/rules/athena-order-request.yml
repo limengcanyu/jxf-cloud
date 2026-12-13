@@ -14,6 +14,7 @@ groups:
         annotations:
           summary: "下单幂等表归档在失败"
           description: "最近一小时出现 {{ $value }} 次归档失败；看 athena-order 日志里的「下单幂等表归档失败」。表名不存在或数据库不可用时会持续触发，此时 order_request 只长不缩"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaorderrequestarchivefailed"
       # 行数只增不减通常不是「订单变多」，而是调用方每次都用新号（幂等键用错），
       # 这时归档删得再多也追不上写入。阈值按「日均单量 × 保留天数」估，
       # 本仓库的演示量级取 500 万；真实业务按自己的单量调，不要照抄。
@@ -25,3 +26,4 @@ groups:
         annotations:
           summary: "下单幂等表行数偏大"
           description: "order_request 当前 {{ $value }} 行；确认归档任务是否在跑（ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED），以及调用方的 requestNo 是否真的复用（双击、重发应该带同一个号）"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaorderrequesttablegrowing"

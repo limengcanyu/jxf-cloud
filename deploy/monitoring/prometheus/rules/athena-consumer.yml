@@ -14,6 +14,7 @@ groups:
         annotations:
           summary: "消费失败，消息在丢"
           description: "consumer {{ $labels.consumer }} 5 分钟内失败 {{ $value }} 次；重试 3 次后会被 DefaultErrorHandler 丢弃，需查服务日志按 messageId 补发"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaconsumerfailed"
 
       - alert: AthenaConsumerDuplicateSpike
         expr: |
@@ -25,6 +26,7 @@ groups:
         annotations:
           summary: "重复消息占比过高"
           description: "近 10 分钟重复消息占比 {{ $value | humanizePercentage }}，检查上游投递是否重复、是否有实例反复重启导致 offset 回退"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaconsumerduplicatespike"
 
       - alert: AthenaConsumerSlow
         expr: |
@@ -36,3 +38,4 @@ groups:
         annotations:
           summary: "消费处理变慢"
           description: "平均单条处理 {{ $value }} 秒，持续 15 分钟；先看数据库慢查询与下游调用，再看分区数是否不够"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaconsumerslow"

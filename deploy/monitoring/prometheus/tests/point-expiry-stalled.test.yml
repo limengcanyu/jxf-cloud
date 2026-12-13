@@ -43,6 +43,7 @@ tests:
             exp_annotations:
               summary: "积分过期任务停摆"
               description: "近 2 小时零轮次（默认 interval 1h，本应有 2 轮）。检查 athena.point.expiry.enabled、PointExpireScheduler 是否启动（日志「积分过期任务已启动」）、该实例是否被缩容到没有定时任务"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenapointexpirestalled"
 
   # 3. 反例：一个副本冻住（被缩容但仍在被抓取）、另一个正常跑，仍算「任务活着」，不能报。
   #    这条钉住表达式里的 sum：去掉后冻住的实例会算出 increase=0 直接触发假警报。
@@ -71,6 +72,7 @@ tests:
             exp_annotations:
               summary: "积分过期任务整轮失败"
               description: "近 1 小时有轮次整体抛异常，过期不会推进；看 point-service 日志「积分过期任务失败」，常见原因是表未建或数据库不可用"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenapointexpireroundfailed"
 
   # 5. 反例：只有业务失败（athena_point_expire_failed_total 增长，余额不足等），
   #    任务本身每轮都跑完了 —— 属于对账范围，不按「任务坏了」报警。
@@ -101,3 +103,4 @@ tests:
             exp_annotations:
               summary: "积分过期单轮耗时过长"
               description: "最近一轮耗时超过 1800s（默认 interval 1h 的一半）。先看 point_lot 的到期索引是否还在、表有多大；改过 athena.point.expiry.interval 的话这条阈值要同步改"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenapointexpireslow"

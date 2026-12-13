@@ -1,8 +1,8 @@
 # 值班手册：告警怎么处置
 
 这份手册按告警名分节，只回答三件事：**这条告警到底在说什么、第一眼看哪里、什么情况下必须停机**。
-手册里最关键的四段写操作（归档失败恢复、库存归档触发、积分过期触发、死信重投）由 `scripts/drill.sh` 端到端演练，改过端点或开关后先跑它。规则定义在 `deploy/monitoring/prometheus/rules/*.yml`，面板在 `deploy/monitoring/grafana/provisioning/dashboards/`。
-告警名与规则文件一一对应，`scripts/verify.sh` 的 `[runbook]` 会检查每条规则都在这份手册里有对应小节。
+手册里最关键的四段写操作（归档失败恢复、库存归档触发、积分过期触发、死信重投）由 `scripts/drill.sh` 端到端演练，改过端点或开关后先跑它。规则定义在 `deploy/monitoring/prometheus/rules/*.yml`，面板在 `deploy/monitoring/grafana/provisioning/dashboards/`，通知模板在 `deploy/monitoring/alertmanager/templates/`。
+告警名与规则文件一一对应：每条规则都带 `annotations.runbook_url` 指向本文对应小节（锚点 `#alert-<小写告警名>`），通知正文里会直接给出这个链接（见第 8 节）。`scripts/verify.sh` 的 `[runbook]` 与 `[alertmanager]` 会检查这一点，`scripts/drill.sh alert-notify` 会用真 Alertmanager 验证通知正文里确实带链接。
 
 ## 0. 通用步骤
 
@@ -30,7 +30,7 @@
 
 规则文件：`athena-order-request.yml`、`athena-stock-deduct.yml`、`athena-outbox-archive.yml`。
 
-### AthenaOrderRequestArchiveFailed（下单幂等表归档在失败）
+### AthenaOrderRequestArchiveFailed（下单幂等表归档在失败） <a id="alert-athenaorderrequestarchivefailed"></a>
 
 - **含义**：最近 1 小时出现归档失败轮次。失败轮也会排下一轮，所以它会持续触发而不是报一次就停。
 - **第一眼看**：`GET /actuator/order-request-archive` 的 `failedRounds`、`lastRunMillis`、`nextRunAt`；
@@ -41,7 +41,7 @@
   确认修好后 `POST /actuator/order-request-archive` 手动跑一轮，`success=true` 且 `deleted` 有值即恢复。
 - **不要做**：不要把 `admin.enabled` 当成修复手段——端点只是手动跑一轮，绕不过数据库问题。
 
-### AthenaOrderRequestTableGrowing（下单幂等表行数偏大）
+### AthenaOrderRequestTableGrowing（下单幂等表行数偏大） <a id="alert-athenaorderrequesttablegrowing"></a>
 
 - **含义**：`order_request` 超过 500 万行且持续 6 小时。行数每轮归档后采样一次，不是实时 `COUNT(*)`。
 - **第一眼看**：面板「归档任务 → 幂等表行数」的趋势；`ATHENA_ORDER_REQUEST_ARCHIVE_ENABLED` 是否为 `true`。
@@ -52,18 +52,18 @@
 - **不要做**：不要为了让行数掉下来调小 `retention` 到 1 天以内（构造器会拒绝），也不要手工 `DELETE`
   ——删掉的键等于不再去重，迟到的重发会再下一单、再扣一次库存。
 
-### AthenaStockDeductArchiveFailed（库存幂等表归档在失败）
+### AthenaStockDeductArchiveFailed（库存幂等表归档在失败） <a id="alert-athenastockdeductarchivefailed"></a>
 
 - **含义/看哪里**：同上，换 `GET /actuator/stock-deduct-archive`，日志关键字 `库存扣减幂等表归档失败`。
 - **处置**：先修数据库；恢复后 `POST /actuator/stock-deduct-archive` 验证，返回 `deleted` 有值即恢复。
 
-### AthenaStockDeductTableGrowing（库存幂等表行数偏大）
+### AthenaStockDeductTableGrowing（库存幂等表行数偏大） <a id="alert-athenastockdeducttablegrowing"></a>
 
 - **第一眼看**：面板「归档任务 → 幂等表行数」；`ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED`。
 - **常见原因**：归档没开；`deductNo` 没按订单生成（订单侧约定是 `order-<id>`，写错就永远不重复）。
 - **不要做**：同订单侧，不手工删、不调小窗口。
 
-### AthenaOutboxArchiveFailed（outbox 表归档失败）
+### AthenaOutboxArchiveFailed（outbox 表归档失败） <a id="alert-athenaoutboxarchivefailed"></a>
 
 - **含义**：最近 1 小时本地消息表归档失败。日志关键字：`outbox 表归档失败`。
 - **第一眼看**：`GET /actuator/outbox` 的归档读数（上一轮删除量、表行数、下一轮时间）。
@@ -71,7 +71,7 @@
 - **处置**：修连通性后等一轮；`AthenaOutboxTableGrowing` 会跟着恢复。归档只删 `SENT` 且超窗口的行，
   不影响未投递消息——不必因为这条告警停投递。
 
-### AthenaOutboxTableGrowing（outbox 表行数持续偏高）
+### AthenaOutboxTableGrowing（outbox 表行数持续偏高） <a id="alert-athenaoutboxtablegrowing"></a>
 
 - **含义**：表超过 200 万行且持续 6 小时。按「日发送量 × 保留窗口」估算是否合理。
 - **第一眼看**：`GET /actuator/outbox` 的 `rows`；`ATHENA_RELIABLE_MESSAGE_OUTBOX_ARCHIVE_ENABLED`。
@@ -83,7 +83,7 @@
 
 规则文件：`athena-outbox.yml`、`athena-outbox-patrol.yml`。
 
-### AthenaOutboxDeadLetters（本地消息表出现死信）
+### AthenaOutboxDeadLetters（本地消息表出现死信） <a id="alert-athenaoutboxdeadletters"></a>
 
 - **含义**：死信 ≥ 1 条持续 30 分钟。死信是重试耗尽仍失败的消息，不会再自动投。
 - **第一眼看**：`GET /actuator/outbox` 的死信条数与最老死信年龄；面板「outbox 滞留/死信」。
@@ -93,14 +93,14 @@
   但**必须先确认下游能接**，否则只是把死信再打一遍。
 - **不要做**：不要直接 `DELETE` 死信行，丢的是业务消息。
 
-### AthenaOutboxBacklog（本地消息表积压）
+### AthenaOutboxBacklog（本地消息表积压） <a id="alert-athenaoutboxbacklog"></a>
 
 - **含义**：`PENDING` 超过 1000 条持续 10 分钟。
 - **第一眼看**：`athena_outbox_pending` 曲线与「按 topic」分布；`MessageSender` 是否可用；Kafka 是否在。
 - **处置**：下游 MQ 恢复后积压会自动消化；持续不降看投递线程日志（`dispatch` 相关）与
   `athena.reliable-message.dispatch-enabled`。
 
-### AthenaOutboxStalePending（outbox 消息长期未被投递）
+### AthenaOutboxStalePending（outbox 消息长期未被投递） <a id="alert-athenaoutboxstalepending"></a>
 
 - **含义**：`PENDING` 超过 `pending-stale`（默认 10m）没被动过——比积压更严重，通常意味着**投递定时器没跑**。
 - **第一眼看**：该服务的 `athena.reliable-message.dispatch-enabled`；`OutboxDispatchScheduler` 是否启动。
@@ -108,7 +108,7 @@
   但要看日志有没有反复 ERROR）。
 - **处置**：恢复定时任务后消息会被重新捞起；确认没有重复投递（消费侧按 messageId 去重）。
 
-### AthenaOutboxStaleSending（outbox 存在僵死锁）
+### AthenaOutboxStaleSending（outbox 存在僵死锁） <a id="alert-athenaoutboxstalesending"></a>
 
 - **含义**：`SENDING` 超过 `sending-stale`（默认 5m）仍被锁住。这些消息既不会重试也不会转死信，是最隐蔽的一种。
 - **第一眼看**：`GET /actuator/outbox` 的 `stale.sending`；数据库与应用服务器的时钟差。
@@ -116,19 +116,19 @@
 - **处置**：等 `lock-timeout` 过期后它们会被重新捞起；若持续，先把 `lock-timeout` 调到小于 stale 窗口，
   再看该实例是否频繁重启。
 
-### AthenaOutboxDeadAged（死信超过一天没人处理）
+### AthenaOutboxDeadAged（死信超过一天没人处理） <a id="alert-athenaoutboxdeadaged"></a>
 
 - **含义**：最老死信年龄 > 86400 秒。`AthenaOutboxDeadLetters` 的升级版，说明没人管。
 - **处置**：必须当天处理，流程同上（查原因 → 修下游 → `replayAllDead`）；处理不了就升级到业务负责人。
 
-### AthenaOutboxPatrolSlow（outbox 巡检单轮耗时过长）
+### AthenaOutboxPatrolSlow（outbox 巡检单轮耗时过长） <a id="alert-athenaoutboxpatrolslow"></a>
 
 - **含义**：最近一轮巡检 > 30s（默认 interval 1m 的一半）。巡检慢会挤占下一次巡检。
 - **第一眼看**：`GET /actuator/outbox` 的 `lastRunMillis`；`athena_outbox_message` 的
   `idx_status_updated` 是否还在；表有多大。
 - **处置**：索引被删就补；表太大先让归档跑起来（第 1 节）；改过 `patrol.interval` 的话这条阈值要同步改。
 
-### AthenaOutboxPatrolStalled（outbox 巡检停摆）
+### AthenaOutboxPatrolStalled（outbox 巡检停摆） <a id="alert-athenaoutboxpatrolstalled"></a>
 
 - **含义**：最近 5 分钟零轮次。**最危险的一种**：stale / dead.age / 耗时这些 Gauge 会停在最后一轮的值上，
   面板看起来一切正常。
@@ -137,7 +137,7 @@
 - **常见原因**：patrol 被关；实例缩容到 0 副本或只剩一个不做定时任务的实例；线程池被别的任务占死。
 - **处置**：恢复 patrol 后等一轮，`nextRunAt` 往前推进即恢复；这期间 stale 数据不可信，要手工查库确认。
 
-### AthenaOutboxPatrolFailing（outbox 巡检自己失败）
+### AthenaOutboxPatrolFailing（outbox 巡检自己失败） <a id="alert-athenaoutboxpatrolfailing"></a>
 
 - **含义**：最近 10 分钟巡检失败。日志关键字：`outbox 巡检失败`。
 - **第一眼看**：`GET /actuator/outbox` 的 `nextRunAt` 有没有推进；`stale` / `dead.age` 这些读数是不是
@@ -150,7 +150,7 @@
 
 规则文件：`athena-point-expiry.yml`、`athena-point-reconcile.yml`。
 
-### AthenaPointExpireStalled（积分过期任务停摆）
+### AthenaPointExpireStalled（积分过期任务停摆） <a id="alert-athenapointexpirestalled"></a>
 
 - **含义**：近 2 小时零轮次（默认 interval 1h，本应有 2 轮）。窗口是 interval 的两倍，改 interval 要同步改规则。
 - **第一眼看**：`GET /actuator/point-expiry` 的 `nextRunAt`、`runs`；日志 `积分过期任务已启动`；
@@ -158,20 +158,20 @@
 - **处置**：恢复后 `POST /actuator/point-expiry` 手动跑一轮；停摆期间积分不会过期，恢复后会把积压一次性清掉，
   注意看 `expiredBatches` 和数据库压力。
 
-### AthenaPointExpireRoundFailed（积分过期任务整轮失败）
+### AthenaPointExpireRoundFailed（积分过期任务整轮失败） <a id="alert-athenapointexpireroundfailed"></a>
 
 - **含义**：近 1 小时有轮次整体抛异常，过期不推进。日志关键字：`积分过期任务失败`。
 - **第一眼看**：`failedRounds`；表 `point_lot` 是否存在、数据库是否可用。
 - **注意**：单批失败（余额不足等业务原因）只记 `athena_point_expire_failed_total`，**不会**触发这条；
   触发了就是整轮挂了。
 
-### AthenaPointExpireSlow（积分过期单轮耗时过长）
+### AthenaPointExpireSlow（积分过期单轮耗时过长） <a id="alert-athenapointexpireslow"></a>
 
 - **含义**：单轮 > 1800s（默认 interval 的一半）。
 - **第一眼看**：`lastRunMillis`；`point_lot` 的到期索引；表量级。
 - **处置**：索引缺失先补；量太大先确认 `batchSize`/`maxBatches` 没被调得过大。
 
-### AthenaPointBalanceMismatch（积分余额与流水不一致）
+### AthenaPointBalanceMismatch（积分余额与流水不一致） <a id="alert-athenapointbalancemismatch"></a>
 
 - **含义**：对账发现账户余额 ≠ 流水合计，持续 10 分钟。这是**账不平**，不是任务故障。
 - **第一眼看**：point-service 日志里的 `pointCode/balance/flowTotal/diff`；`GET /point/flow?pointCode=...`。
@@ -184,7 +184,7 @@
 
 规则文件：`athena-consumer.yml`、`athena-kafka-lag.yml`。
 
-### AthenaConsumerFailed（消费失败，消息在丢）
+### AthenaConsumerFailed（消费失败，消息在丢） <a id="alert-athenaconsumerfailed"></a>
 
 - **含义**：5 分钟内失败 > 0。重试 3 次后被 `DefaultErrorHandler` 丢弃——**这条最急**。
 - **第一眼看**：日志里按 `consumer` 与 `messageId` 找失败原因；面板「下游与消息」。
@@ -192,26 +192,26 @@
   不要直接写库。
 - **不要做**：不要只把日志级别调高让它不报——丢弃是真实的。
 
-### AthenaConsumerDuplicateSpike（重复消息占比过高）
+### AthenaConsumerDuplicateSpike（重复消息占比过高） <a id="alert-athenaconsumerduplicatespike"></a>
 
 - **含义**：近 10 分钟重复消息占比过高。
 - **常见原因**：上游投递重复（outbox 重投、Kafka 至少一次）；实例反复重启导致 offset 回退。
 - **处置**：消费侧按 messageId 去重是设计内的，重复本身不丢数据；要查的是**为什么变多**：
   看 `athena_outbox` 的重投记录与实例重启历史。
 
-### AthenaConsumerSlow（消费处理变慢）
+### AthenaConsumerSlow（消费处理变慢） <a id="alert-athenaconsumerslow"></a>
 
 - **含义**：平均单条处理时间持续 15 分钟偏高。
 - **第一眼看**：数据库慢查询、下游调用耗时；分区数是否不够（同一 group 内并行度）。
 - **处置**：慢 SQL 先优化；下游慢先限流/降级；确实是量涨了再加分区（加分区要评估顺序性要求）。
 
-### AthenaConsumerStalled（消费停摆：有积压但没有活着的消费者）
+### AthenaConsumerStalled（消费停摆：有积压但没有活着的消费者） <a id="alert-athenaconsumerstalled"></a>
 
 - **含义**：group 有积压但成员数为 0。
 - **第一眼看**：消费者容器是否在跑；是否卡在重平衡；订阅是否失败（日志里的 `Rebalance` / `subscribed`）。
 - **处置**：把消费者拉起来即可，积压会自己消化；不要删 topic 或重置 offset。
 
-### AthenaConsumerLagHigh（消费积压持续偏高）
+### AthenaConsumerLagHigh（消费积压持续偏高） <a id="alert-athenaconsumerlaghigh"></a>
 
 - **含义**：group 的积压 15 分钟没降下来，但消费者还活着（活着的判断见 `AthenaConsumerStalled`）。
 - **第一眼看**：`athena_kafka_consumer_lag` 的斜率；对应消费者的处理耗时（`AthenaConsumerSlow`）；
@@ -220,7 +220,7 @@
 - **处置**：慢就先修慢；量大先加实例，实例数到分区数上限后再加分区（加分区前确认该 topic 是否要求顺序性，
   需要顺序的只能在分区内有序）。
 
-### AthenaConsumerLagCollectFailed（lag 采集失败，积压数据不可信）
+### AthenaConsumerLagCollectFailed（lag 采集失败，积压数据不可信） <a id="alert-athenaconsumerlagcollectfailed"></a>
 
 - **含义**：最近一次采集失败持续 10 分钟，停摆/积压告警被自动抑制——**这段时间的 lag 数据全是旧的**。
 - **第一眼看**：broker 连通性、ACL、消费组名是否写错。
@@ -231,38 +231,38 @@
 规则文件：`athena-gateway-downstream.yml`、`athena-gateway-route-timeout.yml`、`athena-runtime.yml`、
 `athena-rejection-cross-check.yml`。
 
-### AthenaGatewayDownstreamUnavailable（网关连不上下游）
+### AthenaGatewayDownstreamUnavailable（网关连不上下游） <a id="alert-athenagatewaydownstreamunavailable"></a>
 
 - **含义**：5 分钟内网关把若干请求转成 503。日志关键字：`下游调用失败，已转成 503`，后面带 path。
 - **第一眼看**：日志里的 path → 哪个服务；注册中心里该服务有没有实例；`GET /actuator/gateway-routes` 与
   `/actuator/health` 的路由健康分量。
 - **处置**：服务没起来就先拉起；起了但没注册看注册中心配置；只有一个实例挂了从网关摘掉它。
 
-### AthenaGatewayDownstreamTimeout（网关等下游响应超时）
+### AthenaGatewayDownstreamTimeout（网关等下游响应超时） <a id="alert-athenagatewaydownstreamtimeout"></a>
 
 - **含义**：5 分钟内转成 504（全局 `response-timeout=10s`）。日志里同样带 path。
 - **第一眼看**：该服务 P95；是否慢 SQL、线程池打满、单实例卡住。
 - **处置**：先定位是全局慢还是单实例；单实例摘掉，全局慢优化下游。**不要**直接把超时调大掩盖问题。
 
-### AthenaGatewayRouteTimeouts（网关路由 X 持续超时）
+### AthenaGatewayRouteTimeouts（网关路由 X 持续超时） <a id="alert-athenagatewayroutetimeouts"></a>
 
 - **含义**：某条路由 10 分钟超时 > 5 次，`route` 标签给出路由 id。
 - **第一眼看**：该路由的 per-route 超时（stock/user 是 3s，其余 10s）是否过紧；下游 P99。
 - **处置**：下游确实变慢先修下游；确认是超时值过紧再调 per-route，改完要在网关配置里留注释说明原因。
 
-### AthenaGatewayRouteUnknownFailure（有请求在路由匹配前就失败）
+### AthenaGatewayRouteUnknownFailure（有请求在路由匹配前就失败） <a id="alert-athenagatewayrouteunknownfailure"></a>
 
 - **含义**：失败拿不到 route id（`route="unknown"`）。
 - **第一眼看**：注册中心是否缺服务、路由表是否为空（`GET /actuator/gateway-routes`）。
 - **处置**：补路由配置或拉起服务；这类失败对调用方是 404/503，不会进任何服务日志，只能从网关看。
 
-### AthenaHttpServerErrorRateHigh（服务 5xx 比例超过 5%）
+### AthenaHttpServerErrorRateHigh（服务 5xx 比例超过 5%） <a id="alert-athenahttpservererrorratehigh"></a>
 
 - **含义**：近 5 分钟 5xx 占比 > 5% 且流量 > 0.2 req/s（低于阈值不报，避免 1/3 这种噪声）。
 - **第一眼看**：`athena 运行时`的 5xx 与 P95 → 哪个 uri；再用网关「下游失败（按 type）」区分自身异常与下游透传。
 - **处置**：自身异常看该服务日志堆栈；下游透传看被调服务。必要时先从网关摘实例，不要整服务重启。
 
-### AthenaStockInsufficientNotMatching（订单说库存不足，库存服务却没记录）
+### AthenaStockInsufficientNotMatching（订单说库存不足，库存服务却没记录） <a id="alert-athenastockinsufficientnotmatching"></a>
 
 - **含义**：订单侧 `stock-insufficient` 比库存侧 `insufficient` 每秒多 > 0.2 次，持续 10 分钟。
   说明有一批下单请求**根本没到库存服务**就被判成库存不足。
@@ -336,3 +336,37 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 - 不要用重启掩盖 `AthenaOutboxPatrolStalled` 与 `AthenaPointExpireStalled`：重启后要看 `nextRunAt`
   是否推进，否则 30 分钟后还会报。
 - 不要把 `AthenaConsumerLagCollectFailed` 期间的 lag 当真实数据做扩缩容决策。
+
+## 8. 告警通知长什么样（和这份手册怎么连起来）
+
+每条规则都带 `annotations.runbook_url`，指向本手册里该告警的小节锚点；
+Alertmanager 用 `deploy/monitoring/alertmanager/templates/athena.tmpl` 把它写进通知正文。
+所以收到告警时的第一屏长这样（`演练注入` 是演练脚本填的假数据，真实告警是规则的 `description`）：
+
+```text
+[FIRING 1] AthenaOutboxDeadLetters @order-service
+告警：AthenaOutboxDeadLetters
+级别：warning
+服务：order-service
+摘要：本地消息表出现死信
+说明：演练注入的死信告警
+处置手册：https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaoutboxdeadletters
+时间：2026-12-13 07:51:28
+```
+
+三点用法：
+
+- **点「处置手册」直接跳到本文对应小节**（锚点 `#alert-<小写告警名>`），不用再搜告警名。
+- 标题里的 `[FIRING n]` 是这一组里在响的条数；`@order-service` 是 `application` 标签。
+  分组按 `alertname + application`，`critical` 走另一条路由（10s 后发、每小时重提），
+  warning 是 30s 后发、每 4 小时重提。
+- 恢复通知的正文一样带手册链接（`恢复：<告警名>`），不用另找地方。
+
+联动关系（改任何一处，`./scripts/verify.sh --k8s-only` 会拦）：
+
+| 改了什么 | 谁会发现 |
+| --- | --- |
+| 新增/改名告警，但没写 `### 小节` + 锚点 | `[runbook]` 报「没有 ### 小节」/「小节缺锚点」 |
+| 规则里漏了 `runbook_url`，或链接指错锚点 | `[alertmanager]` 报「没有 annotations.runbook_url」/「手册里没有这个锚点」 |
+| 模板里「处置手册：」那行被换成别的字段 | `[alertmanager]` 报「没有渲染 .Annotations.runbook_url」 |
+| 上面都对，但通知实际发不出来 | `./scripts/drill.sh alert-notify` 用真容器 + 真 webhook 断言正文里有链接 |

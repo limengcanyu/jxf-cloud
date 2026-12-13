@@ -49,7 +49,7 @@ monitor/                     监控与告警
   athena-admin-server        Spring Boot Admin
   athena-alert-service       接收 Grafana 告警 webhook；消费 order.created 打通知日志
 examples/                    示例工程，默认不参与构建，需 -Pexamples 启用
-deploy/monitoring/           可观测性栈（Prometheus + Grafana 的 compose）
+deploy/monitoring/           可观测性栈（Prometheus + Alertmanager + Grafana 的 compose）
 deploy/kubernetes/           集群部署清单（按当前端口与 profile 生成）
 Dockerfile                   通用运行时镜像，任意服务的 -execute.jar 都能用
 ```
@@ -62,7 +62,7 @@ Dockerfile                   通用运行时镜像，任意服务的 -execute.ja
 - 服务之间禁止在 pom 里互相依赖，跨服务调用走 OpenFeign 接口（如 order → stock/point）。
 - `platform` 与 `monitor` 可以依赖 `common`，但不能被 `services` 依赖。
 
-组件怎么用、配置怎么写、测试覆盖到哪，见 `docs/design/README.md`（组件索引）与各篇设计文档。`scripts/drill.sh` 按手册把四段写操作端到端演练一遍——「归档失败→修表→手动触发」「库存归档触发」「积分过期触发」「outbox 死信重投」，共 30 条断言，断言只看数据库、端点与 Kafka 里的消息（不看日志文本），改完运维相关代码建议跑一次。半夜收到告警先看 `docs/runbook.md`：按 30 条告警名分节，每条给「含义 / 第一眼看哪个面板或端点 / 常见原因与处置 / 要不要停机」，末尾有端点速查表和「明确不要做的事」。
+组件怎么用、配置怎么写、测试覆盖到哪，见 `docs/design/README.md`（组件索引）与各篇设计文档。`scripts/drill.sh` 按手册把四段写操作 + 告警通知链路端到端演练一遍——「归档失败→修表→手动触发」「库存归档触发」「积分过期触发」「outbox 死信重投」「告警通知里的手册链接」，共 37 条断言，断言只看数据库、端点、Kafka 里的消息与 webhook 收到的通知正文（不看日志文本），改完运维相关代码建议跑一次。半夜收到告警先看 `docs/runbook.md`：按 30 条告警名分节，每条给「含义 / 第一眼看哪个面板或端点 / 常见原因与处置 / 要不要停机」，末尾有端点速查表和「明确不要做的事」。每条告警规则都带 `annotations.runbook_url`，指向手册里该告警的小节锚点（`#alert-<小写告警名>`），Alertmanager 的通知模板把链接写进正文，收到告警直接点进处置步骤（见 [告警与手册的链接](docs/design/alerting-runbook-link.md)）。
 
 Kafka 桥接的生产者参数落在服务侧配置里（模块不硬编码，也不出样例文件）：
 
@@ -224,6 +224,7 @@ docker compose up -d
 ```
 
 - Prometheus：http://localhost:9090，抓取宿主机各服务的 `/actuator/prometheus`；服务没启动时对应 target 显示 down 属正常。
+- Alertmanager：http://localhost:9093，规则触发后由它分组、抑制、渲染通知；配置在 `deploy/monitoring/alertmanager/`（`alertmanager.yml` + `templates/athena.tmpl`），两个 receiver 默认不带通道，接钉钉/飞书只改 `receivers`（注意 `webhook_configs` 不渲染模板，正文里要带手册链接得用 `msteams_configs`/`slack_configs` 并挂 `athena.subject`/`athena.body`）。
 - Grafana：http://localhost:3000（admin/admin），已预置 Prometheus 数据源（uid 固定为 `prometheus`），并自带一块 **athena 拒绝与失败** 看板（`deploy/monitoring/grafana/provisioning/dashboards/athena-rejections.json`，folder `athena`）：下单与库存两侧的拒绝速率按 reason 堆叠、拒绝构成饼图、扣减结果构成（真扣了/幂等命中/被拒绝）、库存扣减拒绝率、网关下游失败、outbox 滞留/死信/巡检耗时、积分过期任务的耗时与轮数。顶部 `job` 变量可只挑一个服务看。资源口径另有一块 **athena 运行时** 看板（`athena-runtime.json`，uid `athena-runtime`）：JVM 堆（已用 vs 上限，上限过滤掉 `-1` 的分代）、GC 暂停占比、线程数、HTTP 速率（按 outcome）、P95 延迟（按 uri）、5xx 比例、Hikari 连接池（活动/等待/上限、获取耗时、获取超时），以及一行「归档任务」：订单/库存归档的 1 小时删除行数、失败轮数、幂等表行数与单轮耗时（口径见 [归档看板](docs/design/archive-dashboard.md)）。P95 依赖 `management.metrics.distribution.percentiles-histogram.http.server.requests=true`（已写在 `athena-common.yml`，默认只有 count/sum/max，没有桶取不到分位）。5xx 比例 > 5% 持续 5 分钟且流量 > 0.2 req/s 触发 `AthenaHttpServerErrorRateHigh`；流量门槛是必要的，低流量下 1 个 500 / 3 个请求就是 33%。服务包里的 JDBC 驱动也有护栏：驱动由 `athena-component-mybatis-plus` 以 runtime 传递，`verify.sh` 的 `[packaging]` 会拆开每个 `*-execute.jar` 检查 `BOOT-INF/lib/mysql-connector-j*.jar`，缺了直接失败（原因与排查见 [服务包里的 JDBC 驱动](docs/design/service-jdbc-driver-packaging.md)）。
 - 消费侧指标：`athena_consumer_messages_total{consumer,result}` 与 `athena_consumer_duration_seconds`，由 `ReliableKafkaListener` 自动打点；告警规则见 `deploy/monitoring/prometheus/rules/athena-consumer.yml`（失败 / 重复率过高 / 处理变慢）。
 - 积分对账指标：`athena_point_reconcile_mismatch_total`（累计）与 `athena_point_reconcile_last_mismatch`（最近一轮），只在 point-service 打开 `athena.point.reconcile.enabled=true` 后出现；告警规则见 `deploy/monitoring/prometheus/rules/athena-point-reconcile.yml`（最近一轮不一致 > 0 持续 10 分钟）。

@@ -1,0 +1,41 @@
+# 告警往哪送：这里只管路由、分组、抑制，真正的通道（钉钉/飞书/企微/webhook）在 receivers 下加。
+# 通知正文由 templates/athena.tmpl 渲染，正文里必带 annotations.runbook_url——
+# 就是 docs/runbook.md 里这条告警的小节，凌晨收到消息不用再翻文档找位置。
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: athena-default
+  # 同一告警 + 同一服务合成一条：一个服务挂了会连带触发十几条规则，不分组直接刷屏
+  group_by: [alertname, application]
+  group_wait: 30s
+  group_interval: 5m
+  # warning 每 4 小时重提一次：既不一小时吵一次，也不至于让人忘了它还在
+  repeat_interval: 4h
+  routes:
+    # 已经影响用户的那几条（critical）单独走：等得短、提得勤
+    - matchers: ['severity="critical"']
+      receiver: athena-critical
+      group_wait: 10s
+      repeat_interval: 1h
+
+inhibit_rules:
+  # 服务整体 5xx 已经报了，就别再报同一服务的单条下游失败：同源，看一条就够
+  - source_matchers: ['alertname="AthenaHttpServerErrorRateHigh"']
+    target_matchers: ['severity=~"warning|critical"']
+    equal: [application]
+
+templates:
+  - /etc/alertmanager/templates/*.tmpl
+
+# 两个空 receiver：本仓库不带真实通道（各家用的不一样）。
+# 接通道时只改这里。注意：webhook_configs 只发原始 JSON、**不渲染模板**，通知正文里的手册链接
+# 想自动出现，得用会渲染 title/text 的通道（msteams / slack / email 都行），并把两个 template 挂上：
+#   - name: athena-critical
+#     msteams_configs:                                # Slack 兼容机器人 / 飞书自定义机器人同理
+#       - webhook_url: https://example.com/hook/xxx
+#         title: '{{ template "athena.subject" . }}'
+#         text: '{{ template "athena.body" . }}'
+receivers:
+  - name: athena-default
+  - name: athena-critical

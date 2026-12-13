@@ -14,6 +14,7 @@ groups:
         annotations:
           summary: "网关连不上下游"
           description: "最近 5 分钟网关把 {{ $value }} 次请求转成了 503；看 athena-gateway 日志里的「下游调用失败，已转成 503」后面的 path，确认是哪个服务挂了或没注册"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenagatewaydownstreamunavailable"
       # 偶发超时正常，持续 10 分钟说明下游过载，比等熔断全开更早一步。
       - alert: AthenaGatewayDownstreamTimeout
         expr: increase(athena_gateway_downstream_failure_total{type="timeout"}[5m]) > 0
@@ -23,3 +24,4 @@ groups:
         annotations:
           summary: "网关等下游响应超时"
           description: "最近 5 分钟网关把 {{ $value }} 次请求转成了 504（response-timeout=10s）；按日志里的 path 找下游，确认是慢 SQL、线程池打满还是单个实例卡住"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenagatewaydownstreamtimeout"

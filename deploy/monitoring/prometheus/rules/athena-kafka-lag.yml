@@ -19,6 +19,7 @@ groups:
         annotations:
           summary: "消费停摆：有积压但没有活着的消费者"
           description: "group {{ $labels.group }} 的 topic {{ $labels.topic }} 积压 {{ $value }} 条，组内成员数为 0；检查消费者容器是否在运行、是否订阅失败、是否卡在重平衡"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaconsumerstalled"
 
       - alert: AthenaConsumerLagHigh
         expr: |
@@ -30,6 +31,7 @@ groups:
         annotations:
           summary: "消费积压持续偏高"
           description: "group {{ $labels.group }} 的 topic {{ $labels.topic }} 积压 {{ $value }} 条且 15 分钟没降下来；先看单条处理耗时与下游，再考虑加实例或加分区"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaconsumerlaghigh"
 
       - alert: AthenaConsumerLagCollectFailed
         expr: athena_kafka_consumer_collect_success == 0
@@ -39,3 +41,4 @@ groups:
         annotations:
           summary: "lag 采集失败，积压数据不可信"
           description: "最近一次采集失败已持续 10 分钟，前面的停摆/积压告警会被自动抑制；先查 broker 连通性与 ACL，再查消费组名是否写错"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaconsumerlagcollectfailed"

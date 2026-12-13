@@ -5,6 +5,12 @@ global:
 rule_files:
   - rules/*.yml
 
+# 规则打到 alertmanager（compose 里的服务名），由它分组、抑制、渲染通知
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["alertmanager:9093"]
+
 scrape_configs:
   # 各服务通过 athena-component-monitoring 暴露 /actuator/prometheus
   # host.docker.internal 在 macOS / Windows 的 Docker Desktop 上直接可用；

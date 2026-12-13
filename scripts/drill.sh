@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 #
-# 运维演练：把 docs/runbook.md 里最危险的三段操作端到端跑一遍。
+# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警通知链路端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 四段全跑
+#   ./scripts/drill.sh                      # 五段全跑
 #   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay
+#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-notify
 #
 # 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar。
-# 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point（与日常探针错开）。
+# 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、19094 alertmanager、19093 webhook（与日常探针错开）。
 # 退出码：全部断言通过为 0，任何一条失败为 1。
 
 set -uo pipefail
@@ -18,11 +18,16 @@ MYSQL_CONTAINER="athena-drill-mysql"
 MYSQL_PORT=18401
 KAFKA_CONTAINER="athena-drill-kafka"
 KAFKA_PORT=19092
+ALERTMANAGER_CONTAINER="athena-drill-alertmanager"
+ALERTMANAGER_PORT=19094
+WEBHOOK_PORT=19093
 MYSQL_PASSWORD=root
 LOG_DIR="${TMPDIR:-/tmp}/athena-drill"
 PIDS=()
 PASS=0
 FAIL=0
+DRILL_NO=0
+DRILL_TOTAL=0
 
 usage() {
   awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "${BASH_SOURCE[0]}"
@@ -36,7 +41,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay)
+  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-notify)
 fi
 
 ok() {
@@ -75,7 +80,7 @@ stop_services() {
 
 cleanup() {
   stop_services
-  docker rm -f "$MYSQL_CONTAINER" "$KAFKA_CONTAINER" >/dev/null 2>&1
+  docker rm -f "$MYSQL_CONTAINER" "$KAFKA_CONTAINER" "$ALERTMANAGER_CONTAINER" >/dev/null 2>&1
   rm -rf "$ROOT_DIR/logs" "$ROOT_DIR"/services/*/logs
 }
 
@@ -205,7 +210,7 @@ start_kafka() {
 
 drill_order_archive_recovery() {
   echo
-  echo "== 演练 1/3：订单归档失败 → 恢复表 → 手动触发"
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：订单归档失败 → 恢复表 → 手动触发"
   mysql_file seata_order "$ROOT_DIR/docs/sql/order.sql"
   mysql_q seata_order "RENAME TABLE order_request TO order_request_offline"
   if [ "$(mysql_q seata_order 'SHOW TABLES LIKE "order_request"')" = "" ]; then
@@ -252,7 +257,7 @@ drill_order_archive_recovery() {
 
 drill_stock_archive_trigger() {
   echo
-  echo "== 演练 2/3：库存归档手动触发"
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：库存归档手动触发"
   mysql_file seata_stock "$ROOT_DIR/docs/sql/stock.sql"
   mysql_q seata_stock "INSERT INTO stock_deduct(deduct_no, commodity_code, count, created_at) VALUES \
     ('drill-old', 'SKU-DRILL', 1, NOW() - INTERVAL 40 DAY), \
@@ -274,7 +279,7 @@ drill_stock_archive_trigger() {
 
 drill_point_expire_trigger() {
   echo
-  echo "== 演练 3/3：积分过期手动触发"
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：积分过期手动触发"
   mysql_file seata_point "$ROOT_DIR/docs/sql/point.sql"
   mysql_q seata_point "INSERT INTO point_tbl(point_code, count) VALUES ('drill-user', 60)"
   mysql_q seata_point "INSERT INTO point_lot(point_code, message_id, count, remaining, expire_at, created_at) \
@@ -296,7 +301,7 @@ drill_point_expire_trigger() {
 
 drill_outbox_replay() {
   echo
-  echo "== 演练 4/4：outbox 死信重投（replayAllDead）"
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：outbox 死信重投（replayAllDead）"
   start_kafka
   mysql_file seata_order "$ROOT_DIR/docs/sql/order.sql"
   mysql_file seata_order "$ROOT_DIR/docs/sql/reliable-message.sql"
@@ -341,6 +346,125 @@ drill_outbox_replay() {
   assert_eq "Kafka 上 order.created 的消息条数" "$delivered" "1"
 }
 
+drill_alert_notify() {
+  echo
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警通知里的手册链接（runbook_url）"
+  local dir="$LOG_DIR/alertmanager" inbox="$LOG_DIR/alertmanager-webhook.jsonl"
+  rm -rf "$dir"
+  mkdir -p "$dir/templates"
+  cp "$ROOT_DIR/deploy/monitoring/alertmanager/alertmanager.yml" "$dir/alertmanager.yml"
+  cp "$ROOT_DIR"/deploy/monitoring/alertmanager/templates/*.tmpl "$dir/templates/"
+  : > "$inbox"
+  # 上一轮演练异常退出可能留着 webhook 进程，占着端口会让这一轮的接收端根本起不来
+  lsof -ti "tcp:${WEBHOOK_PORT}" 2>/dev/null | xargs -r kill -9 2>/dev/null
+
+  # 只改「消息发到哪」：route.receiver 指向演练 webhook；分组、抑制、模板全部用仓库原文，
+  # 这样这条链路（规则里的 runbook_url → 模板 → 通知正文）才算真被验证过。
+  python3 - "$dir/alertmanager.yml" "$WEBHOOK_PORT" <<'PYAM'
+import sys
+import yaml
+
+path, port = sys.argv[1], sys.argv[2]
+with open(path, encoding="utf-8") as handle:
+    config = yaml.safe_load(handle)
+config["route"]["receiver"] = "drill-webhook"
+config["route"]["group_wait"] = "5s"
+config["route"]["routes"] = []
+# 用 msteams 而不是 webhook：webhook 只发原始 JSON、不渲染模板，测不出正文里有没有手册链接
+config["receivers"].append(
+    {
+        "name": "drill-webhook",
+        "msteams_configs": [
+            {
+                "webhook_url": "http://host.docker.internal:%s/alerts" % port,
+                "title": '{{ template "athena.subject" . }}',
+                "text": '{{ template "athena.body" . }}',
+            }
+        ],
+    }
+)
+with open(path, "w", encoding="utf-8") as handle:
+    yaml.safe_dump(config, handle, allow_unicode=True, sort_keys=False)
+PYAM
+
+  python3 - "$WEBHOOK_PORT" "$inbox" <<'PYHOOK' &
+import http.server
+import sys
+
+port, inbox = int(sys.argv[1]), sys.argv[2]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802 - 基类要求驼峰
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        with open(inbox, "a", encoding="utf-8") as handle:
+            handle.write(body.replace("\n", "\\n") + "\n")
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):  # noqa: D401 - 静音访问日志
+        return
+
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PYHOOK
+  PIDS+=($!)
+
+  # 规则里的 runbook_url 原样取出来：通知正文必须一字不差地带上它
+  local url
+  url="$(grep -A12 'alert: AthenaOutboxDeadLetters' \
+    "$ROOT_DIR/deploy/monitoring/prometheus/rules/athena-outbox.yml" | grep runbook_url | head -1 | sed 's/.*"\(.*\)"/\1/')"
+  if [ -z "$url" ]; then
+    bad "rules 里找不到 AthenaOutboxDeadLetters 的 runbook_url"
+    return
+  fi
+
+  docker rm -f "$ALERTMANAGER_CONTAINER" >/dev/null 2>&1
+  docker run -d --name "$ALERTMANAGER_CONTAINER" \
+    -p "127.0.0.1:${ALERTMANAGER_PORT}:9093" \
+    --add-host=host.docker.internal:host-gateway \
+    -v "$dir/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro" \
+    -v "$dir/templates:/etc/alertmanager/templates:ro" \
+    prom/alertmanager:v0.28.1 \
+    --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/tmp/am >/dev/null
+
+  local i
+  for i in $(seq 1 30); do
+    curl -sf "http://127.0.0.1:${ALERTMANAGER_PORT}/-/ready" >/dev/null && break
+    sleep 1
+  done
+  if ! curl -sf "http://127.0.0.1:${ALERTMANAGER_PORT}/-/ready" >/dev/null; then
+    bad "alertmanager 30s 内没起来"
+    docker logs "$ALERTMANAGER_CONTAINER" 2>&1 | tail -10
+    return
+  fi
+
+  curl -s -o /dev/null -w '%{http_code}' -X POST \
+    -H 'Content-Type: application/json' \
+    "http://127.0.0.1:${ALERTMANAGER_PORT}/api/v2/alerts" \
+    -d "[{\"labels\":{\"alertname\":\"AthenaOutboxDeadLetters\",\"severity\":\"warning\",\"application\":\"order-service\"},\"annotations\":{\"summary\":\"本地消息表出现死信\",\"description\":\"演练注入的死信告警\",\"runbook_url\":\"${url}\"},\"startsAt\":\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"}]" \
+    > "$LOG_DIR/alertmanager-post.code"
+
+  for i in $(seq 1 60); do
+    [ -s "$inbox" ] && break
+    sleep 2
+  done
+  if [ ! -s "$inbox" ]; then
+    bad "120s 内没收到通知（group_wait 已压到 5s）"
+    docker logs "$ALERTMANAGER_CONTAINER" 2>&1 | tail -10
+    return
+  fi
+
+  assert_eq "告警投递被接收（HTTP）" "$(cat "$LOG_DIR/alertmanager-post.code")" "200"
+  assert_eq "通知里有告警名" "$(grep -c 'AthenaOutboxDeadLetters' "$inbox")" "1"
+  assert_eq "通知里带手册链接（与规则里一字不差）" "$(grep -cF "处置手册：${url}" "$inbox")" "1"
+  assert_eq "链接锚点就是告警小节" "$(printf '%s' "$url" | sed 's/.*#//')" "alert-athenaoutboxdeadletters"
+  assert_eq "通知里有级别" "$(grep -c '级别：warning' "$inbox")" "1"
+  assert_eq "通知里有服务" "$(grep -c '服务：order-service' "$inbox")" "1"
+  assert_eq "标题说了几条在响" "$(grep -cF '[FIRING 1] AthenaOutboxDeadLetters' "$inbox")" "1"
+}
+
 echo "== athena 运维演练 =="
 echo "   根目录 : $ROOT_DIR"
 echo "   演练项 : ${DRILLS[*]}"
@@ -355,12 +479,15 @@ mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_order"
 mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_stock"
 mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_point"
 
+DRILL_TOTAL=${#DRILLS[@]}
 for drill in "${DRILLS[@]}"; do
+  DRILL_NO=$((DRILL_NO + 1))
   case "$drill" in
     order-archive-recovery) drill_order_archive_recovery ;;
     stock-archive-trigger) drill_stock_archive_trigger ;;
     point-expire-trigger) drill_point_expire_trigger ;;
     outbox-replay) drill_outbox_replay ;;
+    alert-notify) drill_alert_notify ;;
     *) echo "未知演练：$drill" >&2; exit 2 ;;
   esac
   stop_services

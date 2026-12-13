@@ -24,3 +24,4 @@ groups:
         annotations:
           summary: "订单说库存不足，库存服务却没记录"
           description: "最近 5 分钟订单侧 stock-insufficient 比库存侧 insufficient 每秒多 {{ $value }} 次；说明有一批请求没到库存服务（网关 503/504、熔断降级或连接池打满）。对照 athena_gateway_downstream_failure_total 与订单日志里的「下游服务已熔断/暂不可用」定位"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockinsufficientnotmatching"

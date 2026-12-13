@@ -1,0 +1,16 @@
+{{/* 告警通知模板：一段标题 + 一段正文，正文里的「处置手册」就是 rules 里 annotations.runbook_url。
+   改这里要注意：verify.sh 的 [alertmanager] 要求有一行恰好是「处置手册：{{ .Annotations.runbook_url }}」，
+   换成别的字段会被拦下来（通知里没了手册链接，整套值班流程就断了）。 */}}
+
+{{ define "athena.subject" }}{{ if eq .Status "firing" }}[FIRING {{ .Alerts.Firing | len }}]{{ else }}[RESOLVED]{{ end }} {{ .CommonLabels.alertname }}{{ if .CommonLabels.application }} @{{ .CommonLabels.application }}{{ end }}{{ end }}
+
+{{ define "athena.body" }}{{ range .Alerts }}{{ if eq .Status "firing" }}告警{{ else }}恢复{{ end }}：{{ .Labels.alertname }}
+级别：{{ .Labels.severity }}{{ if .Labels.application }}
+服务：{{ .Labels.application }}{{ end }}
+摘要：{{ .Annotations.summary }}
+说明：{{ .Annotations.description }}
+处置手册：{{ .Annotations.runbook_url }}
+{{ if not .Annotations.runbook_url }}（这条告警没配 runbook_url，去 docs/runbook.md 找同名小节）
+{{ end }}时间：{{ .StartsAt.Format "2006-01-02 15:04:05" }}{{ if eq .Status "resolved" }} → {{ .EndsAt.Format "2006-01-02 15:04:05" }}{{ end }}
+
+{{ end }}{{ end }}

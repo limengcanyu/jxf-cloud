@@ -37,6 +37,7 @@ tests:
             exp_annotations:
               summary: "outbox 巡检停摆"
               description: "最近 5 分钟零轮次（默认 interval 1m），而 stale/dead.age/耗时这些 Gauge 会停在最后一轮的值上，看起来一切正常。检查 athena.reliable-message.patrol.enabled、OutboxPatrolScheduler 是否启动（日志「outbox 补偿巡检已启动」）、该实例是否被缩容到没有定时任务"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaoutboxpatrolstalled"
 
   # 3. 反例：一个副本的计数器冻住（被缩容/线程已死但还在被抓取）、另一个正常跑。
   #    这仍是「巡检活着」，不能报。这条钉住表达式里的 sum：去掉 sum 变成逐实例比较时，

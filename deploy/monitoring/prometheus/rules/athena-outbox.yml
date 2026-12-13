@@ -11,6 +11,7 @@ groups:
         annotations:
           summary: "本地消息表出现死信"
           description: "死信 {{ $value }} 条已持续 30 分钟，需人工确认后重投：POST /actuator/outbox {\"replayAllDead\":true}"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaoutboxdeadletters"
 
       - alert: AthenaOutboxBacklog
         expr: sum(athena_outbox_pending) > 1000
@@ -20,3 +21,4 @@ groups:
         annotations:
           summary: "本地消息表积压"
           description: "待投递 {{ $value }} 条已持续 10 分钟，检查 MessageSender 与下游 MQ 是否可用"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaoutboxbacklog"
