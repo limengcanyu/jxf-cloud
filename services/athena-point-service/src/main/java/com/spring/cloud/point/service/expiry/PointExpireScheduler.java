@@ -16,6 +16,8 @@ public class PointExpireScheduler implements SmartLifecycle {
 
     private final PointExpirer expirer;
 
+    private final PointExpireMetrics metrics;
+
     private final Duration interval;
 
     private final long intervalMillis;
@@ -28,12 +30,13 @@ public class PointExpireScheduler implements SmartLifecycle {
 
     private volatile boolean running;
 
-    public PointExpireScheduler(PointExpirer expirer, Duration interval) {
+    public PointExpireScheduler(PointExpirer expirer, PointExpireMetrics metrics, Duration interval) {
         long millis = interval.toMillis();
         if (millis <= 0) {
             throw new IllegalArgumentException("athena.point.expiry.interval 必须大于 0：" + interval);
         }
         this.expirer = expirer;
+        this.metrics = metrics == null ? new PointExpireMetrics(null) : metrics;
         this.interval = interval;
         this.intervalMillis = millis;
     }
@@ -59,12 +62,19 @@ public class PointExpireScheduler implements SmartLifecycle {
 
     /**
      * 跑一轮，异常只记录不抛出。
+     * <p>
+     * 轮数在 {@code finally} 里记：任务一直失败时也要能看出来「它还活着、只是没成功」——
+     * 只在成功分支记的话，停摆和一直报错在看板上长得一样。
      */
     void expireSafely() {
+        long start = System.nanoTime();
         try {
             expirer.expireOnce();
         } catch (Exception e) {
+            metrics.recordFailure();
             log.error("积分过期任务失败（表未建或数据库不可用时会持续出现）：{}", e.getMessage(), e);
+        } finally {
+            metrics.recordRun(Duration.ofNanos(System.nanoTime() - start).toMillis());
         }
     }
 }

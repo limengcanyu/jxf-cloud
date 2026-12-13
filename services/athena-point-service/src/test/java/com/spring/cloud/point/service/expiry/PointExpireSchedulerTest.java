@@ -150,7 +150,7 @@ class PointExpireSchedulerTest {
     @Test
     @DisplayName("调度器启停：间隔必须为正，启动后可停止")
     void schedulerStartsAndStops() {
-        PointExpireScheduler scheduler = new PointExpireScheduler(expirer(200), Duration.ofHours(1));
+        PointExpireScheduler scheduler = new PointExpireScheduler(expirer(200), metrics(), Duration.ofHours(1));
         assertFalse(scheduler.isRunning());
         scheduler.start();
         assertTrue(scheduler.isRunning());
@@ -158,8 +158,58 @@ class PointExpireSchedulerTest {
         assertFalse(scheduler.isRunning());
 
         assertThrows(IllegalArgumentException.class,
-                () -> new PointExpireScheduler(expirer(200), Duration.ZERO));
+                () -> new PointExpireScheduler(expirer(200), metrics(), Duration.ZERO));
         assertThrows(IllegalArgumentException.class, () -> expirer(0));
+    }
+
+    @Test
+    @DisplayName("心跳：每跑一轮轮数 +1，一轮失败也照记")
+    void recordsHeartbeatEveryRound() {
+        seedLot("lot-expired", 60, -1);
+        seedBalance(60);
+        PointExpireMetrics metrics = metrics();
+        PointExpireScheduler scheduler = new PointExpireScheduler(expirer(200), metrics, Duration.ofHours(1));
+
+        scheduler.expireSafely();
+
+        assertEquals(1, runs());
+        assertEquals(0, roundFailures(), "正常一轮不应记整轮失败");
+        assertTrue(metrics.lastRunMillis() >= 0, "耗时应当被记录");
+        assertEquals(60, registry.find(PointExpirer.EXPIRED_METRIC).counter().count());
+
+        jdbcTemplate.execute("RENAME TABLE point_lot TO point_lot_offline");
+        try {
+            scheduler.expireSafely();
+        } finally {
+            jdbcTemplate.execute("RENAME TABLE point_lot_offline TO point_lot");
+        }
+
+        assertEquals(2, runs(), "失败的一轮也要计入轮数，否则看不出任务还活着");
+        assertEquals(1, roundFailures());
+    }
+
+    @Test
+    @DisplayName("心跳：没有 MeterRegistry 时降级，不抛异常")
+    void runsWithoutMeterRegistry() {
+        seedLot("lot-expired", 60, -1);
+        seedBalance(60);
+        PointExpireScheduler scheduler = new PointExpireScheduler(expirer(200), null, Duration.ofHours(1));
+
+        scheduler.expireSafely();
+
+        assertEquals(60, registry.find(PointExpirer.EXPIRED_METRIC).counter().count());
+    }
+
+    private PointExpireMetrics metrics() {
+        return new PointExpireMetrics(registry);
+    }
+
+    private double runs() {
+        return registry.find(PointExpireMetrics.RUNS_METRIC).counter().count();
+    }
+
+    private double roundFailures() {
+        return registry.find(PointExpireMetrics.FAILURES_METRIC).counter().count();
     }
 
     private PointExpirer expirer(int batchSize) {

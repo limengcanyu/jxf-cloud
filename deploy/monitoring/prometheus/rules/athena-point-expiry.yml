@@ -1,0 +1,42 @@
+# 积分过期任务告警，指标来自 PointExpireMetrics：
+#   athena_point_expire_runs_total             （Counter，累计跑完的轮数，成功失败都算）
+#   athena_point_expire_duration_seconds       （Gauge，最近一轮耗时，秒）
+#   athena_point_expire_round_failures_total   （Counter，整轮抛异常的次数）
+# 与 athena-point.yml / athena-point-reconcile.yml 的分工：那两份看「账对不对」，这里看「过期任务还在跑吗」。
+# expired/failed 两个业务计数已经在 PointExpirer 里，这里不重复报：余额不足属于「等对账」，
+# 真正需要人立刻动手的是任务整体停摆或整轮抛异常。
+groups:
+  - name: athena-point-expiry
+    rules:
+      # 过期任务的 expired/duration 都是「最近一次读数」，任务停了会冻在最后一轮的值上，
+      # 若那一轮恰好没有到期批次、耗时也正常，看板一片绿。只有单调计数器能暴露「什么都没发生」。
+      # 窗口取默认 interval(1h) 的两倍：正常情况两小时内至少两轮；改大 interval 要同步放宽窗口。
+      # 再叠 for: 30m，等于连续两小时没有一轮跑完才报，容忍一次滚动发布与一次数据库抖动。
+      - alert: AthenaPointExpireStalled
+        expr: sum(increase(athena_point_expire_runs_total[2h])) == 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "积分过期任务停摆"
+          description: "近 2 小时零轮次（默认 interval 1h，本应有 2 轮）。检查 athena.point.expiry.enabled、PointExpireScheduler 是否启动（日志「积分过期任务已启动」）、该实例是否被缩容到没有定时任务"
+      # 整轮抛异常 = 一个到期批次都没来得及处理：数据库不可用、表未建、连接池打满。
+      # 和业务失败分开：余额不足只记 failed 不抛，属于对账范围，不该按「任务坏了」叫人起床。
+      - alert: AthenaPointExpireRoundFailed
+        expr: sum(increase(athena_point_expire_round_failures_total[1h])) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "积分过期任务整轮失败"
+          description: "近 1 小时有轮次整体抛异常，过期不会推进；看 point-service 日志「积分过期任务失败」，常见原因是表未建或数据库不可用"
+      # 单轮耗时逼近 interval：scheduleWithFixedDelay 是「跑完再等」，一旦单轮超过 interval，
+      # 任务就退化成不间断扫表并把下一轮推迟，实际频率远低于配置值。阈值取默认 interval 的一半。
+      - alert: AthenaPointExpireSlow
+        expr: max(athena_point_expire_duration_seconds) > 1800
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "积分过期单轮耗时过长"
+          description: "最近一轮耗时超过 1800s（默认 interval 1h 的一半）。先看 point_lot 的到期索引是否还在、表有多大；改过 athena.point.expiry.interval 的话这条阈值要同步改"

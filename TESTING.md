@@ -50,7 +50,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 - 脚本按 `-pl :xxx -am` 构建，因此 `-m` 模式也会先安装被依赖的公共模块。
 - 面板校验（`[monitoring]`）解析 `deploy/monitoring/grafana/provisioning/dashboards/*.json`：JSON 合法性、uid 是否重复、每个查询里的 `athena_*` 指标能否在 Java 源码的指标常量里找到（`_total`/`_seconds`/`_count` 后缀会对齐）、面板引用的数据源 uid 是否在 provisioning 里声明。指标改名而忘了改面板时，这里会直接报出来，不用等 Grafana 上看到空图。
 - 打包校验（`[packaging]`）：扫 `services/*` 与 `monitor/*` 里写了 `datasource:` 的 `application.yml`，要求它这次打出来的 `*-execute.jar` 里必须有 `BOOT-INF/lib/mysql-connector-j*.jar`。验的是**打出来的包**而不是类路径——`mvn test` 用的是 test 类路径，驱动缺失这类问题在测试里永远看不见（order-service 就曾因为 pom 里多写了一个 test scope 的直接声明，把组件传来的 runtime 依赖按「就近优先」盖掉：包能构建、测试全绿，一 `java -jar` 就 `Cannot load driver`）。有效性实测：把那条 test 声明加回去，`[packaging] FAILED athena-order-service-…-execute.jar` 并以 1 退出；删掉后恢复 `需要数据库驱动的服务 5 个`。
-- 规则校验（`[prometheus]`）：`promtool` 在 PATH 上时跑 `check config`（12 个规则文件、14 组规则）与 `test rules`（`deploy/monitoring/prometheus/tests/*.test.yml`：4 段覆盖两端对账告警的「一致/订单多/库存无/反向多」，3 段覆盖巡检停摆，4 段覆盖 5xx 比例告警）；没装 promtool 时打印 docker 兜底命令后跳过，不静默放过——CI 里装一个 promtool 就能拦住规则写错。
+- 规则校验（`[prometheus]`）：`promtool` 在 PATH 上时跑 `check config`（13 个规则文件、15 组规则）与 `test rules`（`deploy/monitoring/prometheus/tests/*.test.yml`：4 段覆盖两端对账告警的「一致/订单多/库存无/反向多」，3 段覆盖巡检停摆，4 段覆盖 5xx 比例告警，6 段覆盖积分过期任务的停摆/整轮失败/变慢）；没装 promtool 时打印 docker 兜底命令后跳过，不静默放过——CI 里装一个 promtool 就能拦住规则写错。
 - 清单校验优先用 `kubectl apply --dry-run=server`；集群不可达时退化为结构校验（Deployment 三段探针是否齐全、`timeoutSeconds` 是否过小、探针端口是否在 `containerPort` 中、`terminationGracePeriodSeconds` 是否大于停机窗口）。**结构校验不能替代 API Server 的 schema 校验**，有集群时仍应跑一次真 dry-run。
 
 ### 集成测试
@@ -83,6 +83,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 `http-5xx.test.yml`（promtool）覆盖 `AthenaHttpServerErrorRateHigh` 四段：只有 200（1 req/s）不报；全 500（1 req/s）15 分钟时触发并逐字比对 annotations；每分钟 1 个 500（0.017 req/s，比例 100%）不报——钉住流量门槛；4% 的 5xx（4/100，流量够）不报——钉住 5% 阈值。有效性实测：① 去掉 `and ... > 0.2` 那段门槛，低流量那段立刻变红（`exp:[] got:[...]`）；② 把 `> 0.05` 改成 `> 0.01`，4% 那段变红。看板侧另用真实 Grafana 11.6 加载 provisioning，`/api/dashboards/uid/athena-runtime` 取到 13 个面板（10 个数据面板 + 3 个 row）。
 
 `outbox-patrol-stalled.test.yml`（promtool）覆盖停摆告警三段：两个副本各每分钟一轮 → 不报；计数器冻在 500 不动 → 20 分钟时 `AthenaOutboxPatrolStalled` 触发（含完整 annotations 比对）；一个副本冻住、另一个正常 → 不报。第三段专门钉住表达式里的 `sum`：去掉后逐实例计算，冻住的那个实例 `increase=0` 会直接误报，实测打出两条多余告警。另用 `promtool check config` 确认整份规则集仍可加载。
+
+`point-expiry-stalled.test.yml`（promtool）覆盖积分过期任务三条告警六段：轮数正常增长（每分钟一轮近似默认 1h 的单调增长）时 `AthenaPointExpireStalled` 不报；计数器冻住 90 分钟时触发并逐字比对 annotations；一个副本冻住、另一个在跑时不报（钉住 `sum`，去掉会按实例误报）；`round.failures` 从 0 涨到 1 时 `AthenaPointExpireRoundFailed` 触发；只有业务失败 `athena_point_expire_failed_total` 增长、轮数正常时不报（业务失败属于对账范围）；单轮 2400s 时 `AthenaPointExpireSlow` 触发。
 
 `OutboxPatrolTest` 另有两条耗时用例，用动态代理把 `OutboxStore` 包成「每次调用先睡 300ms」：跑一轮后 `lastRunMillis >= 250`（证明这个数是 `nanoTime` 真测出来的，不是写死的 0），且 `duration` Gauge 的秒值与毫秒读数一致；代理改成一睡完就抛异常，断言失败轮同样记耗时——否则「慢且一直失败」的巡检在监控上完全看不见。有效性实测：删掉 `inspectSafely` 里的 `recordRunMillis`，两条用例都变红（`实际 0`）。
 

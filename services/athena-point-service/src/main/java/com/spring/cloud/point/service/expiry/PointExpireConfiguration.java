@@ -24,7 +24,13 @@ public class PointExpireConfiguration {
     }
 
     @Bean
-    public PointExpireScheduler pointExpireScheduler(PointExpirer expirer, PointExpireProperties properties) {
-        return new PointExpireScheduler(expirer, properties.getInterval());
+    public PointExpireMetrics pointExpireMetrics(MeterRegistry meterRegistry) {
+        return new PointExpireMetrics(meterRegistry);
+    }
+
+    @Bean
+    public PointExpireScheduler pointExpireScheduler(PointExpirer expirer, PointExpireMetrics metrics,
+                                                     PointExpireProperties properties) {
+        return new PointExpireScheduler(expirer, metrics, properties.getInterval());
     }
 }
