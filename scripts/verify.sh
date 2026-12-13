@@ -624,12 +624,50 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   print_test_totals
 fi
 
+check_smoke() {
+  local script="$ROOT_DIR/scripts/smoke.sh"
+  if [ ! -f "$script" ]; then
+    echo "[smoke] 没有 scripts/smoke.sh，跳过"
+    return 0
+  fi
+  local errors=0 code
+  bash -n "$script" 2>"$LOG.smoke" || {
+    echo "[smoke] FAILED 语法错误"
+    cat "$LOG.smoke"
+    return 1
+  }
+  "$script" --help >"$LOG.smoke" 2>&1
+  code=$?
+  if [ "$code" -ne 0 ] || ! grep -q "用法：" "$LOG.smoke"; then
+    echo "[smoke] FAILED --help 应打印用法并退出 0（实际退出 $code）"
+    errors=$((errors + 1))
+  fi
+  "$script" --bogus >"$LOG.smoke" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[smoke] FAILED 未知参数应退出 2"
+    errors=$((errors + 1))
+  }
+  # 自检：好桩必须全绿、坏桩必须红；不依赖外部服务
+  "$script" --self-check >"$LOG.smoke" 2>&1
+  code=$?
+  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 2，失败 0" "$LOG.smoke"; then
+    echo "[smoke] FAILED --self-check 未通过（退出 $code）"
+    tail -20 "$LOG.smoke"
+    errors=$((errors + 1))
+  fi
+  if [ "$errors" -ne 0 ]; then
+    return 1
+  fi
+  echo "[smoke] 用法/参数 2 条 + 好桩全绿/坏桩必红 OK"
+}
+
 check_packaging || STATUS=1
 check_monitoring || STATUS=1
 check_runbook || STATUS=1
 check_prometheus || STATUS=1
 check_alertmanager || STATUS=1
 check_silence || STATUS=1
+check_smoke || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1
 
 if [ "$RUN_K8S" -eq 0 ]; then

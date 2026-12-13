@@ -395,7 +395,7 @@ curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
 - **`stop` 只删自己建的**：只处理 `comment` 以 `[silence.sh]` 开头的静默，
   别人在 Alertmanager UI 上手工加的不动。所以发布完放心 `stop <application>`。
 
-发布流程里插在哪：`start` → 滚动重启 → 冒烟（下单、查单、看板 5xx）→ `stop`。
+发布流程里插在哪：`start` → 滚动重启 → 冒烟 `./scripts/smoke.sh --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（下单、同一 `requestNo` 重发、库存侧确认已扣、近 10 分钟 5xx）→ `stop`。
 如果冒烟没过要回滚，**先回滚再 `stop`**：静默留到回滚结束，否则回滚过程中的真异常也被吞掉。
 静默到期时间到了会自动失效，忘了 `stop` 也只是最多多静 4 小时。
 
@@ -438,6 +438,7 @@ curl -s "$BASE/alert/events?since=2026-12-12T00:00:00Z&limit=100" | python3 -m j
 - **第一眼看**：`GET /alert/pending`，每条都带 `runbook_url`，直接点进对应小节；
   再看 `GET /alert/events?limit=20` 判断是同一条在重复提，还是一批新告警一起进来了。
 - **处置**：按各条自己的小节处理，处理完（或确认在别人手上）再 `POST /alert/ack`。
+  这条链路有演练：`./scripts/drill.sh alert-receipt`（18 条断言，含重复投递收敛、确认后指标归零、恢复复用同一行）。
   确认只对「当前这一轮」有效，同一告警再起一轮会重新变成待确认——这是刻意的：
   确认的是这一轮，不是永久静音。要真正压掉一阵子用第 9 节的 `scripts/silence.sh`。
 - **不要**为了让它灭掉而确认：确认动作本身没有副作用，但它会污染交班判断。
