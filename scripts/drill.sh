@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 #
-# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警通知链路 + 发布静默端到端跑一遍。
+# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警链路（回执 / 通知 / 静默）端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 六段全跑
+#   ./scripts/drill.sh                      # 七段全跑
 #   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-notify silence-window
+#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window
 #
-# 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar。
-# 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、19094 alertmanager、19093 webhook（与日常探针错开）。
+# 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar 与 monitor/athena-alert-service/target/*-execute.jar。
+# 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、18085 alert、
+#       19094 alertmanager、19093 webhook（与日常探针错开）。
 # 退出码：全部断言通过为 0，任何一条失败为 1。
 
 set -uo pipefail
@@ -41,7 +42,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-notify silence-window)
+  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window)
 fi
 
 ok() {
@@ -93,7 +94,8 @@ require() {
 jar_of() {
   local module="$1"
   local jar
-  jar=$(ls "$ROOT_DIR/services/$module/target/"*-execute.jar 2>/dev/null | head -1)
+  jar=$(ls "$ROOT_DIR/services/$module/target/"*-execute.jar \
+    "$ROOT_DIR/monitor/$module/target/"*-execute.jar 2>/dev/null | head -1)
   if [ -z "$jar" ]; then
     echo "找不到 $module 的 execute jar，先构建：./scripts/verify.sh -m $module" >&2
     exit 2
@@ -176,6 +178,16 @@ get() {
 
 json_field() {
   python3 -c 'import json,sys; print(json.load(sys.stdin).get(sys.argv[1]))' "$1"
+}
+
+# 从 /actuator/prometheus 取一个指标的值。第二个参数是名字前缀，第三个（可选）是标签片段。
+# 标签不能拼进前缀里：Micrometer 按字母序排标签，status 不一定紧跟在花括号后面。
+# 整数会去掉 .0：指标文本永远是浮点，1.0 和 1 比会假红。
+metric_value() {
+  local port="$1" prefix="$2" tag="${3:-}"
+  curl -s "http://127.0.0.1:$port/actuator/prometheus" \
+    | awk -v p="$prefix" -v t="$tag" \
+      'index($1, p) == 1 && (t == "" || index($1, t) > 0) { v = $2; sub(/\.0$/, "", v); print v; exit }'
 }
 
 start_kafka() {
@@ -447,6 +459,57 @@ wait_notification() {
   [ -s "$inbox" ]
 }
 
+drill_alert_receipt() {
+  echo
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警回执（webhook 落库 → 确认 → 指标归零）"
+  mysql_q mysql "CREATE DATABASE IF NOT EXISTS alert"
+  mysql_file alert "$ROOT_DIR/docs/sql/reliable-message.sql"
+  mysql_file alert "$ROOT_DIR/docs/sql/alert.sql"
+
+  # 只验回执，不连 Kafka：关掉消费者，否则容器里没有 broker 会一直重连刷日志
+  start_service drill-alert athena-alert-service 18085 \
+    DB_USER=root DB_PASSWORD="$MYSQL_PASSWORD" \
+    SPRING_KAFKA_LISTENER_AUTO_STARTUP=false
+
+  local base="http://127.0.0.1:18085" starts ends payload resolved body
+  starts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  payload="{\"version\":\"4\",\"status\":\"firing\",\"groupKey\":\"{}:{alertname=\\\"AthenaOutboxDeadLetters\\\"}\",\"alerts\":[{\"status\":\"firing\",\"labels\":{\"alertname\":\"AthenaOutboxDeadLetters\",\"severity\":\"warning\",\"application\":\"order-service\"},\"annotations\":{\"summary\":\"演练：本地消息表出现死信\",\"runbook_url\":\"https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaoutboxdeadletters\"},\"startsAt\":\"${starts}\",\"endsAt\":null,\"fingerprint\":\"drill-fp-1\"}]}"
+
+  body="$(curl -s -X POST "$base/alertByAlertmanager" -H 'Content-Type: application/json' -d "$payload")"
+  assert_eq "webhook 返回文本" "$body" "alert ok"
+  assert_eq "alert_event 落 1 行" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_event')" "1"
+  assert_eq "事件状态 FIRING" "$(mysql_q alert 'SELECT status FROM alert_event')" "FIRING"
+  assert_eq "告警名落库" "$(mysql_q alert 'SELECT alert_name FROM alert_event')" "AthenaOutboxDeadLetters"
+  assert_eq "手册链接落库" \
+    "$(mysql_q alert 'SELECT runbook_url FROM alert_event' | sed 's/.*#//')" "alert-athenaoutboxdeadletters"
+
+  # Alertmanager 收不到 200 会重投：重复投递必须收敛成同一行
+  curl -s -o /dev/null -X POST "$base/alertByAlertmanager" -H 'Content-Type: application/json' -d "$payload"
+  assert_eq "重复投递仍 1 行" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_event')" "1"
+
+  assert_eq "pending 里有这条" "$(curl -s "$base/alert/pending" | grep -c 'drill-fp-1')" "1"
+  assert_eq "指标 pending = 1" "$(metric_value 18085 athena_alert_pending)" "1"
+
+  body="$(curl -s -X POST "$base/alert/ack" -H 'Content-Type: application/json' \
+    -d '{"fingerprint":"drill-fp-1","by":"drill","note":"演练确认"}')"
+  assert_eq "确认返回码" "$(printf '%s' "$body" | json_field code)" "0"
+  assert_eq "alert_ack 有 1 行" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_ack')" "1"
+  assert_eq "确认人" "$(mysql_q alert 'SELECT ack_by FROM alert_ack')" "drill"
+  assert_eq "pending 清空" "$(curl -s "$base/alert/pending" | grep -c '"data":\[\]')" "1"
+  assert_eq "指标 pending 回 0" "$(metric_value 18085 athena_alert_pending)" "0"
+  assert_eq "指标 ack 计数" "$(metric_value 18085 athena_alert_ack_total)" "1"
+
+  # 恢复通知带同一个 startsAt，必须复用同一行而不是插新行
+  ends="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  resolved="$(printf '%s' "$payload" | sed 's/"status":"firing"/"status":"resolved"/g; s/"endsAt":null/"endsAt":"'"${ends}"'"/')"
+  curl -s -o /dev/null -X POST "$base/alertByAlertmanager" -H 'Content-Type: application/json' -d "$resolved"
+  assert_eq "恢复后仍 1 行（复用）" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_event')" "1"
+  assert_eq "状态变 RESOLVED" "$(mysql_q alert 'SELECT status FROM alert_event')" "RESOLVED"
+  assert_eq "ends_at 已写" "$(mysql_q alert 'SELECT ends_at IS NOT NULL FROM alert_event')" "1"
+  assert_ge "指标 event firing 计数" \
+    "$(metric_value 18085 athena_alert_event_total 'status="firing"')" "1"
+}
+
 drill_alert_notify() {
   echo
   echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警通知里的手册链接（runbook_url）"
@@ -539,10 +602,10 @@ require java
 require curl
 require python3
 
-# 只有前四段要数据库；告警相关的两段（alert-notify / silence-window）不用起 MySQL
+# 前五段要数据库；后两段（alert-notify / silence-window）不用起 MySQL
 for drill in "${DRILLS[@]}"; do
   case "$drill" in
-    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay)
+    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay|alert-receipt)
       start_mysql
       mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_order"
       mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_stock"
@@ -560,6 +623,7 @@ for drill in "${DRILLS[@]}"; do
     stock-archive-trigger) drill_stock_archive_trigger ;;
     point-expire-trigger) drill_point_expire_trigger ;;
     outbox-replay) drill_outbox_replay ;;
+    alert-receipt) drill_alert_receipt ;;
     alert-notify) drill_alert_notify ;;
     silence-window) drill_silence_window ;;
     *) echo "未知演练：$drill" >&2; exit 2 ;;
