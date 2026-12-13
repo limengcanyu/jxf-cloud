@@ -35,6 +35,11 @@
             <groupId>com.alibaba.fastjson2</groupId>
             <artifactId>fastjson2</artifactId>
         </dependency>
+        <!-- 告警回执接口统一返回 Result（只有 DTO，不带自动装配） -->
+        <dependency>
+            <groupId>org.athena</groupId>
+            <artifactId>athena-common-core</artifactId>
+        </dependency>
 
         <!-- 消费 order.created：去重表需要 JdbcTemplate 与数据源 -->
         <dependency>

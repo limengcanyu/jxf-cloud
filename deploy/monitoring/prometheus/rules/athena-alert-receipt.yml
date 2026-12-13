@@ -1,0 +1,31 @@
+# 告警回执自身的告警，指标来自 alert-service 的 AlertReceiptMetrics：
+#   athena_alert_pending                          （Gauge，抓取时查库：最新一轮 FIRING 且没人确认的条数）
+#   athena_alert_event_total{status=firing|resolved|skipped|failed}
+#   athena_alert_ack_total
+# 这两条不是在讲业务，是在讲「告警有没有人接、告警系统自己有没有坏」：
+#   有人接了 → 回执表里有 ack；系统坏了 → webhook 写库失败，告警会丢。
+groups:
+  - name: athena-alert-receipt
+    rules:
+      # 15 分钟才报：白天开会、凌晨睡觉，10 分钟内没人点不算失职。
+      # 只统计最新一轮（旧轮次已恢复的不算），所以这条响了就是「现在正有几条在响、没人认领」。
+      - alert: AthenaAlertUnacknowledged
+        expr: athena_alert_pending > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "有告警触发 15 分钟仍没人确认"
+          description: "{{ $value }} 条告警处于 FIRING 且未确认。先 GET /alert/pending 看是哪几条、各自的 runbook_url，处理完 POST /alert/ack 确认；确认后本条会自己消失"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaalertunacknowledged"
+      # 写库失败意味着这条告警没被记账：Alertmanager 会重投，但一直失败就等于回执表是空的，
+      # 第 1 条告警永远不会亮——所以这条比第 1 条更急。
+      - alert: AthenaAlertReceiptWriteFailed
+        expr: increase(athena_alert_event_total{status="failed"}[10m]) > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "告警回执写库失败，告警正在丢"
+          description: "近 10 分钟有 webhook 落库失败。查 alert 库连通性与 alert_event 表结构（docs/sql/alert.sql），看日志关键字「alertmanager webhook」前后的 SQL 异常；Alertmanager 会按 repeat_interval 重投，恢复后不需要补数据"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaalertreceiptwritefailed"

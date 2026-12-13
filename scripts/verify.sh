@@ -411,7 +411,7 @@ rules_dir = os.path.join(root, "deploy", "monitoring", "prometheus", "rules")
 runbook = open(os.path.join(root, "docs", "runbook.md"), encoding="utf-8").read()
 errors = []
 
-# 本仓库手册的固定地址：告警通知点了要能跳。仓库搬走/换分支时改这里 + 30 条规则（会被下面的比对逼着改）
+# 本仓库手册的固定地址：告警通知点了要能跳。仓库搬走/换分支时改这里 + 所有规则（会被下面的比对逐条逼着改）
 BASE = "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md"
 
 config_path = os.path.join(am_dir, "alertmanager.yml")

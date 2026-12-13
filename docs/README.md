@@ -16,6 +16,7 @@
 | `docs/design/reliable-message.md` | 可靠消息设计：本地消息表、加锁扫描、退避重试、消费去重、测试与验收标准 |
 | `docs/sql/user.sql` | 用户表初始化脚本（初始账号 admin/123456） |
 | `docs/sql/reliable-message.sql` | 可靠消息建表脚本（本地消息表 + 消费去重表） |
+| `docs/sql/alert.sql` | 告警回执建表脚本（告警事件 + 值班确认） |
 | `docs/troubleshooting/troubleshooting.md` | 历史问题记录（bootstrap 依赖缺失导致的报错等） |
 
 ## 历史笔记

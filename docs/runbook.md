@@ -401,3 +401,56 @@ curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
 
 验证这条链路：`./scripts/drill.sh silence-window`（9 条断言：8 小时被拒、建静默、list 可见、
 静默期内同服务不投递、别的服务照常投递、解除、解除后恢复投递）。
+
+## 10. 告警回执：这条有没有人接
+
+前面九节解决「收到了怎么处理」，这一节解决**「有没有人收到、谁在处理」**。
+链路很短：Alertmanager 每次通知都 `POST /alertByAlertmanager`，alert-service 把每条告警写一行
+`alert_event`（`docs/sql/alert.sql`）；值班的人看一眼 `/alert/pending`，处理完 `POST /alert/ack` 认领。
+表只追加，`(fingerprint, starts_at)` 是唯一键，所以 Alertmanager 重投同一条告警不会写出两行，
+恢复通知会复用同一行把状态改成 `RESOLVED`。
+
+「未确认」的定义只有一句话：**这条告警最新一轮是 FIRING，且这一轮之后没人确认过**。
+旧的一轮已经恢复、或者已经被确认过，都不算——否则半夜报过一次早上没人管，十天以后还在亮。
+
+```bash
+BASE=http://localhost:8085
+
+# 看现在有几条没人接（默认 50 条，最多 200）
+curl -s "$BASE/alert/pending" | python3 -m json.tool
+
+# 认领：by 必填（谁在处理），note 选填
+curl -s -X POST "$BASE/alert/ack" -H 'Content-Type: application/json' \
+  -d '{"fingerprint":"<pending 里的 fingerprint>","by":"rock","note":"在看库连接"}'
+
+# 交接班：最近 24 小时发生过什么（since 是 ISO-8601，limit 默认 50）
+curl -s "$BASE/alert/events?since=2026-12-12T00:00:00Z&limit=100" | python3 -m json.tool
+```
+
+返回统一是 `Result`：`code=0` 成功，`400` 参数不对（缺 `by`、`since` 不是 ISO-8601），
+`404` 没有可确认的 FIRING 告警（已经恢复或被确认过的新一轮）。`/alertByAlertmanager` 始终返回文本
+`alert ok`，写库失败时返回 500——这是故意的，Alertmanager 收不到 200 会重投。
+
+### AthenaAlertUnacknowledged（有告警 15 分钟没人确认） <a id="alert-athenaalertunacknowledged"></a>
+
+- **含义**：`athena_alert_pending > 0` 持续 15 分钟。说明此刻至少有一条告警在响、没人认领。
+  15 分钟是留给「正在处理但还没空去点确认」的，不是失职判定。
+- **第一眼看**：`GET /alert/pending`，每条都带 `runbook_url`，直接点进对应小节；
+  再看 `GET /alert/events?limit=20` 判断是同一条在重复提，还是一批新告警一起进来了。
+- **处置**：按各条自己的小节处理，处理完（或确认在别人手上）再 `POST /alert/ack`。
+  确认只对「当前这一轮」有效，同一告警再起一轮会重新变成待确认——这是刻意的：
+  确认的是这一轮，不是永久静音。要真正压掉一阵子用第 9 节的 `scripts/silence.sh`。
+- **不要**为了让它灭掉而确认：确认动作本身没有副作用，但它会污染交班判断。
+
+### AthenaAlertReceiptWriteFailed（告警回执写库失败） <a id="alert-athenaalertreceiptwritefailed"></a>
+
+- **含义**：近 10 分钟 `athena_alert_event_total{status="failed"}` 有增长，即 webhook 落库失败。
+  这时候回执表是缺行的，**上一条告警可能永远不会亮**，所以这条比上一条更急。
+- **第一眼看**：alert-service 日志里 `alertmanager webhook` 前后的 SQL 异常；alert 库是否可连
+  （`GET /actuator/health` 的 `db` 分量）；`alert_event` 表是否还在、结构是否和 `docs/sql/alert.sql` 一致。
+- **处置**：先恢复数据库连通性；表被误删就按 `docs/sql/alert.sql` 重建（建表是 `IF NOT EXISTS`，可以直接跑）。
+  不需要补历史数据：Alertmanager 会按 `repeat_interval`（warning 4h、critical 1h）重投仍在响的告警，
+  恢复后自然补上；已经恢复的告警补不回来也不影响判断——它已经不在响了。
+- **常被忽略的一点**：这条告警本身也要靠回执表记账，如果库一直连不上，它也不会出现在待确认列表里，
+  所以它配的是 `critical`，走第 8 节里等得最短的那条子路由。
+

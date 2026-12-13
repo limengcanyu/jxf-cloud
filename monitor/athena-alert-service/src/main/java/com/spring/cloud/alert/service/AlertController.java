@@ -4,6 +4,8 @@ import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
 import com.spring.cloud.alert.service.entity.grafana.Alert;
 import com.spring.cloud.alert.service.entity.grafana.Root;
+import com.spring.cloud.alert.service.receipt.AlertReceiptService;
+import com.spring.cloud.alert.service.receipt.AlertmanagerPayload;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.skywalking.oap.server.core.alarm.AlarmMessage;
 import org.springframework.util.CollectionUtils;
@@ -12,11 +14,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
-import java.util.Map;
 
 @Slf4j
 @RestController
 public class AlertController {
+
+    private final AlertReceiptService alertReceiptService;
+
+    public AlertController(AlertReceiptService alertReceiptService) {
+        this.alertReceiptService = alertReceiptService;
+    }
 
     /**
      * http://localhost:8085/alertByGrafana
@@ -51,11 +58,14 @@ public class AlertController {
     /**
      * http://localhost:8085/alertByAlertmanager
      *
-     * @return
+     * <p>路径保持不变（Alertmanager 的 receiver 配置不用改），行为从「只打日志」变成「落库 + 打点」：
+     * 每次 webhook 里每条 alert 记一行 {@code alert_event}，值班的人再用 {@code /alert/ack} 确认。
+     * 写库失败会抛 500，让 Alertmanager 重投——重复由 (fingerprint, starts_at) 唯一键收敛。
      */
     @RequestMapping("/alertByAlertmanager")
-    public String alertByAlertmanager(@RequestBody Map<String, Object> map) {
-        log.debug("========= webhook param: {}", JSON.toJSONString(map));
+    public String alertByAlertmanager(@RequestBody(required = false) AlertmanagerPayload payload) {
+        AlertReceiptService.Receipt receipt = alertReceiptService.receive(payload);
+        log.info("alertmanager webhook: recorded={}, skipped={}", receipt.recorded(), receipt.skipped());
         return "alert ok";
     }
 }
