@@ -55,13 +55,8 @@
 			<artifactId>spring-boot-starter-kafka</artifactId>
 		</dependency>
 
-		<!-- 真实链路集成测试：mysql:8.4 容器存放订单表 -->
-		<dependency>
-			<groupId>com.mysql</groupId>
-			<artifactId>mysql-connector-j</artifactId>
-			<scope>test</scope>
-		</dependency>
-
+		<!-- 驱动由 athena-component-mybatis-plus 以 runtime 传递进来：
+		     这里再声明一次（哪怕 test scope）会按「就近优先」盖掉传递依赖，打出来的包里就没有驱动 -->
 		<dependency>
 			<groupId>org.testcontainers</groupId>
 			<artifactId>testcontainers</artifactId>

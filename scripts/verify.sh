@@ -191,6 +191,40 @@ print("[k8s] OK")
 PY
 }
 
+check_packaging() {
+  local root="$ROOT_DIR"
+  [ -d "$root/services" ] || return 0
+  python3 - "$root" <<'PY'
+import glob
+import os
+import sys
+import zipfile
+
+root = sys.argv[1]
+checked, missing = 0, []
+for pattern in ("services/*/src/main/resources/application.yml",
+                "monitor/*/src/main/resources/application.yml"):
+    for yml in glob.glob(os.path.join(root, pattern)):
+        if "datasource:" not in open(yml, encoding="utf-8").read():
+            continue
+        module = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(yml))))
+        jars = glob.glob(os.path.join(module, "target", "*-execute.jar"))
+        if not jars:
+            continue  # 本次没构建这个模块（-m 单模块模式）
+        checked += 1
+        with zipfile.ZipFile(jars[0]) as handle:
+            names = handle.namelist()
+        if not any(name.startswith("BOOT-INF/lib/mysql-connector-j") for name in names):
+            missing.append(os.path.basename(jars[0]))
+
+print("[packaging] 需要数据库驱动的服务 %d 个" % checked)
+for name in missing:
+    print("[packaging] FAILED " + name + " 里没有 mysql-connector-j："
+          + "多半是某处 test/provided 的直接声明按「就近优先」盖掉了组件传来的 runtime 依赖")
+sys.exit(1 if missing else 0)
+PY
+}
+
 check_monitoring() {
   local dir="$ROOT_DIR/deploy/monitoring"
   [ -d "$dir" ] || return 0
@@ -346,6 +380,7 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   print_test_totals
 fi
 
+check_packaging || STATUS=1
 check_monitoring || STATUS=1
 check_prometheus || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1

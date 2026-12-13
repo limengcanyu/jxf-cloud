@@ -49,9 +49,11 @@
             <artifactId>freemarker</artifactId>
         </dependency>
 
+        <!-- 驱动只在运行期需要：compile 会把它漏进使用方的编译类路径，runtime 仍然会打包 -->
         <dependency>
             <groupId>com.mysql</groupId>
             <artifactId>mysql-connector-j</artifactId>
+            <scope>runtime</scope>
         </dependency>
     </dependencies>
 

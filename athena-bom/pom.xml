@@ -213,11 +213,10 @@
             </dependency>
             <!-- mybatis-plus end -->
 
-            <!-- https://mvnrepository.com/artifact/com.mysql/mysql-connector-j -->
+            <!-- 版本交给 spring-boot-dependencies 管（4.0.10 里是 26.10.0），这里只登记坐标 -->
             <dependency>
                 <groupId>com.mysql</groupId>
                 <artifactId>mysql-connector-j</artifactId>
-                <version>26.10.0</version>
             </dependency>
 
             <!-- https://mvnrepository.com/artifact/org.jolokia/jolokia-core -->
