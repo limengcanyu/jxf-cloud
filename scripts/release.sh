@@ -7,7 +7,8 @@
 #       [--deploy athena-order] [--namespace athena] [--for 30m] [--timeout 300s] \
 #       --order http://<gateway>/order 或 http://127.0.0.1:8011 \
 #       [--stock http://127.0.0.1:8031] [--prometheus http://127.0.0.1:9090] \
-#       [--gateway http://127.0.0.1:8091] [--skip-rollout] [--skip-silence] [--dry-run]
+#       [--gateway http://127.0.0.1:8091] [--report-dir logs] \
+#       [--skip-rollout] [--skip-silence] [--dry-run]
 #   ./scripts/release.sh --self-check        # 用假实现把三种剧本跑一遍（不需要集群）
 #
 # 失败口径（写死，不靠人记）：
@@ -34,6 +35,8 @@ ORDER_BASE=""
 STOCK_BASE=""
 PROM_BASE=""
 GATEWAY_BASE=""
+REPORT_DIR=""
+REPORT=""
 SKIP_ROLLOUT=0
 SKIP_SILENCE=0
 DRY_RUN=0
@@ -61,6 +64,7 @@ while [ $# -gt 0 ]; do
     --stock) STOCK_BASE="${2:?--stock 需要一个地址}"; shift 2 ;;
     --prometheus) PROM_BASE="${2:?--prometheus 需要一个地址}"; shift 2 ;;
     --gateway) GATEWAY_BASE="${2:?--gateway 需要一个地址}"; shift 2 ;;
+    --report-dir) REPORT_DIR="${2:?--report-dir 需要一个目录}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-silence) SKIP_SILENCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -105,6 +109,7 @@ stop_silence() {
 
 smoke_args() {
   local args=(--order "$ORDER_BASE")
+  [ -n "$REPORT" ] && args+=(--report "$REPORT")
   [ -n "$STOCK_BASE" ] && args+=(--stock "$STOCK_BASE")
   [ -n "$PROM_BASE" ] && args+=(--prometheus "$PROM_BASE")
   [ -n "$GATEWAY_BASE" ] && args+=(--gateway "$GATEWAY_BASE")
@@ -113,6 +118,8 @@ smoke_args() {
 
 run_release() {
   [ -n "$ORDER_BASE" ] || ORDER_BASE="http://127.0.0.1:8011"
+  [ -n "$REPORT_DIR" ] || REPORT_DIR="$ROOT_DIR/logs"
+  REPORT="$REPORT_DIR/release-$(printf '%s' "$APPLICATION" | tr '/ ' '--')-$(date -u +%Y%m%dT%H%M%SZ).json"
   if [ -z "$DEPLOY" ]; then
     local base="${APPLICATION#athena-}"
     base="${base%-service}"
@@ -163,6 +170,7 @@ run_release() {
     if ! "$SMOKE_CMD" "${args[@]}"; then
       echo
       echo "   冒烟没过：**静默先留着**，按上面的下一步提示定位。" >&2
+      echo "   冒烟报告：${REPORT}（和回滚记录放一起）" >&2
       rollback_hint
       return 1
     fi
@@ -178,6 +186,7 @@ run_release() {
     return 1
   fi
   echo "== 发布完成：$APPLICATION 已重启、冒烟通过、静默已解除"
+  echo "   冒烟报告：$REPORT"
 }
 
 # ---- 自检：假实现 + 三种剧本 ----
@@ -189,7 +198,7 @@ assert_eq() {
 
 assert_contains() {
   local label="$1" file="$2" needle="$3"
-  if grep -qF "$needle" "$file" 2>/dev/null; then echo "   [ok] $label"; PASS=$((PASS + 1)); else echo "   [FAIL] ${label}（没找到「${needle}」）"; FAIL=$((FAIL + 1)); fi
+  if grep -qF -- "$needle" "$file" 2>/dev/null; then echo "   [ok] $label"; PASS=$((PASS + 1)); else echo "   [FAIL] ${label}（没找到「${needle}」）"; FAIL=$((FAIL + 1)); fi
 }
 
 self_check() {
@@ -235,6 +244,7 @@ FAKE
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
   assert_contains "等了 rollout status" "$log_a" "rollout status deployment/athena-order"
   assert_contains "跑了冒烟" "$log_a" "smoke --order http://127.0.0.1:1"
+  assert_contains "冒烟带 --report" "$log_a" "--report $ROOT_DIR/logs/release-order-service-"
   assert_contains "撤了静默" "$log_a" "silence stop order-service"
   local line_start line_restart line_smoke line_stop
   line_start="$(grep -n "silence start" "$log_a" | head -1 | cut -d: -f1)"
@@ -277,6 +287,7 @@ FAKE
   else
     echo "   [ok] dry-run 未执行外部命令"; PASS=$((PASS + 1))
   fi
+  assert_contains "dry-run 也打印报告路径" "$tmp/c.out" "--report $ROOT_DIR/logs/release-order-service-"
   assert_contains "dry-run 打印了计划" "$tmp/c.out" "[dry-run] $fakes/smoke.sh --order"
 
   rm -rf "$tmp"

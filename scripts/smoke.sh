@@ -4,7 +4,8 @@
 #
 # 用法：
 #   ./scripts/smoke.sh --order http://127.0.0.1:8011 [--stock http://127.0.0.1:8031] \
-#                      [--prometheus http://127.0.0.1:9090] [--gateway http://127.0.0.1:8091]
+#                      [--prometheus http://127.0.0.1:9090] [--gateway http://127.0.0.1:8091] \
+#                      [--report logs/release.json]   # 落一份 JSON 记录（失败也写）
 #   ./scripts/smoke.sh --self-check          # 用本地桩验证脚本自身（CI 可跑，不需要完整环境）
 #
 # 断言：订单/库存健康、下单成功、同一 requestNo 重发返回原订单、库存侧确认已扣过（applied=false）、
@@ -24,6 +25,11 @@ SELF_CHECK=0
 PASS=0
 FAIL=0
 REQUEST_NO=""
+REPORT=""
+STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+SMOKE_ORDER_ID=""
+RESULT_KIND=()
+RESULT_TEXT=()
 
 usage() {
   awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "${BASH_SOURCE[0]}"
@@ -35,6 +41,7 @@ while [ $# -gt 0 ]; do
     --stock) STOCK_BASE="${2:?--stock 需要一个地址}"; shift 2 ;;
     --prometheus) PROM_BASE="${2:?--prometheus 需要一个地址}"; shift 2 ;;
     --gateway) GATEWAY_BASE="${2:?--gateway 需要一个地址}"; shift 2 ;;
+    --report) REPORT="${2:?--report 需要一个文件路径}"; shift 2 ;;
     --self-check) SELF_CHECK=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; usage >&2; exit 2 ;;
@@ -43,11 +50,15 @@ done
 
 ok() {
   PASS=$((PASS + 1))
+  RESULT_KIND+=("ok")
+  RESULT_TEXT+=("$*")
   echo "   [ok] $*"
 }
 
 bad() {
   FAIL=$((FAIL + 1))
+  RESULT_KIND+=("fail")
+  RESULT_TEXT+=("$*")
   echo "   [FAIL] $*"
 }
 
@@ -93,6 +104,7 @@ check_health() {
 }
 
 run_smoke() {
+  SMOKE_ORDER_ID=""
   echo "== 主链路冒烟"
   echo "   订单 : $ORDER_BASE"
   [ -n "$STOCK_BASE" ] && echo "   库存 : $STOCK_BASE"
@@ -120,6 +132,7 @@ run_smoke() {
     order_id=""
   else
     ok "下单 orderId = $order_id"
+    SMOKE_ORDER_ID="$order_id"
   fi
   assert_eq "首次下单 duplicated" "$duplicated" "False"
 
@@ -171,11 +184,68 @@ print(data[0]["value"][1] if data else "0")
 
   echo
   echo "== 冒烟结果：断言 $((PASS + FAIL)) 条，通过 ${PASS}，失败 ${FAIL}"
+  if [ -n "$REPORT" ]; then
+    if write_report; then
+      echo "   报告：$REPORT"
+    else
+      echo "   报告写入失败：$REPORT" >&2
+      FAIL=$((FAIL + 1))
+    fi
+  fi
   [ "$FAIL" -eq 0 ] || {
     echo "   下一步：下单失败看「athena 拒绝与失败」看板的拒绝原因；健康 DOWN 看对应服务日志与 /actuator/health 详情。"
     return 1
   }
   return 0
+}
+
+# 把这次冒烟写成 JSON：字段固定，失败也写（排障要的就是失败那份）
+write_report() {
+  [ -n "$REPORT" ] || return 0
+  local tmp i rc=0
+  tmp="$(mktemp "${TMPDIR:-/tmp}/smoke-report.XXXXXX")" || return 1
+  for i in "${!RESULT_KIND[@]}"; do
+    printf '%s\t%s\n' "${RESULT_KIND[$i]}" "${RESULT_TEXT[$i]}" >> "$tmp"
+  done
+  SMOKE_STARTED="$STARTED_AT" SMOKE_REQ="$REQUEST_NO" SMOKE_ORDER_ID="$SMOKE_ORDER_ID" \
+  SMOKE_ORDER="$ORDER_BASE" SMOKE_STOCK="$STOCK_BASE" SMOKE_PROM="$PROM_BASE" SMOKE_GATEWAY="$GATEWAY_BASE" \
+  SMOKE_PASS="$PASS" SMOKE_FAIL="$FAIL" \
+  python3 - "$REPORT" "$tmp" <<'PYREPORT' || rc=1
+import datetime
+import json
+import os
+import sys
+
+out, source = sys.argv[1], sys.argv[2]
+results = []
+with open(source, encoding="utf-8") as handle:
+    for line in handle:
+        kind, _, detail = line.rstrip("\n").partition("\t")
+        results.append({"result": kind, "detail": detail})
+targets = {}
+for key, env_name in (("order", "SMOKE_ORDER"), ("stock", "SMOKE_STOCK"),
+                      ("prometheus", "SMOKE_PROM"), ("gateway", "SMOKE_GATEWAY")):
+    if os.environ.get(env_name):
+        targets[key] = os.environ[env_name]
+doc = {
+    "startedAt": os.environ["SMOKE_STARTED"],
+    "finishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    "requestNo": os.environ["SMOKE_REQ"],
+    "orderId": os.environ["SMOKE_ORDER_ID"],
+    "targets": targets,
+    "assertions": {"passed": int(os.environ["SMOKE_PASS"]), "failed": int(os.environ["SMOKE_FAIL"])},
+    "ok": int(os.environ["SMOKE_FAIL"]) == 0,
+    "results": results,
+}
+directory = os.path.dirname(out)
+if directory:
+    os.makedirs(directory, exist_ok=True)
+with open(out, "w", encoding="utf-8") as handle:
+    json.dump(doc, handle, ensure_ascii=False, indent=2)
+    handle.write("\n")
+PYREPORT
+  rm -f "$tmp"
+  return "$rc"
 }
 
 # ---- 自检：用本地桩验证脚本自己的解析与断言 ----
@@ -262,7 +332,9 @@ stop_stub() {
 }
 
 self_check() {
-  local port=18191 good_fail bad_fail
+  local port=18191 good_fail bad_fail good_report bad_report
+  local report_dir="${TMPDIR:-/tmp}/athena-smoke/selfcheck-$$"
+  rm -rf "$report_dir"
   write_stub
   trap 'stop_stub' EXIT INT TERM
 
@@ -275,8 +347,12 @@ self_check() {
   STOCK_BASE="http://127.0.0.1:$port"
   PROM_BASE="http://127.0.0.1:$port"
   REQUEST_NO="smoke-selfcheck-good"
+  good_report="$report_dir/good.json"
+  REPORT="$good_report"
   PASS=0
   FAIL=0
+  RESULT_KIND=()
+  RESULT_TEXT=()
   run_smoke >/dev/null
   good_fail=$FAIL
   stop_stub
@@ -287,16 +363,28 @@ self_check() {
   STOCK_BASE="http://127.0.0.1:$port"
   PROM_BASE=""
   REQUEST_NO="smoke-selfcheck-bad"
+  bad_report="$report_dir/bad.json"
+  REPORT="$bad_report"
   PASS=0
   FAIL=0
+  RESULT_KIND=()
+  RESULT_TEXT=()
   run_smoke >/dev/null
   bad_fail=$FAIL
+  REPORT=""
   stop_stub
 
   PASS=0
   FAIL=0
   assert_eq "好桩失败条数" "$good_fail" "0"
   if [ "${bad_fail:-0}" -ge 1 ]; then ok "坏桩失败条数 = ${bad_fail}（>= 1）"; else bad "坏桩没有失败断言，说明断言没生效"; fi
+  # 报告：好桩必须是 ok=true/failed=0，坏桩必须 ok=false/failed>=1
+  local good_ok bad_ok
+  good_ok="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s/%s/%s" % (d["ok"], d["assertions"]["failed"], d["orderId"]))' "$good_report" 2>/dev/null)"
+  assert_eq "好桩报告 ok/failed/orderId" "$good_ok" "True/0/1001"
+  bad_ok="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s/%s" % (d["ok"], d["assertions"]["failed"] >= 1))' "$bad_report" 2>/dev/null)"
+  assert_eq "坏桩报告 ok/有失败" "$bad_ok" "False/True"
+  rm -rf "$report_dir"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
   [ "$FAIL" -eq 0 ]
 }

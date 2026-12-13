@@ -52,12 +52,26 @@ class RedisRateLimitStoreTest {
     @Test
     @DisplayName("桶容量内放行，超出立即拒绝")
     void rejectsAfterBurstConsumed() {
-        String key = randomKey();
+        // 补速是 1 个/秒，四次调用若跨过 1 秒（机器负载高、容器抖动），第 4 次被放行是**正确行为**。
+        // 所以这里只断言「1 秒内打满桶后必须拒绝」，跨秒就换新 key 重试，连续 5 次异常才判失败。
+        for (int attempt = 0; attempt < 5; attempt++) {
+            String key = randomKey();
+            long startedAt = System.nanoTime();
 
-        assertThat(store.tryAcquire(key, 1, 3, 1)).isTrue();
-        assertThat(store.tryAcquire(key, 1, 3, 1)).isTrue();
-        assertThat(store.tryAcquire(key, 1, 3, 1)).isTrue();
-        assertThat(store.tryAcquire(key, 1, 3, 1)).isFalse();
+            assertThat(store.tryAcquire(key, 1, 3, 1)).isTrue();
+            assertThat(store.tryAcquire(key, 1, 3, 1)).isTrue();
+            assertThat(store.tryAcquire(key, 1, 3, 1)).isTrue();
+            boolean fourth = store.tryAcquire(key, 1, 3, 1);
+            long elapsedMillis = (System.nanoTime() - startedAt) / 1_000_000;
+
+            if (!fourth) {
+                return;
+            }
+            assertThat(elapsedMillis)
+                    .as("第 4 次被放行，但只用了 %d ms——1 个/秒的补速不该这么快补回，令牌桶逻辑有问题", elapsedMillis)
+                    .isGreaterThanOrEqualTo(900L);
+        }
+        throw new AssertionError("连续 5 次都在 1 秒内打满桶后仍被放行，令牌桶逻辑有问题");
     }
 
     @Test

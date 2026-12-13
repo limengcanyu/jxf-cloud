@@ -396,7 +396,7 @@ curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
   别人在 Alertmanager UI 上手工加的不动。所以发布完放心 `stop <application>`。
 
 发布流程里插在哪：`start` → 滚动重启 → 冒烟 `./scripts/smoke.sh --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（下单、同一 `requestNo` 重发、库存侧确认已扣、近 10 分钟 5xx）→ `stop`。
-四步固化成一条命令：`./scripts/release.sh --application order-service --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（默认 `--for 30m`、`--namespace athena`，deploy 名按 `order-service` → `athena-order` 推导）。**冒烟失败时它不会撤静默**，而是打印 `rollout undo` 与「回滚完再 stop」；静默建不上时它不动集群直接退出。先看它要干什么用 `--dry-run`（见 [发布编排](design/release-orchestration.md)）。
+四步固化成一条命令：`./scripts/release.sh --application order-service --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（默认 `--for 30m`、`--namespace athena`，deploy 名按 `order-service` → `athena-order` 推导）。**冒烟失败时它不会撤静默**，而是打印 `rollout undo` 与「回滚完再 stop」；静默建不上时它不动集群直接退出。先看它要干什么用 `--dry-run`（见 [发布编排](design/release-orchestration.md)）。每次冒烟都会落一份 JSON（`logs/release-<application>-<时间>.json`，失败也写），里面有请求号、订单号与逐条断言，发布单里贴这个路径而不是截图（见 [冒烟报告](design/smoke-report.md)）。
 如果冒烟没过要回滚，**先回滚再 `stop`**：静默留到回滚结束，否则回滚过程中的真异常也被吞掉。
 静默到期时间到了会自动失效，忘了 `stop` 也只是最多多静 4 小时。
 

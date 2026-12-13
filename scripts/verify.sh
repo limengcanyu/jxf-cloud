@@ -522,7 +522,7 @@ check_silence() {
   "$script" >"$LOG.silence" 2>&1
   code=$?
   if [ "$code" -ne 0 ] || ! grep -q "用法：" "$LOG.silence"; then
-    echo "[silence] FAILED 不带参数时应打印用法并退出 0（实际退出 $code）"
+    echo "[silence] FAILED 不带参数时应打印用法并退出 0（实际退出 ${code}）"
     errors=$((errors + 1))
   fi
   # 缺 application：用法错误，退出 2
@@ -639,7 +639,7 @@ check_smoke() {
   "$script" --help >"$LOG.smoke" 2>&1
   code=$?
   if [ "$code" -ne 0 ] || ! grep -q "用法：" "$LOG.smoke"; then
-    echo "[smoke] FAILED --help 应打印用法并退出 0（实际退出 $code）"
+    echo "[smoke] FAILED --help 应打印用法并退出 0（实际退出 ${code}）"
     errors=$((errors + 1))
   fi
   "$script" --bogus >"$LOG.smoke" 2>&1
@@ -650,8 +650,8 @@ check_smoke() {
   # 自检：好桩必须全绿、坏桩必须红；不依赖外部服务
   "$script" --self-check >"$LOG.smoke" 2>&1
   code=$?
-  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 2，失败 0" "$LOG.smoke"; then
-    echo "[smoke] FAILED --self-check 未通过（退出 $code）"
+  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 4，失败 0" "$LOG.smoke"; then
+    echo "[smoke] FAILED --self-check 未通过（退出 ${code}）"
     tail -20 "$LOG.smoke"
     errors=$((errors + 1))
   fi
@@ -676,7 +676,7 @@ check_release() {
   "$script" --help >"$LOG.release" 2>&1
   code=$?
   if [ "$code" -ne 0 ] || ! grep -q "用法：" "$LOG.release"; then
-    echo "[release] FAILED --help 应打印用法并退出 0（实际退出 $code）"
+    echo "[release] FAILED --help 应打印用法并退出 0（实际退出 ${code}）"
     errors=$((errors + 1))
   fi
   "$script" --dry-run >"$LOG.release" 2>&1
@@ -687,8 +687,8 @@ check_release() {
   # 自检：全绿/冒烟失败/dry-run 三种剧本，全用假实现，不碰集群与 Alertmanager
   "$script" --self-check >"$LOG.release" 2>&1
   code=$?
-  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 14，失败 0" "$LOG.release"; then
-    echo "[release] FAILED --self-check 未通过（退出 $code）"
+  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 16，失败 0" "$LOG.release"; then
+    echo "[release] FAILED --self-check 未通过（退出 ${code}）"
     tail -25 "$LOG.release"
     errors=$((errors + 1))
   fi

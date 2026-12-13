@@ -43,7 +43,8 @@
 
 ## 5. 验收
 
-- `./scripts/release.sh --self-check`：14 条断言全绿、退出 0；
+- `./scripts/release.sh --self-check`：16 条断言全绿、退出 0；
 - `--help` 退出 0；缺 `--application` 退出 2；
 - `--dry-run` 在真实仓库里只打印命令、不碰集群；
+- 冒烟调用固定带 `--report logs/release-<application>-<时间>.json`，成功与失败都打印路径（见 [冒烟报告](smoke-report.md)）；
 - `./scripts/verify.sh --no-k8s` 的 `[release]` 段覆盖语法、用法与自检。

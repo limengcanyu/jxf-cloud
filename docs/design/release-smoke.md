@@ -42,7 +42,9 @@ CI 里跑 `./scripts/smoke.sh --self-check` 就能守住脚本本身；真环境
 - `requestNo` 用 `smoke-<UTC 时间戳>`，同一秒重复执行会撞幂等键（这是对的：撞上时第 3 步会返回 `duplicated=true` 并红，
   提示里写明换个时间或清掉那条订单）。
 
+`--report <文件>` 落一份 JSON 记录（失败也写），格式与用途见 [冒烟报告](smoke-report.md)。
+
 ## 5. 验收
 
-- `./scripts/smoke.sh --self-check`：好桩 11 条断言全绿、退出 0；坏桩至少 1 条红、退出 1；
+- `./scripts/smoke.sh --self-check`：好桩 11 条断言全绿、退出 0；坏桩至少 1 条红、退出 1；报告断言 4 条（好桩 `ok=true/failed=0`、坏桩 `ok=false`）；
 - `bash -n` 通过；`--help` 退出 0 并打印用法；缺 `--order` 时退出 2 并提示用法。

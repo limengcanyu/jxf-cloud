@@ -38,3 +38,6 @@ build/
 
 ### gradle
 .gradle
+
+### 发布/演练运行产物 ###
+logs/
