@@ -661,6 +661,43 @@ check_smoke() {
   echo "[smoke] 用法/参数 2 条 + 好桩全绿/坏桩必红 OK"
 }
 
+check_release() {
+  local script="$ROOT_DIR/scripts/release.sh"
+  if [ ! -f "$script" ]; then
+    echo "[release] 没有 scripts/release.sh，跳过"
+    return 0
+  fi
+  local errors=0 code
+  bash -n "$script" 2>"$LOG.release" || {
+    echo "[release] FAILED 语法错误"
+    cat "$LOG.release"
+    return 1
+  }
+  "$script" --help >"$LOG.release" 2>&1
+  code=$?
+  if [ "$code" -ne 0 ] || ! grep -q "用法：" "$LOG.release"; then
+    echo "[release] FAILED --help 应打印用法并退出 0（实际退出 $code）"
+    errors=$((errors + 1))
+  fi
+  "$script" --dry-run >"$LOG.release" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[release] FAILED 缺 --application 应退出 2"
+    errors=$((errors + 1))
+  }
+  # 自检：全绿/冒烟失败/dry-run 三种剧本，全用假实现，不碰集群与 Alertmanager
+  "$script" --self-check >"$LOG.release" 2>&1
+  code=$?
+  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 14，失败 0" "$LOG.release"; then
+    echo "[release] FAILED --self-check 未通过（退出 $code）"
+    tail -25 "$LOG.release"
+    errors=$((errors + 1))
+  fi
+  if [ "$errors" -ne 0 ]; then
+    return 1
+  fi
+  echo "[release] 用法/参数 2 条 + 全绿/冒烟失败/dry-run 三种剧本 OK"
+}
+
 check_packaging || STATUS=1
 check_monitoring || STATUS=1
 check_runbook || STATUS=1
@@ -668,6 +705,7 @@ check_prometheus || STATUS=1
 check_alertmanager || STATUS=1
 check_silence || STATUS=1
 check_smoke || STATUS=1
+check_release || STATUS=1
 [ "$STATUS" -ne 0 ] && exit 1
 
 if [ "$RUN_K8S" -eq 0 ]; then
