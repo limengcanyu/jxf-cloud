@@ -361,7 +361,22 @@ for endpoint in sorted(set(re.findall(r"/actuator/([a-z0-9-]+)", doc))):
     if endpoint not in declared and endpoint not in builtin:
         errors.append("runbook 写了 /actuator/%s，代码里没有这个端点" % endpoint)
 
-print("[runbook] 告警 %d 条、自定义端点 %d 个" % (len(alerts), len(declared)))
+# 3. 每个自定义端点都要有一条可直接复制的 curl 命令（6.1 节），否则手册「看得到端点、敲不出来」
+lines = doc.splitlines()
+curls = [(index + 1, line) for index, line in enumerate(lines) if "curl" in line]
+for endpoint in sorted(declared):
+    pattern = re.compile(r"/actuator/" + re.escape(endpoint) + r"(?=[?\"'\s&]|$)")
+    if not any(pattern.search(line) for _, line in curls):
+        errors.append("端点 %s 在手册里没有 curl 示例" % endpoint)
+
+# 4. 写操作必须带 Content-Type（Spring Boot 4 缺了直接 415）；重投参数只能是查询参数
+for number, line in curls:
+    if "-X POST" in line and "Content-Type" not in line:
+        errors.append("runbook 第 %d 行 POST 缺 Content-Type，照着敲会 415" % number)
+if re.search(r"/actuator/outbox\s*\{", doc):
+    errors.append("runbook 里重投写成了 JSON body（/actuator/outbox {…}），端点只认查询参数")
+
+print("[runbook] 告警 %d 条、自定义端点 %d 个、curl 示例 %d 条" % (len(alerts), len(declared), len(curls)))
 if errors:
     for item in errors:
         print("[runbook] FAILED " + item)

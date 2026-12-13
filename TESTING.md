@@ -65,6 +65,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 当前 4 段、30 条断言全过。有效性实测：① 注释掉「恢复表名」那行 → 订单演练 6 条断言红（`恢复后触发 success 期望 True，实际 False`），退出码 1；② 把批次到期时间改成明天 → 积分演练 4 条断言红（`expiredBatches 期望 1，实际 0`、批次剩余仍是 60），退出码 1；③ 把死信行的状态插成 `SENT` → 重投演练 4 条断言红（`重投前死信条数 failed 期望 1，实际 0`，`requested/replayed` 都是 0），退出码 1。脚本退出时清理容器、进程与 `logs`，`git status` 保持干净。写操作统一带 `Content-Type: application/json`：Spring Boot 4 的带参数写操作没有这个头会直接 415（`Content-Type 'null' is not supported`），这是本次演练暴露出来的第一坑。
 
+**手册与演练共用同一份命令**：`docs/runbook.md` 第 6.1 节的四个 POST 各带一个 `# drill: <端点> POST` 标记，`drill.sh` 的 `runbook_cmd()` 按标记取出下一行原文执行（`${PORT}` 由演练注入）。所以手册里的命令写错（少 `Content-Type`、参数写成 JSON body），演练会真的失败；`[runbook]` 还会静态拦三件事：每个自定义端点在手册里必须有 `curl` 示例（端点名按词边界匹配，`point-expiry` 不会被 `point-expiry-x` 冒充）、每条 `-X POST` 的 curl 必须带 `Content-Type`、禁止把重投写成 `/actuator/outbox {…}` 这种 body 形式。有效性实测：删掉 outbox 那条命令的 `Content-Type` → `[runbook] FAILED runbook 第 N 行 POST 缺 Content-Type` 且 `outbox-replay` 演练 5 条断言红、退出 1；把 `point-expiry` 的 curl 改成 `point-expiry-x` → `端点 point-expiry 在手册里没有 curl 示例`。
+
 ### 集成测试
 
 `LoginIntegrationTest`（user-service）用 Testcontainers 启动 MySQL 8.4 容器，跑通「查账号 → 校验口令 → 签发 token」，建表脚本直接读取 `docs/sql/user.sql`，不另维护一份 DDL。

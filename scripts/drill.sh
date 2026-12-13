@@ -152,9 +152,17 @@ start_service() {
   exit 2
 }
 
-post() {
-  # Spring Boot 4 的写操作要求带 Content-Type，否则 415「Content-Type 'null' is not supported」
-  curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:$1/actuator/$2"
+# 从 docs/runbook.md 里取一条带 `# drill: <tag>` 标记的命令并执行：演练用的就是手册里的命令，
+# 手册改错（比如少了 Content-Type、参数写成 body）演练立刻失败。
+runbook_cmd() {
+  local tag="$1" port="$2" cmd
+  cmd="$(awk -v tag="# drill: $tag" '$0 == tag {found=1; next} found && NF {print; exit}' \
+    "$ROOT_DIR/docs/runbook.md")"
+  if [ -z "$cmd" ]; then
+    echo "docs/runbook.md 里找不到演练命令：$tag" >&2
+    exit 2
+  fi
+  PORT="$port" bash -c "$cmd"
 }
 
 get() {
@@ -216,7 +224,7 @@ drill_order_archive_recovery() {
     MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics,prometheus,order-request-archive
 
   local body success failed
-  body="$(post 18011 order-request-archive)"
+  body="$(runbook_cmd "order-request-archive POST" 18011)"
   success="$(printf '%s' "$body" | json_field success)"
   assert_eq "表不存在时触发 success" "$success" "False"
 
@@ -227,7 +235,7 @@ drill_order_archive_recovery() {
   mysql_q seata_order "RENAME TABLE order_request_offline TO order_request"
   ok "按手册恢复表名"
 
-  body="$(post 18011 order-request-archive)"
+  body="$(runbook_cmd "order-request-archive POST" 18011)"
   success="$(printf '%s' "$body" | json_field success)"
   assert_eq "恢复后触发 success" "$success" "True"
   assert_eq "恢复后本轮删除行数 deleted" "$(printf '%s' "$body" | json_field deleted)" "1"
@@ -256,7 +264,7 @@ drill_stock_archive_trigger() {
     MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics,prometheus,stock-deduct-archive
 
   local body
-  body="$(post 18031 stock-deduct-archive)"
+  body="$(runbook_cmd "stock-deduct-archive POST" 18031)"
   assert_eq "触发 success" "$(printf '%s' "$body" | json_field success)" "True"
   assert_eq "本轮删除行数 deleted" "$(printf '%s' "$body" | json_field deleted)" "1"
   assert_eq "表行数 rows" "$(printf '%s' "$body" | json_field rows)" "1"
@@ -278,7 +286,7 @@ drill_point_expire_trigger() {
     MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics,prometheus,point-expiry
 
   local body
-  body="$(post 18021 point-expiry)"
+  body="$(runbook_cmd "point-expiry POST" 18021)"
   assert_eq "触发 success" "$(printf '%s' "$body" | json_field success)" "True"
   assert_eq "过期批次数 expiredBatches" "$(printf '%s' "$body" | json_field expiredBatches)" "1"
   assert_eq "批次剩余已清零" "$(mysql_q seata_point 'SELECT remaining FROM point_lot')" "0"
@@ -304,7 +312,7 @@ drill_outbox_replay() {
   overview="$(get 18011 outbox)"
   assert_eq "重投前死信条数 failed" "$(printf '%s' "$overview" | json_field failed)" "1"
 
-  body="$(post 18011 'outbox?replayAllDead=true')"
+  body="$(runbook_cmd "outbox POST" 18011)"
   assert_eq "重投请求条数 requested" "$(printf '%s' "$body" | json_field requested)" "1"
   assert_eq "实际放回队列条数 replayed" "$(printf '%s' "$body" | json_field replayed)" "1"
 
@@ -322,7 +330,7 @@ drill_outbox_replay() {
   assert_eq "重投后死信 failed" "$failed" "0"
   assert_eq "库里状态已是 SENT" "$(mysql_q seata_order "SELECT status FROM athena_outbox_message WHERE message_id='drill-dead-1'")" "SENT"
 
-  body="$(post 18011 'outbox?replayAllDead=true')"
+  body="$(runbook_cmd "outbox POST" 18011)"
   assert_eq "重复重投 requested" "$(printf '%s' "$body" | json_field requested)" "0"
   assert_eq "重复重投 replayed" "$(printf '%s' "$body" | json_field replayed)" "0"
 

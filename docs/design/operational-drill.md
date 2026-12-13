@@ -28,6 +28,8 @@
 - 一条命令：`./scripts/drill.sh`；可 `./scripts/drill.sh outbox-replay` 只跑一段。
 - 写操作统一带 `Content-Type: application/json`：Spring Boot 4 下带参数的写操作缺这个头直接 415
   （`Content-Type 'null' is not supported`），演练第一次跑就撞上了。
+- **命令只有一个来源**：手册第 6.1 节每条写命令带 `# drill: <tag>` 标记，演练按标记取原文执行；
+  手册改坏，演练立刻红。读操作（快照）仍在脚本里用 `get()`，因为它们只是取 JSON 断言字段。
 - 端口固定为 18401（MySQL）、18011（order）、18031（stock）、18021（point），与日常探针错开；
   启动前先删同名容器，退出时（含失败）清理容器、进程、`logs`。
 - 前置：本机有 Docker 与 Java 21+，且 `services/*/target/*-execute.jar` 已构建（脚本会检查并提示

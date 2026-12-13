@@ -88,7 +88,8 @@
 - **含义**：死信 ≥ 1 条持续 30 分钟。死信是重试耗尽仍失败的消息，不会再自动投。
 - **第一眼看**：`GET /actuator/outbox` 的死信条数与最老死信年龄；面板「outbox 滞留/死信」。
 - **处置**：按 `messageId` 查日志里的失败原因（下游 4xx 还是序列化错误）；下游修好后
-  `POST /actuator/outbox {"replayAllDead":true}` 重投。重投是幂等的（消费侧按 messageId 去重），
+  `POST '/actuator/outbox?replayAllDead=true'` 重投（完整命令见第 6.1 节；参数是查询参数，不是 JSON body）。
+  重投是幂等的（消费侧按 messageId 去重），
   但**必须先确认下游能接**，否则只是把死信再打一遍。
 - **不要做**：不要直接 `DELETE` 死信行，丢的是业务消息。
 
@@ -277,7 +278,7 @@
 
 | 端点 | 装配开关 | 读什么 | 写什么 |
 | --- | --- | --- | --- |
-| `GET/POST /actuator/outbox` | `athena.reliable-message.admin.enabled` | outbox 滞留/死信、巡检与归档读数、`nextRunAt` | `{"replayAllDead":true}` 重投死信 |
+| `GET/POST /actuator/outbox` | `athena.reliable-message.admin.enabled` | outbox 滞留/死信、巡检与归档读数、`nextRunAt` | `?replayAllDead=true` 重投死信 |
 | `GET/POST /actuator/point-expiry` | `athena.point.expiry.admin.enabled` | 轮数、失败轮、耗时、下一轮时间 | 手动跑一轮过期 |
 | `GET/POST /actuator/stock-deduct-archive` | `athena.stock.deduct-archive.admin.enabled` | 删除量、失败轮、表行数、下一轮时间 | 手动跑一轮归档 |
 | `GET/POST /actuator/order-request-archive` | `athena.order.request-archive.admin.enabled` | 同上（订单侧） | 手动跑一轮归档 |
@@ -286,6 +287,46 @@
 
 触发类操作有两个共同约束：**已有轮次在跑时返回 `skipped=true`（不排队）**；**失败返回 `success=false`
 而不是 5xx**。看到 `skipped=true` 不是故障，等当前轮跑完再触发。
+
+### 6.1 可直接复制的命令
+
+下面的命令就是 `scripts/drill.sh` 实际执行的命令（演练按 `# drill:` 标记取用），改端点或参数时两边一起变。
+`${PORT}` 换成目标服务端口（order 8011、stock 8031、point 8021；演练里用 18011/18031/18021）。
+
+读快照：
+
+```bash
+curl -s "http://127.0.0.1:${PORT}/actuator/order-request-archive"
+curl -s "http://127.0.0.1:${PORT}/actuator/stock-deduct-archive"
+curl -s "http://127.0.0.1:${PORT}/actuator/point-expiry"
+curl -s "http://127.0.0.1:${PORT}/actuator/outbox"
+curl -s "http://127.0.0.1:${PORT}/actuator/gateway-routes"
+```
+
+手动跑一轮（写操作必须带 `Content-Type`，Spring Boot 4 下缺了直接 415）：
+
+```bash
+# drill: order-request-archive POST
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/order-request-archive"
+```
+
+```bash
+# drill: stock-deduct-archive POST
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/stock-deduct-archive"
+```
+
+```bash
+# drill: point-expiry POST
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/point-expiry"
+```
+
+```bash
+# drill: outbox POST
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/outbox?replayAllDead=true"
+```
+
+重投指定消息用 `?messageIds=id1,id2`（与 `replayAllDead` 二选一，同时给会 400）；
+`limit` 可选，默认取 `athena.reliable-message.admin.replay-limit`，上限 200。
 
 ## 7. 明确不要做的事
 
