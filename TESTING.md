@@ -80,7 +80,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `OutboxPatrolTest` 里还有三处钉住「巡检心跳」：空表连跑三轮后 `runs()==3`、`athena_outbox_patrol_runs_total` 计数同为 3，且 `stalePending` 仍是 0——巡检干的是「确认没有」，空表也算活着；跑一轮后计数为 1；`schedulerToleratesMissingTable`（表不存在、整轮抛异常）同样断言 `runs()==1`，因为失败轮也证明调度器在跑，把它算成停摆会让两类故障混在一起（失败看日志，停摆看调度器）。有效性实测：删掉 `inspectSafely` 里的 `metrics.recordRun()`，三处一起变红（`expected: <3> but was: <0>`）。
 
-`http-5xx.test.yml`（promtool）覆盖 `AthenaHttpServerErrorRateHigh` 四段：只有 200（1 req/s）不报；全 500（1 req/s）15 分钟时触发并逐字比对 annotations；每分钟 1 个 500（0.017 req/s，比例 100%）不报——钉住流量门槛；4% 的 5xx（4/100，流量够）不报——钉住 5% 阈值。有效性实测：① 去掉 `and ... > 0.2` 那段门槛，低流量那段立刻变红（`exp:[] got:[...]`）；② 把 `> 0.05` 改成 `> 0.01`，4% 那段变红。看板侧另用真实 Grafana 11.6 加载 provisioning，`/api/dashboards/uid/athena-runtime` 取到 13 个面板（10 个数据面板 + 3 个 row）。
+`http-5xx.test.yml`（promtool）覆盖 `AthenaHttpServerErrorRateHigh` 四段：只有 200（1 req/s）不报；全 500（1 req/s）15 分钟时触发并逐字比对 annotations；每分钟 1 个 500（0.017 req/s，比例 100%）不报——钉住流量门槛；4% 的 5xx（4/100，流量够）不报——钉住 5% 阈值。有效性实测：① 去掉 `and ... > 0.2` 那段门槛，低流量那段立刻变红（`exp:[] got:[...]`）；② 把 `> 0.05` 改成 `> 0.01`，4% 那段变红。看板侧另用真实 Grafana 11.6 加载 provisioning，`/api/dashboards/uid/athena-runtime` 取到 19 个面板（13 个数据面板 + 6 个 row），新增的「归档任务」一行 5 块面板（订单/库存删除量、失败轮数、幂等表行数、单轮耗时）的 `id` 与 `gridPos` 在加载后无冲突；面板里的指标名由 `[monitoring]` 检查（去掉 `_total`/`_seconds` 后缀后与 Java 里的点分常量比对），写错会直接 BUILD FAILURE。
 
 `outbox-patrol-stalled.test.yml`（promtool）覆盖停摆告警三段：两个副本各每分钟一轮 → 不报；计数器冻在 500 不动 → 20 分钟时 `AthenaOutboxPatrolStalled` 触发（含完整 annotations 比对）；一个副本冻住、另一个正常 → 不报。第三段专门钉住表达式里的 `sum`：去掉后逐实例计算，冻住的那个实例 `increase=0` 会直接误报，实测打出两条多余告警。另用 `promtool check config` 确认整份规则集仍可加载。
 
