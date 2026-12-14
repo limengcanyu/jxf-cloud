@@ -1,0 +1,19 @@
+# 发布冒烟的结论，指标来自 alert-service 的 ReleaseReportMetrics：
+#   athena_release_smoke_ok{service}                      （Gauge，1 通过 / 0 失败）
+#   athena_release_finished_timestamp_seconds{service}    （Gauge，最近一次冒烟结束时间）
+# release.sh 在冒烟结束后会把报告 POST 到 alert-service，所以这里看到的是「最近一次发布」的结论，
+# 不是某次构建的历史——历史在 release_record 表里，接口是 GET /release/last。
+groups:
+  - name: athena-release
+    rules:
+      # 10 分钟是留给「冒烟红 → 马上回滚 → 再发一版」的窗口：
+      # 直接回滚并重新发布成功，这条不会响；十分钟还挂着，说明这次发布确实停在坏版本上。
+      - alert: AthenaReleaseSmokeFailed
+        expr: max by (service) (athena_release_smoke_ok) == 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} 最近一次发布冒烟没过，且已经挂了 10 分钟"
+          description: "冒烟结论来自 release_record 表。先 GET /release/last?application={{ $labels.service }} 看是哪几条断言红了，再决定回滚（kubectl rollout undo）还是修；回滚后重新发布成功，本条会自动消失"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleasesmokefailed"

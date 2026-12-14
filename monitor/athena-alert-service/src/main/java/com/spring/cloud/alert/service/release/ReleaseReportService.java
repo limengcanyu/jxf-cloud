@@ -1,0 +1,129 @@
+package com.spring.cloud.alert.service.release;
+
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONException;
+import org.springframework.stereotype.Service;
+
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.format.DateTimeParseException;
+import java.util.regex.Pattern;
+
+/**
+ * 发布记录：接收冒烟报告、校验、落库、回写指标；给面板与交接提供「最近一次发布」。
+ */
+@Service
+public class ReleaseReportService {
+
+    static final int MAX_APPLICATION_LENGTH = 128;
+
+    /** 报告只装断言文本，64 KB 足够；不设上限等于开了个免鉴权的大字段写入点。 */
+    static final int MAX_REPORT_BYTES = 64 * 1024;
+
+    private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
+
+    private final ReleaseReportRepository repository;
+
+    private final ReleaseReportMetrics metrics;
+
+    public ReleaseReportService(ReleaseReportRepository repository, ReleaseReportMetrics metrics) {
+        this.repository = repository;
+        this.metrics = metrics;
+    }
+
+    public ReleaseRecord record(String application, String body) {
+        String app = requireApplication(application);
+        if (body == null || body.isBlank()) {
+            throw new ReleaseReportException("400", "请求体不能为空：应为 smoke.sh --report 输出的 JSON");
+        }
+        if (body.getBytes(StandardCharsets.UTF_8).length > MAX_REPORT_BYTES) {
+            throw new ReleaseReportException("400", "报告超过 " + MAX_REPORT_BYTES + " 字节");
+        }
+        SmokeReport report = parse(body);
+        if (report.ok() == null) {
+            throw new ReleaseReportException("400", "报告缺 ok：无法判断这次发布过没过");
+        }
+        if (report.assertions() == null || report.assertions().failed() == null) {
+            throw new ReleaseReportException("400", "报告缺 assertions.failed");
+        }
+        Instant finishedAt = requireInstant(report.finishedAt(), "finishedAt");
+        Instant startedAt = optionalInstant(report.startedAt(), "startedAt");
+        int failed = Math.max(0, report.assertions().failed());
+        int passed = report.assertions().passed() == null ? 0 : Math.max(0, report.assertions().passed());
+
+        ReleaseRecordWrite write = new ReleaseRecordWrite(app, startedAt, finishedAt, report.ok(),
+                trim(report.requestNo()), trim(report.orderId()), passed, failed, body, Instant.now());
+        repository.insert(write);
+        ReleaseRecord record = new ReleaseRecord(app, startedAt, finishedAt, report.ok(),
+                write.requestNo(), write.orderId(), passed, failed, write.receivedAt());
+        metrics.record(record);
+        return record;
+    }
+
+    /**
+     * @param application 为空取全局最近一条
+     */
+    public ReleaseRecord latest(String application) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        return repository.findLatest(app)
+                .orElseThrow(() -> new ReleaseReportException("404", "还没有发布记录"));
+    }
+
+    private String requireApplication(String application) {
+        String app = trim(application);
+        if (app == null) {
+            throw new ReleaseReportException("400", "缺 application（服务名，同时是 metric 标签）");
+        }
+        if (app.length() > MAX_APPLICATION_LENGTH) {
+            throw new ReleaseReportException("400", "application 超过 " + MAX_APPLICATION_LENGTH + " 字符");
+        }
+        if (!APPLICATION_PATTERN.matcher(app).matches()) {
+            throw new ReleaseReportException("400", "application 只接受字母数字和 ._-：" + app);
+        }
+        return app;
+    }
+
+    /**
+     * 用模块里已有的 fastjson2 解析：Boot 4 自动装配的是 Jackson 3，再引一套 Jackson 2 的 ObjectMapper
+     * 只会多一个要维护的依赖。
+     */
+    private SmokeReport parse(String body) {
+        try {
+            SmokeReport report = JSON.parseObject(body, SmokeReport.class);
+            if (report == null) {
+                throw new ReleaseReportException("400", "报告是空 JSON");
+            }
+            return report;
+        } catch (JSONException e) {
+            throw new ReleaseReportException("400", "报告不是合法 JSON：" + e.getMessage());
+        }
+    }
+
+    private static Instant requireInstant(String value, String field) {
+        String text = trim(value);
+        if (text == null) {
+            throw new ReleaseReportException("400", "报告缺 " + field);
+        }
+        try {
+            return Instant.parse(text);
+        } catch (DateTimeParseException e) {
+            throw new ReleaseReportException("400", field + " 要 ISO-8601（如 2026-12-13T12:00:00Z）：" + text);
+        }
+    }
+
+    private static Instant optionalInstant(String value, String field) {
+        String text = trim(value);
+        return text == null ? null : requireInstant(text, field);
+    }
+
+    private static String trim(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+}

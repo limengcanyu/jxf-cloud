@@ -1,0 +1,78 @@
+package com.spring.cloud.alert.service.release;
+
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
+import org.springframework.stereotype.Repository;
+
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+/**
+ * 发布记录读写：一张表、三条语句，继续走 JdbcTemplate 不引 ORM。
+ */
+@Repository
+public class ReleaseReportRepository {
+
+    private static final String INSERT = """
+            INSERT INTO release_record (application, started_at, finished_at, smoke_ok, request_no, order_id,
+                                        passed, failed, report_json, received_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """;
+
+    private static final String COLUMNS = "application, started_at, finished_at, smoke_ok, request_no, "
+            + "order_id, passed, failed, received_at";
+
+    private static final RowMapper<ReleaseRecord> ROW_MAPPER = ReleaseReportRepository::toRecord;
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public ReleaseReportRepository(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    public void insert(ReleaseRecordWrite write) {
+        jdbcTemplate.update(INSERT, write.application(), timestamp(write.startedAt()),
+                timestamp(write.finishedAt()), write.ok(), write.requestNo(), write.orderId(),
+                write.passed(), write.failed(), write.reportJson(), timestamp(write.receivedAt()));
+    }
+
+    /**
+     * @param application 为空表示不限服务，取全局最近一条
+     */
+    public Optional<ReleaseRecord> findLatest(String application) {
+        List<ReleaseRecord> rows = application == null
+                ? jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record ORDER BY id DESC LIMIT 1",
+                        ROW_MAPPER)
+                : jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record WHERE application = ? "
+                        + "ORDER BY id DESC LIMIT 1", ROW_MAPPER, application);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * 每个服务最近一条，供进程重启后回填 Gauge。
+     */
+    public List<ReleaseRecord> findLatestPerApplication() {
+        return jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record WHERE id IN "
+                + "(SELECT MAX(id) FROM release_record GROUP BY application)", ROW_MAPPER);
+    }
+
+    private static ReleaseRecord toRecord(ResultSet rs, int rowNum) throws SQLException {
+        return new ReleaseRecord(rs.getString("application"), instant(rs, "started_at"),
+                instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
+                rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
+                instant(rs, "received_at"));
+    }
+
+    private static Timestamp timestamp(Instant instant) {
+        return instant == null ? null : Timestamp.from(instant);
+    }
+
+    private static Instant instant(ResultSet rs, String column) throws SQLException {
+        Timestamp value = rs.getTimestamp(column);
+        return value == null ? null : value.toInstant();
+    }
+}

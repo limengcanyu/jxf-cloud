@@ -1,0 +1,194 @@
+package com.spring.cloud.alert.service.release;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.web.client.RestClient;
+import org.testcontainers.mysql.MySQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Arrays;
+import java.util.stream.Collectors;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/**
+ * 发布记录端到端：真实 MySQL + 真实 HTTP，覆盖落库/查询/Gauge/校验拒绝。
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "spring.kafka.listener.auto-startup=false")
+class ReleaseReportIntegrationTest {
+
+    private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withDatabaseName("alert")
+            .withUsername("test")
+            .withPassword("test");
+
+    static {
+        MYSQL.start();
+        initSchema();
+    }
+
+    @Value("${local.server.port}")
+    private int port;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
+
+    @DynamicPropertySource
+    static void overrides(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
+        registry.add("spring.datasource.username", MYSQL::getUsername);
+        registry.add("spring.datasource.password", MYSQL::getPassword);
+    }
+
+    @BeforeEach
+    void clean() {
+        jdbcTemplate.update("DELETE FROM release_record");
+    }
+
+    @Test
+    @DisplayName("推一份通过的报告：落库、/release/last 字段一致、Gauge=1")
+    void recordsSuccessfulRelease() {
+        String body = postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        assertTrue(body.contains("\"code\":\"0\""), body);
+        assertTrue(body.contains("\"orderId\":\"1001\""), body);
+
+        String last = getLast("order-service");
+        assertTrue(last.contains("\"ok\":true"), last);
+        assertTrue(last.contains("\"passed\":11") && last.contains("\"failed\":0"), last);
+        assertTrue(last.contains("\"requestNo\":\"smoke-1\""), last);
+        assertEquals(1, count("SELECT COUNT(*) FROM release_record"));
+
+        String metrics = get("/actuator/prometheus");
+        assertTrue(metrics.lines().anyMatch(line -> line.startsWith("athena_release_smoke_ok{")
+                && line.contains("service=\"order-service\"") && line.endsWith(" 1.0")), "Gauge 应为 1");
+    }
+
+    @Test
+    @DisplayName("失败的报告：ok=false 落库，Gauge=0")
+    void recordsFailedRelease() {
+        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+
+        assertEquals(false, jdbcTemplate.queryForObject("SELECT smoke_ok FROM release_record", Boolean.class));
+        assertEquals(8, jdbcTemplate.queryForObject("SELECT failed FROM release_record", Integer.class));
+        String metrics = get("/actuator/prometheus");
+        assertTrue(metrics.lines().anyMatch(line -> line.startsWith("athena_release_smoke_ok{")
+                && line.contains("service=\"order-service\"") && line.endsWith(" 0.0")), "Gauge 应为 0");
+    }
+
+    @Test
+    @DisplayName("两个服务的记录：/release/last 不带参数取全局最新，带参数各取各的")
+    void latestIsPerApplicationAndGlobal() {
+        postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        postReport("point-service", report(false, 3, 2, "", "2026-12-13T12:10:00Z"));
+
+        assertTrue(getLast("order-service").contains("\"application\":\"order-service\""));
+        assertTrue(getLast("point-service").contains("\"ok\":false"));
+        String global = get("/release/last");
+        assertTrue(global.contains("\"application\":\"point-service\""), "全局最近一条应为 point-service：" + global);
+    }
+
+    @Test
+    @DisplayName("没有记录返回 404；非法 application 与超长 body 返回 400 且不落库")
+    void rejectsBadInput() {
+        assertTrue(get("/release/last?application=order-service").contains("\"code\":\"404\""));
+
+        assertTrue(postReport("order service", report(true, 1, 0, "1", "2026-12-13T12:00:00Z"))
+                .contains("\"code\":\"400\""));
+        String oversized = "{\"ok\":true,\"finishedAt\":\"2026-12-13T12:00:00Z\","
+                + "\"assertions\":{\"failed\":0},\"pad\":\"" + "x".repeat(70 * 1024) + "\"}";
+        assertTrue(postReport("order-service", oversized).contains("\"code\":\"400\""));
+        assertEquals(0, count("SELECT COUNT(*) FROM release_record"));
+    }
+
+    private String postReport(String application, String json) {
+        return RestClient.create()
+                .post().uri("http://127.0.0.1:" + port + "/release/report?application="
+                        + java.net.URLEncoder.encode(application, java.nio.charset.StandardCharsets.UTF_8))
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(json)
+                .retrieve()
+                .body(String.class);
+    }
+
+    private String getLast(String application) {
+        return get("/release/last?application=" + application);
+    }
+
+    private String get(String path) {
+        return RestClient.create()
+                .get().uri("http://127.0.0.1:" + port + path)
+                .retrieve()
+                .body(String.class);
+    }
+
+    private int count(String sql) {
+        Integer value = jdbcTemplate.queryForObject(sql, Integer.class);
+        return value == null ? 0 : value;
+    }
+
+    private static String report(boolean ok, int passed, int failed, String orderId, String finishedAt) {
+        return """
+                {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"%s","requestNo":"smoke-1","orderId":"%s",
+                 "assertions":{"passed":%d,"failed":%d},"ok":%s,
+                 "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
+                .formatted(finishedAt, orderId, passed, failed, ok);
+    }
+
+    // ---- schema ----
+
+    private static void initSchema() {
+        String script = readSchemaScript("alert.sql");
+        try (Connection connection = DriverManager.getConnection(MYSQL.getJdbcUrl(), MYSQL.getUsername(),
+                MYSQL.getPassword());
+             Statement statement = connection.createStatement()) {
+            for (String rawSql : script.split(";")) {
+                String sql = stripComments(rawSql);
+                if (!sql.isEmpty()) {
+                    statement.execute(sql);
+                }
+            }
+        } catch (SQLException e) {
+            throw new IllegalStateException("初始化发布记录表失败", e);
+        }
+    }
+
+    private static String stripComments(String sql) {
+        return Arrays.stream(sql.split("\n"))
+                .filter(line -> !line.trim().startsWith("--"))
+                .collect(Collectors.joining("\n"))
+                .trim();
+    }
+
+    private static String readSchemaScript(String fileName) {
+        Path[] candidates = {Path.of("docs/sql/" + fileName),
+                Path.of("../../docs/sql/" + fileName),
+                Path.of("../../../docs/sql/" + fileName)};
+        for (Path candidate : candidates) {
+            if (Files.exists(candidate)) {
+                try {
+                    return Files.readString(candidate);
+                } catch (IOException e) {
+                    throw new IllegalStateException("读取 " + candidate + " 失败", e);
+                }
+            }
+        }
+        throw new IllegalStateException("未找到 docs/sql/" + fileName + "，集成测试无法初始化表结构");
+    }
+}

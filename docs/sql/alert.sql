@@ -31,3 +31,21 @@ CREATE TABLE IF NOT EXISTS `alert_ack`
     `starts_at`   DATETIME(3)  NOT NULL COMMENT '确认的是哪一轮（对应 alert_event.starts_at）',
     PRIMARY KEY (`fingerprint`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '告警确认：每个 fingerprint 最近一次';
+
+-- 发布记录：一次发布冒烟一行，monitor/athena-alert-service 的 /release/report 写入
+CREATE TABLE IF NOT EXISTS release_record (
+  id BIGINT AUTO_INCREMENT PRIMARY KEY,
+  application VARCHAR(128) NOT NULL COMMENT '服务名，同时是 metric 标签',
+  started_at DATETIME(3) NULL COMMENT '冒烟开始时间',
+  finished_at DATETIME(3) NOT NULL COMMENT '冒烟结束时间',
+  smoke_ok TINYINT(1) NOT NULL COMMENT '1 通过 / 0 失败',
+  request_no VARCHAR(128) NULL COMMENT '冒烟下单请求号',
+  order_id VARCHAR(64) NULL COMMENT '冒烟下出来的订单号',
+  passed INT NOT NULL COMMENT '通过断言数',
+  failed INT NOT NULL COMMENT '失败断言数',
+  report_json MEDIUMTEXT NULL COMMENT '报告原文（smoke.sh --report）',
+  received_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间',
+  KEY idx_release_app_finished (application, finished_at DESC),
+  KEY idx_release_finished (finished_at DESC)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '发布冒烟记录';
+

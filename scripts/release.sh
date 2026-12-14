@@ -8,6 +8,7 @@
 #       --order http://<gateway>/order 或 http://127.0.0.1:8011 \
 #       [--stock http://127.0.0.1:8031] [--prometheus http://127.0.0.1:9090] \
 #       [--gateway http://127.0.0.1:8091] [--report-dir logs] \
+#       [--alert-url http://127.0.0.1:8085] \
 #       [--skip-rollout] [--skip-silence] [--dry-run]
 #   ./scripts/release.sh --self-check        # 用假实现把三种剧本跑一遍（不需要集群）
 #
@@ -15,8 +16,10 @@
 #   静默建不上 / 滚动重启失败 → 先撤静默再退出 1（还没动或已回滚，不需要留静默）；
 #   冒烟失败 → **保留静默**，打印回滚命令，回滚完再手动 `silence.sh stop`。
 #
-# 环境变量：KUBECTL / SILENCE_CMD / SMOKE_CMD 可替换实现（自检用），默认 kubectl 与仓库脚本；
-#          ALERTMANAGER_URL 透传给 silence.sh。
+# 环境变量：KUBECTL / SILENCE_CMD / SMOKE_CMD / CURL 可替换实现（自检用），默认 kubectl 与仓库脚本；
+#          ALERTMANAGER_URL 透传给 silence.sh；ALERT_SERVICE_URL 等同于 --alert-url。
+# 报告上传：配了 --alert-url 就把冒烟报告 POST 给 alert-service（成功失败都传）；
+#          上传失败只在输出里标 [warn]，**不改变发布结论**（结论由冒烟定）。
 # 退出码：0 成功，1 流程失败，2 用法错误。
 
 set -uo pipefail
@@ -25,6 +28,7 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KUBECTL="${KUBECTL:-kubectl}"
 SILENCE_CMD="${SILENCE_CMD:-$ROOT_DIR/scripts/silence.sh}"
 SMOKE_CMD="${SMOKE_CMD:-$ROOT_DIR/scripts/smoke.sh}"
+CURL="${CURL:-curl}"
 
 APPLICATION=""
 DEPLOY=""
@@ -37,6 +41,7 @@ PROM_BASE=""
 GATEWAY_BASE=""
 REPORT_DIR=""
 REPORT=""
+ALERT_URL="${ALERT_SERVICE_URL:-}"
 SKIP_ROLLOUT=0
 SKIP_SILENCE=0
 DRY_RUN=0
@@ -65,6 +70,7 @@ while [ $# -gt 0 ]; do
     --prometheus) PROM_BASE="${2:?--prometheus 需要一个地址}"; shift 2 ;;
     --gateway) GATEWAY_BASE="${2:?--gateway 需要一个地址}"; shift 2 ;;
     --report-dir) REPORT_DIR="${2:?--report-dir 需要一个目录}"; shift 2 ;;
+    --alert-url) ALERT_URL="${2:?--alert-url 需要一个地址}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-silence) SKIP_SILENCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -116,6 +122,35 @@ smoke_args() {
   printf '%s\n' "${args[@]}"
 }
 
+# 报告上传：旁路动作，任何失败都只 warn，不影响发布结论
+upload_report() {
+  if [ -z "$ALERT_URL" ]; then
+    echo "   [skip] 没配 --alert-url / ALERT_SERVICE_URL，报告只留在本地：$REPORT"
+    return 0
+  fi
+  # dry-run 排在文件检查之前：这时冒烟只是被打印，报告文件本来就不存在
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $CURL -sS --max-time 5 -X POST $ALERT_URL/release/report?application=$APPLICATION --data-binary @$REPORT"
+    return 0
+  fi
+  if [ ! -s "$REPORT" ]; then
+    echo "   [warn] 报告文件不存在或为空（没进监控）：$REPORT" >&2
+    return 0
+  fi
+  local out
+  if ! out="$("$CURL" -sS --max-time 5 -X POST "$ALERT_URL/release/report?application=$APPLICATION" \
+      -H 'Content-Type: application/json' --data-binary "@$REPORT" 2>&1)"; then
+    echo "   [warn] 报告没进监控（上传失败）：${out:-无输出}" >&2
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*)
+      echo "   [ok] 报告已进监控：$ALERT_URL/release/last?application=$APPLICATION" ;;
+    *)
+      echo "   [warn] 报告没进监控（alert-service 返回）：$out" >&2 ;;
+  esac
+}
+
 run_release() {
   [ -n "$ORDER_BASE" ] || ORDER_BASE="http://127.0.0.1:8011"
   [ -n "$REPORT_DIR" ] || REPORT_DIR="$ROOT_DIR/logs"
@@ -132,7 +167,7 @@ run_release() {
   if [ "$SKIP_SILENCE" -eq 1 ]; then
     echo "   [skip] 按 --skip-silence 不建静默"
   else
-    step "1/5 建静默（${APPLICATION}，${DURATION}）"
+    step "1/6 建静默（${APPLICATION}，${DURATION}）"
     if ! do_cmd "$SILENCE_CMD" start "$APPLICATION" --for "$DURATION"; then
       echo "   静默建不上：先确认 ALERTMANAGER_URL 指向这个栈（curl \$ALERTMANAGER_URL/api/v2/status）。" >&2
       echo "   确认这次不需要静默，再加 --skip-silence 重跑；不动集群，安全。" >&2
@@ -144,14 +179,14 @@ run_release() {
   if [ "$SKIP_ROLLOUT" -eq 1 ]; then
     echo "   [skip] 按 --skip-rollout 不动工作负载（只做静默与冒烟）"
   else
-    step "2/5 滚动重启 deployment/$DEPLOY"
+    step "2/6 滚动重启 deployment/$DEPLOY"
     if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout restart "deployment/$DEPLOY"; then
       echo "   rollout restart 失败。" >&2
       step "撤静默 $APPLICATION"
       stop_silence
       return 1
     fi
-    step "3/5 等待 rollout 完成（timeout=${TIMEOUT}）"
+    step "3/6 等待 rollout 完成（timeout=${TIMEOUT}）"
     if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout status "deployment/$DEPLOY" --timeout="$TIMEOUT"; then
       echo "   rollout status 失败：新 Pod 没在 $TIMEOUT 内就绪。" >&2
       rollback_hint
@@ -161,13 +196,15 @@ run_release() {
     fi
   fi
 
-  step "4/5 冒烟"
+  step "4/6 冒烟"
   local -a args=()
   while IFS= read -r line; do args+=("$line"); done < <(smoke_args)
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $SMOKE_CMD ${args[*]}"
   else
     if ! "$SMOKE_CMD" "${args[@]}"; then
+      step "5/6 上传冒烟报告（失败的结论也要进监控）"
+      upload_report
       echo
       echo "   冒烟没过：**静默先留着**，按上面的下一步提示定位。" >&2
       echo "   冒烟报告：${REPORT}（和回滚记录放一起）" >&2
@@ -176,7 +213,10 @@ run_release() {
     fi
   fi
 
-  step "5/5 撤静默 $APPLICATION"
+  step "5/6 上传冒烟报告"
+  upload_report
+
+  step "6/6 撤静默 $APPLICATION"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $SILENCE_CMD stop $APPLICATION"
     echo "== 发布完成（dry-run，未执行任何命令）"
@@ -202,10 +242,11 @@ assert_contains() {
 }
 
 self_check() {
-  local tmp fakes log_a log_b log_c code
+  local tmp fakes log_a log_b log_c code rdir
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-selfcheck.XXXXXX")"
   fakes="$tmp/bin"
-  mkdir -p "$fakes"
+  rdir="$tmp/reports"
+  mkdir -p "$fakes" "$rdir"
 
   cat > "$fakes/kubectl" <<'FAKE'
 #!/usr/bin/env bash
@@ -224,38 +265,63 @@ FAKE
   cat > "$fakes/smoke.sh" <<'FAKE'
 #!/usr/bin/env bash
 echo "smoke $*" >> "${FAKE_LOG:?}"
+# 收到 --report 就照着真实冒烟写一份报告，供上传段使用
+report=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--report" ] && report="$a"
+  prev="$a"
+done
+if [ -n "$report" ]; then
+  mkdir -p "$(dirname "$report")"
+  printf '{"ok":true,"assertions":{"passed":11,"failed":0}}\n' > "$report"
+fi
 echo "== 冒烟结果：断言 11 条，通过 11，失败 0"
 exit "${FAKE_SMOKE_EXIT:-0}"
+FAKE
+  cat > "$fakes/curl" <<'FAKE'
+#!/usr/bin/env bash
+echo "curl $*" >> "${FAKE_LOG:?}"
+echo '{"code":"0","message":"ok","data":{}}'
+exit "${FAKE_CURL_EXIT:-0}"
 FAKE
   chmod +x "$fakes"/*
 
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/3：全绿（start → restart → status → smoke → stop）"
+  echo "== 自检 1/3：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
-    FAKE_LOG="$log_a" "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    CURL="$fakes/curl" FAKE_LOG="$log_a" \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
     >"$tmp/a.out" 2>&1 || code=$?
   assert_eq "全绿退出码" "$code" "0"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
   assert_contains "等了 rollout status" "$log_a" "rollout status deployment/athena-order"
   assert_contains "跑了冒烟" "$log_a" "smoke --order http://127.0.0.1:1"
-  assert_contains "冒烟带 --report" "$log_a" "--report $ROOT_DIR/logs/release-order-service-"
+  assert_contains "冒烟带 --report" "$log_a" "--report $rdir/release-order-service-"
   assert_contains "撤了静默" "$log_a" "silence stop order-service"
-  local line_start line_restart line_smoke line_stop
+  assert_contains "报告 POST 到 alert-service" "$log_a" \
+    "curl -sS --max-time 5 -X POST http://127.0.0.1:18085/release/report?application=order-service"
+  assert_contains "上传用的是刚写的报告文件" "$log_a" "--data-binary @$rdir/release-order-service-"
+  assert_contains "上传结果有回执" "$tmp/a.out" "[ok] 报告已进监控"
+  local line_start line_restart line_smoke line_curl line_stop
   line_start="$(grep -n "silence start" "$log_a" | head -1 | cut -d: -f1)"
   line_restart="$(grep -n "rollout restart" "$log_a" | head -1 | cut -d: -f1)"
   line_smoke="$(grep -n "^smoke " "$log_a" | head -1 | cut -d: -f1)"
+  line_curl="$(grep -n "^curl " "$log_a" | head -1 | cut -d: -f1)"
   line_stop="$(grep -n "silence stop" "$log_a" | head -1 | cut -d: -f1)"
-  if [ -n "$line_start" ] && [ -n "$line_restart" ] && [ -n "$line_smoke" ] && [ -n "$line_stop" ] \
-    && [ "$line_start" -lt "$line_restart" ] && [ "$line_restart" -lt "$line_smoke" ] && [ "$line_smoke" -lt "$line_stop" ]; then
-    echo "   [ok] 调用顺序正确"; PASS=$((PASS + 1))
+  if [ -n "$line_start" ] && [ -n "$line_restart" ] && [ -n "$line_smoke" ] && [ -n "$line_curl" ] && [ -n "$line_stop" ] \
+    && [ "$line_start" -lt "$line_restart" ] && [ "$line_restart" -lt "$line_smoke" ] \
+    && [ "$line_smoke" -lt "$line_curl" ] && [ "$line_curl" -lt "$line_stop" ]; then
+    echo "   [ok] 调用顺序正确（静默→重启→冒烟→上传→撤静默）"; PASS=$((PASS + 1))
   else
-    echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke stop=${line_stop}）"; FAIL=$((FAIL + 1))
+    echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
   echo "== 自检 2/3：冒烟失败（必须保留静默 + 给回滚命令）"
@@ -263,7 +329,9 @@ FAKE
   : > "$log_b"
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
-    FAKE_LOG="$log_b" FAKE_SMOKE_EXIT=1 "$0" --application order-service --order http://127.0.0.1:1 \
+    CURL="$fakes/curl" FAKE_LOG="$log_b" FAKE_SMOKE_EXIT=1 \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
     >"$tmp/b.out" 2>&1 || code=$?
   assert_eq "冒烟失败退出码" "$code" "1"
   if grep -q "silence stop" "$log_b"; then
@@ -273,13 +341,16 @@ FAKE
   fi
   assert_contains "提示先回滚" "$tmp/b.out" "静默先留着"
   assert_contains "给了 rollout undo" "$tmp/b.out" "rollout undo deployment/athena-order"
+  assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
 
   echo "== 自检 3/3：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
-    FAKE_LOG="$log_c" "$0" --application order-service --order http://127.0.0.1:1 --dry-run \
+    CURL="$fakes/curl" FAKE_LOG="$log_c" \
+    "$0" --application order-service --order http://127.0.0.1:1 --dry-run \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
     >"$tmp/c.out" 2>&1 || code=$?
   assert_eq "dry-run 退出码" "$code" "0"
   if [ -s "$log_c" ]; then
@@ -287,8 +358,9 @@ FAKE
   else
     echo "   [ok] dry-run 未执行外部命令"; PASS=$((PASS + 1))
   fi
-  assert_contains "dry-run 也打印报告路径" "$tmp/c.out" "--report $ROOT_DIR/logs/release-order-service-"
+  assert_contains "dry-run 也打印报告路径" "$tmp/c.out" "--report $rdir/release-order-service-"
   assert_contains "dry-run 打印了计划" "$tmp/c.out" "[dry-run] $fakes/smoke.sh --order"
+  assert_contains "dry-run 打印上传计划" "$tmp/c.out" "[dry-run] $fakes/curl -sS --max-time 5 -X POST"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

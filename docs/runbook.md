@@ -396,7 +396,7 @@ curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
   别人在 Alertmanager UI 上手工加的不动。所以发布完放心 `stop <application>`。
 
 发布流程里插在哪：`start` → 滚动重启 → 冒烟 `./scripts/smoke.sh --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（下单、同一 `requestNo` 重发、库存侧确认已扣、近 10 分钟 5xx）→ `stop`。
-四步固化成一条命令：`./scripts/release.sh --application order-service --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（默认 `--for 30m`、`--namespace athena`，deploy 名按 `order-service` → `athena-order` 推导）。**冒烟失败时它不会撤静默**，而是打印 `rollout undo` 与「回滚完再 stop」；静默建不上时它不动集群直接退出。先看它要干什么用 `--dry-run`（见 [发布编排](design/release-orchestration.md)）。每次冒烟都会落一份 JSON（`logs/release-<application>-<时间>.json`，失败也写），里面有请求号、订单号与逐条断言，发布单里贴这个路径而不是截图（见 [冒烟报告](design/smoke-report.md)）。
+四步固化成一条命令：`./scripts/release.sh --application order-service --order <订单地址> --stock <库存地址> --prometheus <Prom 地址> --alert-url http://127.0.0.1:8085`（默认 `--for 30m`、`--namespace athena`，deploy 名按 `order-service` → `athena-order` 推导）。**冒烟失败时它不会撤静默**，而是打印 `rollout undo` 与「回滚完再 stop」；静默建不上时它不动集群直接退出。先看它要干什么用 `--dry-run`（见 [发布编排](design/release-orchestration.md)）。每次冒烟都会落一份 JSON（`logs/release-<application>-<时间>.json`，失败也写），里面有请求号、订单号与逐条断言，发布单里贴这个路径而不是截图（见 [冒烟报告](design/smoke-report.md)）。配了 `--alert-url` 就把这份报告 POST 给 alert-service（成功失败都传），面板与告警因此能看到「最近一次发布」的结论；上传失败只会打 `[warn] 报告没进监控`，不改变发布结论（见 [最近一次发布](design/release-record.md)）。
 如果冒烟没过要回滚，**先回滚再 `stop`**：静默留到回滚结束，否则回滚过程中的真异常也被吞掉。
 静默到期时间到了会自动失效，忘了 `stop` 也只是最多多静 4 小时。
 
@@ -456,3 +456,36 @@ curl -s "$BASE/alert/events?since=2026-12-12T00:00:00Z&limit=100" | python3 -m j
 - **常被忽略的一点**：这条告警本身也要靠回执表记账，如果库一直连不上，它也不会出现在待确认列表里，
   所以它配的是 `critical`，走第 8 节里等得最短的那条子路由。
 
+## 11. 最近一次发布：冒烟过没过，监控侧也要知道
+
+`release.sh` 冒烟结束后把报告推到 alert-service，落进 `release_record` 表（`docs/sql/alert.sql`），
+同时更新两个 Gauge。这一节只回答一个问题：**面板上这个数字是 1 还是 0，该做什么。**
+
+```bash
+BASE=http://localhost:8085
+
+# 全局最近一次发布（不传 application）；看某个服务就加 ?application=order-service
+curl -s "$BASE/release/last" | python3 -m json.tool
+
+# 最近一次是什么时候、哪几条断言红了（报告原文整份存着）
+curl -s "$BASE/release/last?application=order-service" | python3 -m json.tool
+```
+
+返回 `Result`：`code=0` 有记录，`404` 这个服务还没上报过（没配 `--alert-url`，或报告上传失败）。
+`data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`data.reportJson` 里能逐条看。
+指标只有两条：`athena_release_smoke_ok{service}`（1 通过 / 0 失败）与
+`athena_release_finished_timestamp_seconds{service}`（结束时间，面板用它算「多久以前」）。
+
+### AthenaReleaseSmokeFailed（最近一次发布冒烟没过，已挂 10 分钟） <a id="alert-athenareleasesmokefailed"></a>
+
+- **含义**：`athena_release_smoke_ok{service}` 为 0 持续 10 分钟。10 分钟是留给「冒烟红 → 回滚 → 再发一版」的：
+  回滚并重新发布成功，这条不会响；还挂着说明这次发布停在坏版本上。
+- **第一眼看**：`GET /release/last?application=<service>` 的 `failed` 与 `reportJson`，
+  对照 [冒烟报告](design/smoke-report.md) 里的断言清单定位是下单失败、幂等没生效、库存侧没确认，还是 5xx；
+  再看该服务的 `AthenaHttpServerErrorRateHigh` 面板确认线上是否还在出错。
+- **处置**：先决定回滚还是前进。回滚用 `kubectl -n athena rollout undo deployment/athena-<服务>`，
+  回滚完把静默停掉（`./scripts/silence.sh stop <application>`）；修完重新发布成功，
+  报告会把 Gauge 改回 1，本条自动消失。
+- **报告没进监控时**：面板上这个服务一直没有值（不是 0），说明 `release.sh` 的上传段失败——
+  输出里会有 `[warn] 报告没进监控`。先 `curl $BASE/actuator/health` 看 alert-service 与库，
+  再确认 `release.sh` 的 `--alert-url` 指向的是这个栈。

@@ -1,0 +1,144 @@
+package com.spring.cloud.alert.service.release;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.Instant;
+import java.util.Optional;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 报告校验：六类拒绝原因必须在落库之前拦下，脏数据不许进 release_record。
+ */
+class ReleaseReportServiceTest {
+
+    private ReleaseReportRepository repository;
+
+    private ReleaseReportMetrics metrics;
+
+    private ReleaseReportService service;
+
+    @BeforeEach
+    void setUp() {
+        repository = mock(ReleaseReportRepository.class);
+        metrics = mock(ReleaseReportMetrics.class);
+        service = new ReleaseReportService(repository, metrics);
+    }
+
+    @Test
+    @DisplayName("合法报告：落库字段完整，指标同步，返回记录")
+    void recordsValidReport() {
+        ReleaseRecord record = service.record("order-service", report(true, 11, 0, "1001"));
+
+        assertEquals("order-service", record.application());
+        assertTrue(record.ok());
+        assertEquals(11, record.passed());
+        assertEquals(0, record.failed());
+        assertEquals("1001", record.orderId());
+        assertEquals("smoke-1", record.requestNo());
+        assertEquals(Instant.parse("2026-12-13T12:00:00Z"), record.finishedAt());
+
+        ArgumentCaptor<ReleaseRecordWrite> captor = ArgumentCaptor.forClass(ReleaseRecordWrite.class);
+        verify(repository).insert(captor.capture());
+        assertTrue(captor.getValue().reportJson().contains("\"ok\":true"), "报告原文要整份留下");
+        verify(metrics).record(record);
+    }
+
+    @Test
+    @DisplayName("缺 application / 含非法字符：400，不落库")
+    void rejectsBadApplication() {
+        assertCode("400", () -> service.record(null, report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("  ", report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("order service", report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("a".repeat(129), report(true, 1, 0, "1")));
+        verify(repository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("空 body / 超过 64 KB / 非 JSON：400")
+    void rejectsBadBody() {
+        assertCode("400", () -> service.record("order-service", null));
+        assertCode("400", () -> service.record("order-service", "  "));
+        assertCode("400", () -> service.record("order-service",
+                "{\"ok\": true, \"pad\": \"" + "x".repeat(70 * 1024) + "\"}"));
+        assertCode("400", () -> service.record("order-service", "not-json"));
+        verify(repository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("缺 ok / 缺 assertions.failed：400（判断不了结论的报告不存）")
+    void rejectsIncompleteReport() {
+        assertCode("400", () -> service.record("order-service",
+                "{\"finishedAt\":\"2026-12-13T12:00:00Z\",\"assertions\":{\"passed\":1,\"failed\":0}}"));
+        assertCode("400", () -> service.record("order-service",
+                "{\"finishedAt\":\"2026-12-13T12:00:00Z\",\"ok\":true,\"assertions\":{\"passed\":1}}"));
+        verify(repository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("finishedAt 缺或不是 ISO：400；startedAt 可缺")
+    void validatesTimestamps() {
+        assertCode("400", () -> service.record("order-service",
+                "{\"ok\":true,\"assertions\":{\"passed\":1,\"failed\":0}}"));
+        assertCode("400", () -> service.record("order-service",
+                "{\"finishedAt\":\"2026-12-13 12:00\",\"ok\":true,\"assertions\":{\"passed\":1,\"failed\":0}}"));
+
+        ReleaseRecord record = service.record("order-service",
+                "{\"finishedAt\":\"2026-12-13T12:00:00Z\",\"ok\":true,\"assertions\":{\"failed\":0}}");
+        assertNull(record.startedAt());
+        assertEquals(0, record.passed());
+    }
+
+    @Test
+    @DisplayName("计数为负按 0 存：计数不该让整份报告丢掉")
+    void clampsNegativeCounts() {
+        ReleaseRecord record = service.record("order-service", report(false, -3, -1, "1"));
+
+        assertEquals(0, record.passed());
+        assertEquals(0, record.failed());
+        assertFalse(record.ok());
+    }
+
+    @Test
+    @DisplayName("没有记录：404")
+    void latestMissing() {
+        when(repository.findLatest("order-service")).thenReturn(Optional.empty());
+
+        assertCode("404", () -> service.latest("order-service"));
+    }
+
+    @Test
+    @DisplayName("latest 不传 application 走全局最近一条")
+    void latestWithoutApplication() {
+        ReleaseRecord record = new ReleaseRecord("order-service", null, Instant.now(), true, "r", "1",
+                1, 0, Instant.now());
+        when(repository.findLatest(null)).thenReturn(Optional.of(record));
+
+        assertEquals(record, service.latest(" "));
+    }
+
+    private static void assertCode(String expected, Runnable action) {
+        ReleaseReportException e = assertThrows(ReleaseReportException.class, action::run);
+        assertEquals(expected, e.code(), e.getMessage());
+    }
+
+    private static String report(boolean ok, int passed, int failed, String orderId) {
+        return """
+                {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"2026-12-13T12:00:00Z","requestNo":"smoke-1",
+                 "orderId":"%s","assertions":{"passed":%d,"failed":%d},"ok":%s,
+                 "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
+                .formatted(orderId, passed, failed, ok);
+    }
+}

@@ -1,0 +1,49 @@
+package com.spring.cloud.alert.service.release;
+
+import com.spring.cloud.common.dto.Result;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * 发布记录两个接口：发布流程推报告、值班/面板查最近一次。
+ * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
+ */
+@RestController
+public class ReleaseReportController {
+
+    private final ReleaseReportService service;
+
+    public ReleaseReportController(ReleaseReportService service) {
+        this.service = service;
+    }
+
+    @PostMapping(path = "/release/report")
+    public Result report(@RequestParam(value = "application", required = false) String application,
+                         @RequestBody(required = false) String body) {
+        try {
+            return success(service.record(application, body));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    @GetMapping(path = "/release/last")
+    public Result last(@RequestParam(value = "application", required = false) String application) {
+        try {
+            return success(service.latest(application));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    private static Result success(Object data) {
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok").data(data).build();
+    }
+
+    private static Result failure(ReleaseReportException e) {
+        return Result.builder().code(e.code()).message(e.getMessage()).build();
+    }
+}
