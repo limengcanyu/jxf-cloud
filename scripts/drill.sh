@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 #
-# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警链路（回执 / 通知 / 静默）端到端跑一遍。
+# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警链路（回执 / 通知 / 静默）+ 发布记录端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 七段全跑
+#   ./scripts/drill.sh                      # 八段全跑
 #   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window
+#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window release-report
 #
 # 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar 与 monitor/athena-alert-service/target/*-execute.jar。
 # 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、18085 alert、
@@ -42,7 +42,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window)
+  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window release-report)
 fi
 
 ok() {
@@ -593,6 +593,99 @@ drill_silence_window() {
   fi
 }
 
+
+# 发布报告上传：release.sh 的冒烟换成桩（只写报告、按 DRILL_SMOKE_OK 决定过不过），
+# 其余步骤（拼报告路径、POST 到 alert-service、判回执）全走真脚本。
+drill_release_report() {
+  echo
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：发布报告上传（release.sh → alert-service → 落库 → 指标）"
+  mysql_q mysql "CREATE DATABASE IF NOT EXISTS alert"
+  mysql_file alert "$ROOT_DIR/docs/sql/alert.sql"
+
+  start_service drill-release-alert athena-alert-service 18085 \
+    DB_USER=root DB_PASSWORD="$MYSQL_PASSWORD" \
+    SPRING_KAFKA_LISTENER_AUTO_STARTUP=false
+
+  local base="http://127.0.0.1:18085" stub reports code latest
+  stub="$LOG_DIR/smoke-stub.sh"
+  reports="$LOG_DIR/reports"
+  mkdir -p "$reports"
+  cat > "$stub" <<'STUB'
+#!/usr/bin/env bash
+# 假冒烟：照着 smoke.sh --report 的格式写一份，结论由 DRILL_SMOKE_OK 决定
+report=""
+prev=""
+for a in "$@"; do
+  [ "$prev" = "--report" ] && report="$a"
+  prev="$a"
+done
+now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+passed=11
+failed=0
+ok=true
+if [ "${DRILL_SMOKE_OK:-1}" != "1" ]; then
+  passed=9
+  failed=2
+  ok=false
+fi
+if [ -n "$report" ]; then
+  mkdir -p "$(dirname "$report")"
+  printf '{"startedAt":"%s","finishedAt":"%s","requestNo":"drill-%s","orderId":"9001","targets":{"order":"drill"},"assertions":{"passed":%s,"failed":%s},"ok":%s,"results":[]}\n' \
+    "$now" "$now" "$passed" "$passed" "$failed" "$ok" > "$report"
+fi
+[ "$ok" = "true" ]
+STUB
+  chmod +x "$stub"
+
+  # 1. 冒烟通过：报告上传成功，结论进库进指标
+  DRILL_SMOKE_OK=1 SMOKE_CMD="$stub" "$ROOT_DIR/scripts/release.sh" \
+    --application order-service --order "$base" --skip-rollout --skip-silence \
+    --report-dir "$reports" --alert-url "$base" >"$LOG_DIR/release-ok.out" 2>&1
+  code=$?
+  assert_eq "冒烟通过时 release.sh 退出码" "$code" "0"
+  assert_eq "输出确认报告进了监控" "$(grep -c '\[ok\] 报告已进监控' "$LOG_DIR/release-ok.out")" "1"
+  assert_eq "release_record 落 1 行" "$(mysql_q alert 'SELECT COUNT(*) FROM release_record')" "1"
+  assert_eq "application 落库" "$(mysql_q alert 'SELECT application FROM release_record')" "order-service"
+  assert_eq "smoke_ok = 1" "$(mysql_q alert 'SELECT smoke_ok FROM release_record')" "1"
+  assert_eq "断言计数落库" "$(mysql_q alert 'SELECT CONCAT(passed, CHAR(47), failed) FROM release_record')" "11/0"
+  assert_eq "报告原文整份留下" \
+    "$(mysql_q alert 'SELECT JSON_EXTRACT(report_json, "$.assertions.failed") FROM release_record')" "0"
+
+  latest="$(curl -s "$base/release/last?application=order-service")"
+  assert_eq "GET /release/last 返回码" "$(printf '%s' "$latest" | json_field code)" "0"
+  assert_eq "GET 取回结论 ok" "$(printf '%s' "$latest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["ok"])')" "True"
+  assert_eq "指标 smoke.ok = 1" "$(metric_value 18085 athena_release_smoke_ok 'service=\"order-service\"')" "1"
+
+  # 2. 冒烟失败：release.sh 该退出 1 且保留结论，但报告照样上传（库、指标都要反映失败）
+  DRILL_SMOKE_OK=0 SMOKE_CMD="$stub" "$ROOT_DIR/scripts/release.sh" \
+    --application order-service --order "$base" --skip-rollout --skip-silence \
+    --report-dir "$reports" --alert-url "$base" >"$LOG_DIR/release-fail.out" 2>&1
+  code=$?
+  assert_eq "冒烟失败时 release.sh 退出码" "$code" "1"
+  assert_eq "失败报告也落库（2 行）" "$(mysql_q alert 'SELECT COUNT(*) FROM release_record')" "2"
+  assert_eq "最新一条 smoke_ok = 0" \
+    "$(mysql_q alert 'SELECT smoke_ok FROM release_record ORDER BY id DESC LIMIT 1')" "0"
+  assert_eq "最新一条 failed = 2" \
+    "$(mysql_q alert 'SELECT failed FROM release_record ORDER BY id DESC LIMIT 1')" "2"
+  assert_eq "指标 smoke.ok 变 0" "$(metric_value 18085 athena_release_smoke_ok 'service=\"order-service\"')" "0"
+  assert_eq "冒烟失败也不撤静默/不误报成功" "$(grep -c '冒烟没过' "$LOG_DIR/release-fail.out")" "1"
+
+  # 3. 不传 application 取全局最新：应当是刚失败的那条
+  latest="$(curl -s "$base/release/last")"
+  assert_eq "全局最新取到 order-service" \
+    "$(printf '%s' "$latest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["application"])')" "order-service"
+  assert_eq "全局最新 ok = False" \
+    "$(printf '%s' "$latest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["ok"])')" "False"
+
+  # 4. 脏 application 拒收；没上报过的服务 404（HTTP 仍 200）
+  assert_eq "application 带空格 → 400" \
+    "$(curl -s -X POST "$base/release/report?application=bad%20app" -H 'Content-Type: application/json' \
+      --data-binary @$(ls "$reports"/release-order-service-*.json | tail -1) | json_field code)" "400"
+  assert_eq "脏 application 不落库（仍 2 行）" "$(mysql_q alert 'SELECT COUNT(*) FROM release_record')" "2"
+  assert_eq "没上报过的服务 → 404" \
+    "$(curl -s "$base/release/last?application=no-such-service" | json_field code)" "404"
+}
+
 echo "== athena 运维演练 =="
 echo "   根目录 : $ROOT_DIR"
 echo "   演练项 : ${DRILLS[*]}"
@@ -602,10 +695,10 @@ require java
 require curl
 require python3
 
-# 前五段要数据库；后两段（alert-notify / silence-window）不用起 MySQL
+# 前五段与 release-report 要数据库；alert-notify / silence-window 不用起 MySQL
 for drill in "${DRILLS[@]}"; do
   case "$drill" in
-    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay|alert-receipt)
+    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay|alert-receipt|release-report)
       start_mysql
       mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_order"
       mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_stock"
@@ -626,6 +719,7 @@ for drill in "${DRILLS[@]}"; do
     alert-receipt) drill_alert_receipt ;;
     alert-notify) drill_alert_notify ;;
     silence-window) drill_silence_window ;;
+    release-report) drill_release_report ;;
     *) echo "未知演练：$drill" >&2; exit 2 ;;
   esac
   stop_services
