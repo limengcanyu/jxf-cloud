@@ -11,7 +11,8 @@
 #       [--alert-url http://127.0.0.1:8085] [--ticket logs/release-order-service.md] \
 #       [--skip-rollout] [--skip-silence] [--dry-run]
 #   ./scripts/release.sh --application order-service --rollback [--deploy athena-order] \
-#       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md]
+#       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md] \
+#       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085]
 #   ./scripts/release.sh --self-check        # 用假实现把四种剧本跑一遍（不需要集群）
 #
 # 失败口径（写死，不靠人记）：
@@ -19,6 +20,8 @@
 #   冒烟失败 → **保留静默**，打印回滚命令，回滚完再手动 `silence.sh stop`。
 # --rollback 是「收尾」动作，专给告警 AthenaReleaseRollbackOverdue 用：
 #   rollout undo → rollout status → 撤静默，一条命令；rollout undo 或就绪失败时**保留静默**退出 1。
+#   配了 --alert-url 还会 POST /release/rollback 落一条 kind=rollback 的记录（刷新回滚 Gauge，
+#   让「红了 30 分钟没人管」那条告警停），上传失败只打 [warn]，不影响回滚结论。
 #
 # 环境变量：KUBECTL / SILENCE_CMD / SMOKE_CMD / CURL 可替换实现（自检用），默认 kubectl 与仓库脚本；
 #          ALERTMANAGER_URL 透传给 silence.sh；ALERT_SERVICE_URL 等同于 --alert-url。
@@ -55,6 +58,7 @@ DRY_RUN=0
 SELF_CHECK=0
 SILENCED=0
 ROLLBACK=0
+ROLLED_BACK_TO=""
 TICKET=""
 TICKET_TITLE="发布单"
 SILENCE_STATE="未启用"
@@ -90,6 +94,7 @@ while [ $# -gt 0 ]; do
     --alert-url) ALERT_URL="${2:?--alert-url 需要一个地址}"; shift 2 ;;
     --ticket) TICKET="${2:?--ticket 需要一个路径}"; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
+    --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-silence) SKIP_SILENCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -362,6 +367,40 @@ run_release() {
   write_ticket "成功" "发布完成。把这份发布单与冒烟报告路径（${REPORT}）贴进发布单/群里。"
 }
 
+# 回滚记录上报：只影响「有没有人管」这条告警，失败不改变回滚结论
+upload_rollback() {
+  if [ -z "$ALERT_URL" ]; then
+    UPLOAD_STATE="没配 --alert-url，回滚记录只在本地单里"
+    return 0
+  fi
+  local url="$ALERT_URL/release/rollback?application=$(url_encode "$APPLICATION")"
+  if [ -n "$TICKET" ]; then
+    url="$url&ticketPath=$(url_encode "$TICKET")"
+  fi
+  if [ -n "$ROLLED_BACK_TO" ]; then
+    url="$url&rolledBackTo=$(url_encode "$ROLLED_BACK_TO")"
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $CURL -sS --max-time 5 -X POST $url"
+    UPLOAD_STATE="dry-run 未上报"
+    return 0
+  fi
+  local out
+  if ! out="$("$CURL" -sS --max-time 5 -X POST "$url" 2>&1)"; then
+    UPLOAD_STATE="回滚记录上传失败"
+    echo "   [warn] 回滚记录没进监控（上传失败）：${out:-无输出}" >&2
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*)
+      UPLOAD_STATE="已进监控（POST /release/rollback）"
+      echo "   [ok] 回滚记录已进监控：$ALERT_URL/release/history?application=$APPLICATION&limit=5" ;;
+    *)
+      UPLOAD_STATE="alert-service 拒收，回滚记录没进监控"
+      echo "   [warn] 回滚记录没进监控（alert-service 返回）：$out" >&2 ;;
+  esac
+}
+
 # 回滚收尾：rollout undo → 等就绪 → 撤静默。给告警 AthenaReleaseRollbackOverdue 一条能直接粘的命令。
 run_rollback() {
   if [ -z "$DEPLOY" ]; then
@@ -404,6 +443,7 @@ run_rollback() {
     echo "   [dry-run] $SILENCE_CMD stop $APPLICATION"
     end_step "跳过（dry-run）"
     SILENCE_STATE="dry-run 未动"
+    upload_rollback
     echo "== 回滚完成（dry-run，未执行任何命令）"
     return 0
   fi
@@ -416,9 +456,11 @@ run_rollback() {
   fi
   end_step "成功"
   SILENCE_STATE="已解除"
+  upload_rollback
   echo "== 回滚完成：$DEPLOY 已回到上一个版本、静默已解除"
-  echo "   收尾提醒：再发一版成功的，AthenaReleaseRollbackOverdue 才会消失（它只认有没有新发布记录）"
-  write_ticket "回滚完成" "回滚完成、静默已解除。**还要再发一版成功的**：AthenaReleaseRollbackOverdue 只认「有没有新发布记录」，不发就一直响。"
+  echo "   收尾提醒：回滚记录会让 AthenaReleaseRollbackOverdue 停，但 smoke_ok 仍是 0，"
+  echo "             AthenaReleaseSmokeFailed 会一直响，直到再发一版通过的为止"
+  write_ticket "回滚完成" "回滚完成、静默已解除。回滚记录已上报的，AthenaReleaseRollbackOverdue 会停；但 **smoke_ok 仍是 0**，AthenaReleaseSmokeFailed 继续响，得再发一版通过的才消。"
 }
 
 # ---- 自检：假实现 + 四种剧本 ----
@@ -574,12 +616,13 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/5：--rollback（undo → status → stop，顺手写回滚单）"
+  echo "== 自检 4/5：--rollback（undo → status → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
-  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" FAKE_LOG="$log_d" \
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" CURL="$fakes/curl" FAKE_LOG="$log_d" \
     "$0" --application order-service --rollback --ticket "$tmp/ticket-d.md" \
+    --rolled-back-to 41 --alert-url http://127.0.0.1:18085 \
     >"$tmp/d.out" 2>&1 || code=$?
   assert_eq "回滚退出码" "$code" "0"
   assert_contains "回滚先 rollout undo" "$log_d" "rollout undo deployment/athena-order"
@@ -587,6 +630,12 @@ FAKE
   assert_eq "回滚不新建静默" "$(grep -c 'silence start' "$log_d")" "0"
   assert_contains "回滚完撤静默" "$log_d" "silence stop order-service"
   assert_contains "回滚单结论=回滚完成" "$tmp/ticket-d.md" "结论：回滚完成"
+  assert_contains "回滚记录 POST 到 /release/rollback" "$log_d" \
+    "/release/rollback?application=order-service"
+  assert_contains "回滚记录带上目标版本" "$log_d" "rolledBackTo=41"
+  assert_contains "回滚记录带上回滚单路径" "$log_d" "ticketPath="
+  assert_eq "回滚不传冒烟报告" "$(grep -c '/release/report' "$log_d")" "0"
+  assert_contains "回滚单记了上传回执" "$tmp/ticket-d.md" "已进监控"
 
   echo "== 自检 5/5：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"

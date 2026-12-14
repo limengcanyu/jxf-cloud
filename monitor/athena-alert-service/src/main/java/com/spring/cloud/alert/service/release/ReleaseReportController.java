@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 发布记录两个接口：发布流程推报告、值班/面板查最近一次。
+ * 发布记录四个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次与历史。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
 @RestController
@@ -26,6 +26,17 @@ public class ReleaseReportController {
                          @RequestBody(required = false) String body) {
         try {
             return success(service.record(application, ticketPath, body));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    @PostMapping(path = "/release/rollback")
+    public Result rollback(@RequestParam(value = "application", required = false) String application,
+                           @RequestParam(value = "ticketPath", required = false) String ticketPath,
+                           @RequestParam(value = "rolledBackTo", required = false) String rolledBackTo) {
+        try {
+            return success(service.recordRollback(application, ticketPath, rolledBackTo));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

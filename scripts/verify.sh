@@ -692,7 +692,7 @@ check_release() {
   # 自检：全绿/冒烟失败/dry-run/回滚成功/回滚失败五种剧本，全用假实现，不碰集群与 Alertmanager
   "$script" --self-check >"$LOG.release" 2>&1
   code=$?
-  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 37，失败 0" "$LOG.release"; then
+  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 42，失败 0" "$LOG.release"; then
     echo "[release] FAILED --self-check 未通过（退出 ${code}）"
     tail -25 "$LOG.release"
     errors=$((errors + 1))

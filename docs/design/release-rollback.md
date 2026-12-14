@@ -23,8 +23,12 @@ kubectl -n athena rollout status deployment/athena-order --timeout=300s
 ```
 ./scripts/release.sh --application order-service --rollback \
     [--deploy athena-order] [--namespace athena] [--timeout 300s] \
-    [--ticket logs/rollback-order-service.md] [--dry-run]
+    [--ticket logs/rollback-order-service.md] [--rolled-back-to 41] [--dry-run]
 ```
+
+回滚成功后若配了 `--alert-url`，会 `POST /release/rollback` 落一条 `kind=rollback` 的记录，
+让「冒烟红了 30 分钟没人管」那条告警停（`smoke_ok` 不动，`AthenaReleaseSmokeFailed` 继续响）。
+字段与语义见 [回滚也进监控](release-rollback-record.md)。
 
 三步，顺序写死：
 
@@ -33,6 +37,7 @@ kubectl -n athena rollout status deployment/athena-order --timeout=300s
 | 1/3 | `kubectl -n <ns> rollout undo deployment/<deploy>` | **保留静默**、写「回滚失败」单、退出 1 |
 | 2/3 | `kubectl -n <ns> rollout status deployment/<deploy> --timeout=<timeout>` | **保留静默**、写「回滚未就绪」单、退出 1 |
 | 3/3 | `<silence.sh> stop <application>` | 写「回滚完成但撤静默失败」单、退出 1 |
+| 收尾 | `POST /release/rollback?application=&ticketPath=&rolledBackTo=`（配了 `--alert-url` 才发） | 只打 `[warn]`，不改结论 |
 
 几条刻意的决定：
 

@@ -18,12 +18,12 @@ import java.util.Optional;
 public class ReleaseReportRepository {
 
     private static final String INSERT = """
-            INSERT INTO release_record (application, started_at, finished_at, smoke_ok, request_no, order_id,
+            INSERT INTO release_record (application, kind, started_at, finished_at, smoke_ok, request_no, order_id,
                                         passed, failed, ticket_path, report_json, received_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    private static final String COLUMNS = "application, started_at, finished_at, smoke_ok, request_no, "
+    private static final String COLUMNS = "application, kind, started_at, finished_at, smoke_ok, request_no, "
             + "order_id, passed, failed, ticket_path, received_at";
 
     private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
@@ -41,7 +41,7 @@ public class ReleaseReportRepository {
     }
 
     public void insert(ReleaseRecordWrite write) {
-        jdbcTemplate.update(INSERT, write.application(), timestamp(write.startedAt()),
+        jdbcTemplate.update(INSERT, write.application(), write.kind(), timestamp(write.startedAt()),
                 timestamp(write.finishedAt()), write.ok(), write.requestNo(), write.orderId(),
                 write.passed(), write.failed(), write.ticketPath(), write.reportJson(),
                 timestamp(write.receivedAt()));
@@ -87,29 +87,31 @@ public class ReleaseReportRepository {
     }
 
     /**
-     * 每个服务最近一条，供进程重启后回填 Gauge。
+     * 每个服务某类记录最近一条，供进程重启后回填 Gauge。
+     *
+     * @param kind 记录类型：发布与回滚各有各的 Gauge，不能混着回填
      */
-    public List<ReleaseRecord> findLatestPerApplication() {
+    public List<ReleaseRecord> findLatestPerApplication(String kind) {
         return jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record WHERE id IN "
-                + "(SELECT MAX(id) FROM release_record GROUP BY application)", ROW_MAPPER);
+                + "(SELECT MAX(id) FROM release_record WHERE kind = ? GROUP BY application)", ROW_MAPPER, kind);
     }
 
     private static ReleaseRecord toRecord(ResultSet rs, int rowNum) throws SQLException {
-        return new ReleaseRecord(rs.getString("application"), instant(rs, "started_at"),
+        return new ReleaseRecord(rs.getString("application"), rs.getString("kind"), instant(rs, "started_at"),
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), instant(rs, "received_at"));
     }
 
     private static ReleaseRecordDetail toDetail(ResultSet rs, int rowNum) throws SQLException {
-        return new ReleaseRecordDetail(rs.getString("application"), instant(rs, "started_at"),
+        return new ReleaseRecordDetail(rs.getString("application"), rs.getString("kind"), instant(rs, "started_at"),
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), instant(rs, "received_at"), rs.getString("report_json"));
     }
 
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
-        return new ReleaseHistoryItem(rs.getString("application"), instant(rs, "finished_at"),
+        return new ReleaseHistoryItem(rs.getString("application"), rs.getString("kind"), instant(rs, "finished_at"),
                 rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
                 rs.getInt("passed"), rs.getInt("failed"), rs.getString("ticket_path"),
                 instant(rs, "received_at"));

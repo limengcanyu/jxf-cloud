@@ -118,8 +118,8 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("latest 不传 application 走全局最近一条")
     void latestWithoutApplication() {
-        ReleaseRecordDetail record = new ReleaseRecordDetail("order-service", null, Instant.now(), true, "r", "1",
-                1, 0, null, Instant.now(), "{}");
+        ReleaseRecordDetail record = new ReleaseRecordDetail("order-service", ReleaseRecord.KIND_RELEASE, null,
+                Instant.now(), true, "r", "1", 1, 0, null, Instant.now(), "{}");
         when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
 
         assertEquals(record, service.latest(" "));
@@ -164,10 +164,45 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("回滚记录：kind=rollback、没有断言、reportJson 只有 kind 与目标版本")
+    void recordsRollback() {
+        ReleaseRecord record = service.recordRollback("order-service", " logs/rollback-order-service.md ", " 42 ");
+
+        assertEquals(ReleaseRecord.KIND_ROLLBACK, record.kind());
+        assertTrue(record.ok(), "回滚记录恒为 ok：它表示动作已执行，不表示冒烟通过");
+        assertEquals(0, record.passed());
+        assertEquals(0, record.failed());
+        assertNull(record.startedAt(), "回滚没有「开始时间」这回事");
+        assertEquals("logs/rollback-order-service.md", record.ticketPath());
+
+        ArgumentCaptor<ReleaseRecordWrite> captor = ArgumentCaptor.forClass(ReleaseRecordWrite.class);
+        verify(repository).insert(captor.capture());
+        ReleaseRecordWrite write = captor.getValue();
+        assertEquals(ReleaseRecord.KIND_ROLLBACK, write.kind());
+        assertTrue(write.reportJson().contains("\"rolledBackTo\":\"42\""), write.reportJson());
+        verify(metrics).record(record);
+    }
+
+    @Test
+    @DisplayName("回滚记录：application 必填且校验，rolledBackTo 超长/含控制字符 400，可空")
+    void validatesRollbackInput() {
+        assertCode("400", () -> service.recordRollback("", null, null));
+        assertCode("400", () -> service.recordRollback("order service", null, null));
+        assertCode("400", () -> service.recordRollback("order-service", null, "r".repeat(129)));
+        assertCode("400", () -> service.recordRollback("order-service", null, "42\n43"));
+        assertCode("400", () -> service.recordRollback("order-service", "p".repeat(513), null));
+
+        ReleaseRecord record = service.recordRollback("order-service", null, "  ");
+        assertNull(record.ticketPath());
+        verify(repository, times(1)).insert(any(ReleaseRecordWrite.class));
+    }
+
+    @Test
     @DisplayName("最近一次带报告原文：值班不用去构建机翻 logs")
     void latestCarriesReportJson() {
         when(repository.findLatestDetail("order-service")).thenReturn(Optional.of(
-                new ReleaseRecordDetail("order-service", null, Instant.parse("2026-12-13T12:00:00Z"),
+                new ReleaseRecordDetail("order-service", ReleaseRecord.KIND_RELEASE,
+                        Instant.parse("2026-12-13T11:59:57Z"), Instant.parse("2026-12-13T12:00:00Z"),
                         true, "smoke-1", "1001", 11, 0, "logs/ticket.md",
                         Instant.parse("2026-12-13T12:00:01Z"), report(true, 11, 0, "1001"))));
 

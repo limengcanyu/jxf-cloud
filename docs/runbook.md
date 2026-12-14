@@ -456,7 +456,7 @@ curl -s "$BASE/alert/events?since=2026-12-12T00:00:00Z&limit=100" | python3 -m j
 - **常被忽略的一点**：这条告警本身也要靠回执表记账，如果库一直连不上，它也不会出现在待确认列表里，
   所以它配的是 `critical`，走第 8 节里等得最短的那条子路由。
 
-## 11. 最近一次发布：冒烟过没过，监控侧也要知道
+## 11. 最近一次发布：冒烟过没过、有没有人回滚，监控侧也要知道
 
 `release.sh` 冒烟结束后把报告推到 alert-service，落进 `release_record` 表（`docs/sql/alert.sql`），
 同时更新两个 Gauge。这一节只回答一个问题：**面板上这个数字是 1 还是 0，该做什么。**
@@ -472,15 +472,22 @@ curl -s "$BASE/release/last?application=order-service" | python3 -m json.tool
 
 # 是不是连续几次都红（默认 10 条、上限 50；不传 application 就是所有服务混排）
 curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m json.tool
+
+# 回滚收尾也落一条记录（kind=rollback），release.sh --rollback 会自动调用；手工补记录用这条
+curl -s -X POST -H 'Content-Type: application/json' \
+  "$BASE/release/rollback?application=order-service&rolledBackTo=41&ticketPath=logs/rollback-order-service.md" | python3 -m json.tool
 ```
 
-请求可带 `&ticketPath=<发布单路径>`，落进 `release_record.ticket_path`，`/release/last` 与 `/release/history` 的摘要都会回显（`release.sh --ticket` 会自动带）。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
+请求可带 `&ticketPath=<发布单路径>`，落进 `release_record.ticket_path`，`/release/last` 与 `/release/history` 的摘要都会回显（`release.sh --ticket` 会自动带）。
+每条记录带 `kind`：`release` 是发布冒烟、`rollback` 是回滚收尾；回滚记录没有断言（`passed`/`failed` 都是 0），
+`reportJson` 只有 `{"kind":"rollback","rolledBackTo":"41"}`。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
 `/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。
 `data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`/release/last` 的 `data.reportJson` 里能逐条看断言。
 **排障顺序**：先 `/release/last` 看这一份红在哪，再 `/release/history` 看是不是连着几次都在红——
 一次红可能是环境抖动，连着红就是坏版本在往前滚（见 [发布记录历史](design/release-history.md)）。
-指标只有两条：`athena_release_smoke_ok{service}`（1 通过 / 0 失败）与
-`athena_release_finished_timestamp_seconds{service}`（结束时间，面板用它算「多久以前」）。
+指标三条，都带 `service` 标签、都**没有 `_seconds` 后缀**（Micrometer 只给 Timer/Summary 加单位后缀）：
+`athena_release_smoke_ok`（1 通过 / 0 失败）、`athena_release_finished_timestamp`（最近一次冒烟结束时间，面板算「多久以前」）、
+`athena_release_rollback_timestamp`（最近一次回滚收尾时间）。
 
 ### AthenaReleaseSmokeFailed（最近一次发布冒烟没过，已挂 10 分钟） <a id="alert-athenareleasesmokefailed"></a>
 
@@ -494,24 +501,29 @@ curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m j
   失败时**保留静默**并写一份回滚单（见 [一键回滚](design/release-rollback.md)）；想逐步来也可以手动
   `kubectl -n athena rollout undo deployment/athena-<服务>`，再 `./scripts/silence.sh stop <application>`。
   修完重新发布成功，报告会把 Gauge 改回 1，本条自动消失。
+  回滚**不会**让它消失：`smoke_ok` 说的始终是「最近一次发布过没过」，撤下去不等于它通过了。
 - **报告没进监控时**：面板上这个服务一直没有值（不是 0），说明 `release.sh` 的上传段失败——
   输出里会有 `[warn] 报告没进监控`。先 `curl $BASE/actuator/health` 看 alert-service 与库，
   再确认 `release.sh` 的 `--alert-url` 指向的是这个栈。
 
 ### AthenaReleaseRollbackOverdue（冒烟失败已超 30 分钟，没有新发布也没有回滚记录） <a id="alert-athenareleaserollbackoverdue"></a>
 
-- **含义**：`athena_release_smoke_ok{service}` 仍为 0，而 `athena_release_finished_timestamp_seconds{service}`
-  显示最近一次冒烟结束已经超过 30 分钟（`time() - finished > 1800`），持续 5 分钟。
+- **含义**：`athena_release_smoke_ok{service}` 仍为 0，而 `athena_release_finished_timestamp{service}`
+  显示最近一次冒烟结束已经超过 30 分钟（`time() - finished > 1800`），**且没有比这次失败更晚的回滚记录**
+  （`athena_release_rollback_timestamp` 不大于 `finished_timestamp`），持续 5 分钟。
   30 分钟取的正是 `release.sh` 的默认 `--for`：静默到期那一刻还没人收尾，就再叫一次。
   和上一条的区别是：`AthenaReleaseSmokeFailed` 只在刚红的那 10 分钟里响，响完被确认就安静了；
   本条盯的是「确认了但没做」——静默失效后坏版本继续跑才是真事故。
 - **第一眼看**：`GET /release/last?application=<service>`——`failed` 与 `reportJson` 看红在哪，
   `ticketPath` 是那次发布单的路径（`release.sh --ticket` 写的），把它找出来对着回滚命令执行；
   `GET /release/history?application=<service>&limit=5` 确认是不是「失败后再也没发过新版本」。
-- **处置**：`./scripts/release.sh --application <application> --rollback`（`rollout undo` → 等就绪 → 撤静默，
-  静默可能已自己到期，`stop` 在没静默时是空操作），再发一版成功的。手动分步与失败口径见
-  [一键回滚](design/release-rollback.md)。**回滚了也要发**：本条只认「有没有新记录」，不发就一直响——这是故意的，
-  「回滚了但没记录」和「没回滚」在监控里长得一样，宁可多叫一次。
+- **处置**：`./scripts/release.sh --application <application> --rollback --rolled-back-to <revision>`（`rollout undo` →
+  等就绪 → 撤静默 → 上报一条 `kind=rollback` 记录）。手动分步与失败口径见 [一键回滚](design/release-rollback.md)，
+  回滚记录的字段见 [回滚也进监控](design/release-rollback-record.md)。
+- **回滚之后**：本条会停（有比失败更晚的回滚记录），但 `AthenaReleaseSmokeFailed` 继续响——`smoke_ok` 还是 0。
+  想让它彻底消失只有一条路：**再发一版冒烟通过的**。两条告警分工：一条盯「版本坏」，一条盯「没人管」。
+- **手工回滚/没走脚本**：回滚记录不会自己出现，本条会继续响。补一条记录：
+  `curl -X POST -H 'Content-Type: application/json' "$BASE/release/rollback?application=<服务>&rolledBackTo=<revision>"`。
 - **要不要停机**：不要。这条是提醒收尾，不是线上正在出错；线上是否真在错看 `AthenaHttpServerErrorRateHigh` 与 5xx 面板。
 - **不想被叫的话**：如果这次失败本来就是「已知问题、暂时接受、继续跑旧逻辑」，在发布单里写清楚并由值班点确认，
   同时把该服务从 `AthenaReleaseRollbackOverdue` 的评估里摘掉（`deploy/monitoring/prometheus/rules/athena-release.yml`

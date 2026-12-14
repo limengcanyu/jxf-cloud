@@ -1,6 +1,7 @@
 # 发布回滚超时告警的单元测试，用 promtool test rules 跑：
 #   promtool test rules deploy/monitoring/prometheus/tests/release-rollback-overdue.test.yml
-# 三组用例：失败且超 30 分钟必须报、失败但才 10 分钟不许报、失败后又发了一版不许报。
+# 五组用例：失败且超 30 分钟必须报、失败但才 10 分钟不许报、失败后又发了一版不许报、
+# 失败后有回滚记录不许报、回滚记录比失败发布还早仍要报。
 rule_files:
   - ../rules/athena-release.yml
 
@@ -14,7 +15,7 @@ tests:
     input_series:
       - series: 'athena_release_smoke_ok{service="order-service"}'
         values: '0x45'
-      - series: 'athena_release_finished_timestamp_seconds{service="order-service"}'
+      - series: 'athena_release_finished_timestamp{service="order-service"}'
         values: '0x45'
     alert_rule_test:
       - eval_time: 40m
@@ -25,7 +26,7 @@ tests:
               service: order-service
             exp_annotations:
               summary: "order-service 上次发布冒烟失败已超过 30 分钟，没有新发布也没有回滚记录"
-              description: "静默认的 30 分钟已经到期，坏版本可能还在跑。先 GET /release/last?application=order-service 取 failed / reportJson / ticketPath（发布单路径），确认后回滚：kubectl -n athena rollout undo deployment/athena-<服务>，回滚完 silence.sh stop order-service，再发一版成功的把本条消掉"
+              description: "静默认的 30 分钟已经到期，坏版本可能还在跑。先 GET /release/last?application=order-service 取 failed / reportJson / ticketPath（发布单路径），确认后回滚：./scripts/release.sh --application order-service --rollback（rollout undo → 等就绪 → 撤静默，并写一条回滚记录），再发一版成功的把 AthenaReleaseSmokeFailed 消掉"
               runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserollbackoverdue"
 
   # 2. 失败但才过 10 分钟：正在回滚的窗口里，不许报（否则和 AthenaReleaseSmokeFailed 重复轰炸）。
@@ -33,7 +34,7 @@ tests:
     input_series:
       - series: 'athena_release_smoke_ok{service="order-service"}'
         values: '0x15'
-      - series: 'athena_release_finished_timestamp_seconds{service="order-service"}'
+      - series: 'athena_release_finished_timestamp{service="order-service"}'
         values: '0x15'
     alert_rule_test:
       - eval_time: 12m
@@ -47,9 +48,46 @@ tests:
     input_series:
       - series: 'athena_release_smoke_ok{service="order-service"}'
         values: '0x45'
-      - series: 'athena_release_finished_timestamp_seconds{service="order-service"}'
+      - series: 'athena_release_finished_timestamp{service="order-service"}'
         values: '0x19 1140 1200x25'
     alert_rule_test:
       - eval_time: 40m
         alertname: AthenaReleaseRollbackOverdue
         exp_alerts: []
+
+  # 4. 失败 30 分钟后有人回滚了（release.sh --rollback 写入回滚记录）：
+  #    动作已经发生，本条要停，别继续叫。冒烟结论仍是 0，交给 AthenaReleaseSmokeFailed 压着。
+  #    回滚时间戳固定为 1140（19m）> finished 的 0。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '0x45'
+      - series: 'athena_release_finished_timestamp{service="order-service"}'
+        values: '0x45'
+      - series: 'athena_release_rollback_timestamp{service="order-service"}'
+        values: '1140x45'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: AthenaReleaseRollbackOverdue
+        exp_alerts: []
+
+  # 5. 回滚记录比这次失败还早（上一轮的回滚，粘贴在系列里）：不算「这轮已经回滚」，仍要报。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '0x65'
+      - series: 'athena_release_finished_timestamp{service="order-service"}'
+        values: '600x65'
+      - series: 'athena_release_rollback_timestamp{service="order-service"}'
+        values: '300x65'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: AthenaReleaseRollbackOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: order-service
+            exp_annotations:
+              summary: "order-service 上次发布冒烟失败已超过 30 分钟，没有新发布也没有回滚记录"
+              description: "静默认的 30 分钟已经到期，坏版本可能还在跑。先 GET /release/last?application=order-service 取 failed / reportJson / ticketPath（发布单路径），确认后回滚：./scripts/release.sh --application order-service --rollback（rollout undo → 等就绪 → 撤静默，并写一条回滚记录），再发一版成功的把 AthenaReleaseSmokeFailed 消掉"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserollbackoverdue"

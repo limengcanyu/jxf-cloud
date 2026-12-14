@@ -20,11 +20,16 @@
   expr: |
     (max by (service) (athena_release_smoke_ok) == 0)
       and on (service)
-    (time() - max by (service) (athena_release_finished_timestamp_seconds) > 1800)
+    (time() - max by (service) (athena_release_finished_timestamp) > 1800)
+      unless on (service)
+    (athena_release_rollback_timestamp > on (service) athena_release_finished_timestamp)
   for: 5m
 ```
 
-- 只用已有的两个 Gauge，不加新指标、不加定时任务：Prometheus 本来就有时间维度，算「多久没新发布」是它擅长的事。
+- 只用 Gauge，不加定时任务：Prometheus 本来就有时间维度，算「多久没新发布」是它擅长的事。
+  起初只用两个 Gauge；后来补了 `athena_release_rollback_timestamp`，这里加 `unless` 认「回滚也算动作」
+  （见 [回滚也进监控](release-rollback-record.md)）。
+- 指标名没有 `_seconds` 后缀：Micrometer 只给 Timer/Summary 加单位后缀，Gauge 不加。
 - `for: 5m`：给「刚过 30 分钟、正在回滚」留缓冲，不是一到点就炸。
 - `and on (service)` 而不是 `and`：两个 Gauge 的标签集合一致（都只有 `service`），显式写 `on` 是防止以后谁给其中一个加标签就悄悄不再匹配。
 - 用 `max by (service)`：多副本抓取时同名 Gauge 会被抓多份，取最大值即「最近一次发布的结论」，不会被旧副本的 0 拉低。

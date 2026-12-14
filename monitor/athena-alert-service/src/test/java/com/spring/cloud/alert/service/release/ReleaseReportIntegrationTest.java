@@ -177,6 +177,55 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("回滚记录：kind=rollback 落库、/release/last 能查到、回滚 Gauge 有值而 smoke_ok 不动")
+    void recordsRollback() {
+        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+
+        String body = postRollback("order-service", "logs/rollback-order-service.md", "41");
+        assertTrue(body.contains("\"code\":\"0\""), body);
+        assertTrue(body.contains("\"kind\":\"rollback\""), body);
+
+        assertEquals("rollback", jdbcTemplate.queryForObject(
+                "SELECT kind FROM release_record ORDER BY id DESC LIMIT 1", String.class));
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT report_json FROM release_record ORDER BY id DESC LIMIT 1", String.class)
+                .contains("\"rolledBackTo\":\"41\""), "回滚到的版本要留在原文里");
+
+        String last = getLast("order-service");
+        assertTrue(last.contains("\"kind\":\"rollback\""), last);
+        assertTrue(last.contains("\"ticketPath\":\"logs/rollback-order-service.md\""), last);
+
+        String metrics = get("/actuator/prometheus");
+        assertTrue(metrics.lines().anyMatch(line -> line.startsWith("athena_release_rollback_timestamp{")
+                && line.contains("service=\"order-service\"")), "回滚 Gauge 要有值：" + metrics);
+        assertTrue(metrics.lines().anyMatch(line -> line.startsWith("athena_release_smoke_ok{")
+                && line.contains("service=\"order-service\"") && line.endsWith(" 0.0")),
+                "回滚不许把 smoke_ok 改成 1（那个版本确实没过冒烟）");
+    }
+
+    @Test
+    @DisplayName("/release/history 带 kind：发布与回滚交替时一眼看出哪条是撤")
+    void historyCarriesKind() {
+        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postRollback("order-service", "logs/rollback-order-service.md", "41");
+
+        String history = get("/release/history?application=order-service");
+        assertEquals(1, occurrences(history, "\"kind\":\"rollback\""), history);
+        assertEquals(1, occurrences(history, "\"kind\":\"release\""), history);
+        assertTrue(history.indexOf("\"kind\":\"rollback\"") < history.indexOf("\"kind\":\"release\""),
+                "回滚最晚发生，应排在前面：" + history);
+    }
+
+    @Test
+    @DisplayName("回滚记录的参数校验：缺 application / 非法字符 400 且不落库")
+    void rejectsBadRollbackInput() {
+        assertTrue(postRollback("order service", null, null).contains("\"code\":\"400\""));
+        assertTrue(postRollback("order-service", "logs/a\nb.md", null).contains("\"code\":\"400\""));
+        assertTrue(postRollback("order-service", null, "r".repeat(129)).contains("\"code\":\"400\""));
+        assertEquals(0, count("SELECT COUNT(*) FROM release_record"));
+    }
+
+    @Test
     @DisplayName("没有记录返回 404；非法 application 与超长 body 返回 400 且不落库")
     void rejectsBadInput() {
         assertTrue(get("/release/last?application=order-service").contains("\"code\":\"404\""));
@@ -217,6 +266,22 @@ class ReleaseReportIntegrationTest {
             from += needle.length();
         }
         return count;
+    }
+
+    private String postRollback(String application, String ticketPath, String rolledBackTo) {
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromUriString("http://127.0.0.1:" + port + "/release/rollback")
+                .queryParam("application", application);
+        if (ticketPath != null) {
+            builder.queryParam("ticketPath", ticketPath);
+        }
+        if (rolledBackTo != null) {
+            builder.queryParam("rolledBackTo", rolledBackTo);
+        }
+        return RestClient.create()
+                .post().uri(builder.encode().build().toUri())
+                .retrieve()
+                .body(String.class);
     }
 
     private String getLast(String application) {

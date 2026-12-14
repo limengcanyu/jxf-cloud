@@ -62,7 +62,8 @@ CREATE TABLE IF NOT EXISTS release_record (
 | 指标 | 类型 | 含义 |
 | --- | --- | --- |
 | `athena_release_smoke_ok{service}` | Gauge | 最近一次冒烟的结论，1 通过 / 0 失败 |
-| `athena_release_finished_timestamp_seconds{service}` | Gauge | 最近一次冒烟结束时间（epoch 秒），面板算「多久以前」 |
+| `athena_release_finished_timestamp{service}` | Gauge | 最近一次冒烟结束时间（epoch 秒），面板算「多久以前」 |
+| `athena_release_rollback_timestamp{service}` | Gauge | 最近一次回滚收尾时间（epoch 秒），见[回滚也进监控](release-rollback-record.md) |
 
 标签叫 `service` 不叫 `application`：alert-service 全局已经有 `management.metrics.tags.application`，
 再用同名标签会和全局值冲突。启动时按 `application` 分组把最近一条灌进 Gauge（进程重启后不丢结论）；写入失败不影响记录落库。

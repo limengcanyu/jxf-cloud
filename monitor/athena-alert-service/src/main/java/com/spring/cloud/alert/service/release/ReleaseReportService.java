@@ -2,6 +2,7 @@ package com.spring.cloud.alert.service.release;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONException;
+import com.alibaba.fastjson2.JSONObject;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -29,6 +30,9 @@ public class ReleaseReportService {
 
     /** 发布单路径只存指针，512 字符足够放下构建机上的绝对路径。 */
     static final int MAX_TICKET_PATH_LENGTH = 512;
+
+    /** 回滚目标版本（revision 号或镜像 tag），128 字符够长；超了就是塞了别的什么东西。 */
+    static final int MAX_ROLLED_BACK_TO_LENGTH = 128;
 
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
@@ -68,11 +72,42 @@ public class ReleaseReportService {
         int failed = Math.max(0, report.assertions().failed());
         int passed = report.assertions().passed() == null ? 0 : Math.max(0, report.assertions().passed());
 
-        ReleaseRecordWrite write = new ReleaseRecordWrite(app, startedAt, finishedAt, report.ok(),
-                trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, body, Instant.now());
+        ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
+                report.ok(), trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, body,
+                Instant.now());
         repository.insert(write);
-        ReleaseRecord record = new ReleaseRecord(app, startedAt, finishedAt, report.ok(),
-                write.requestNo(), write.orderId(), passed, failed, ticket, write.receivedAt());
+        ReleaseRecord record = new ReleaseRecord(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
+                report.ok(), write.requestNo(), write.orderId(), passed, failed, ticket, write.receivedAt());
+        metrics.record(record);
+        return record;
+    }
+
+    /**
+     * 回滚收尾记录：只回答「谁在什么时候把哪个版本撤了、回滚单在哪」，不带冒烟、不带断言。
+     * <p>
+     * 落库之后它会把 {@code athena_release_rollback_timestamp} 推到当前时间，
+     * 于是「冒烟红了半小时还没人撤」那条告警自动停——但 {@code smoke_ok} 不动，
+     * 「最近一次发布仍是坏的」由 {@code AthenaReleaseSmokeFailed} 继续压着，逼着再发一版。
+     *
+     * @param ticketPath   回滚单路径，可空
+     * @param rolledBackTo 回滚到的版本（revision 号或镜像 tag），可空
+     */
+    public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo) {
+        String app = requireApplication(application);
+        String ticket = optionalTicketPath(ticketPath);
+        String revision = optionalRevision(rolledBackTo);
+        Instant finishedAt = Instant.now();
+        JSONObject payload = new JSONObject();
+        payload.put("kind", ReleaseRecord.KIND_ROLLBACK);
+        if (revision != null) {
+            payload.put("rolledBackTo", revision);
+        }
+        String body = payload.toJSONString();
+        ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
+                null, null, 0, 0, ticket, body, finishedAt);
+        repository.insert(write);
+        ReleaseRecord record = new ReleaseRecord(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
+                null, null, 0, 0, ticket, write.receivedAt());
         metrics.record(record);
         return record;
     }
@@ -137,6 +172,20 @@ public class ReleaseReportService {
             throw new ReleaseReportException("400", "ticketPath 不允许控制字符（换行、制表符等）");
         }
         return path;
+    }
+
+    private static String optionalRevision(String rolledBackTo) {
+        String value = trim(rolledBackTo);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_ROLLED_BACK_TO_LENGTH) {
+            throw new ReleaseReportException("400", "rolledBackTo 超过 " + MAX_ROLLED_BACK_TO_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "rolledBackTo 不允许控制字符（换行、制表符等）");
+        }
+        return value;
     }
 
     /**

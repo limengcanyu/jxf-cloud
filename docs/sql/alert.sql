@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS `alert_ack`
 CREATE TABLE IF NOT EXISTS release_record (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
   application VARCHAR(128) NOT NULL COMMENT '服务名，同时是 metric 标签',
+  kind VARCHAR(16) NOT NULL DEFAULT 'release' COMMENT '记录类型：release 发布冒烟 / rollback 回滚收尾',
   started_at DATETIME(3) NULL COMMENT '冒烟开始时间',
   finished_at DATETIME(3) NOT NULL COMMENT '冒烟结束时间',
   smoke_ok TINYINT(1) NOT NULL COMMENT '1 通过 / 0 失败',
