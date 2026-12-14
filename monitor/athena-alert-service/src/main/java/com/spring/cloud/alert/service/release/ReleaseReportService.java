@@ -27,7 +27,13 @@ public class ReleaseReportService {
     /** 上限 50：再大就是拿这个接口当导出用，该去查库了。 */
     static final int MAX_HISTORY_LIMIT = 50;
 
+    /** 发布单路径只存指针，512 字符足够放下构建机上的绝对路径。 */
+    static final int MAX_TICKET_PATH_LENGTH = 512;
+
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
+
+    /** 路径里出现换行/制表符只可能是拼错或注入，直接拒。 */
+    private static final Pattern CONTROL_CHAR_PATTERN = Pattern.compile("[\\p{Cntrl}]");
 
     private final ReleaseReportRepository repository;
 
@@ -38,8 +44,12 @@ public class ReleaseReportService {
         this.metrics = metrics;
     }
 
-    public ReleaseRecord record(String application, String body) {
+    /**
+     * @param ticketPath 发布单路径，可空；alert-service 与构建机不同机，所以不校验文件是否存在
+     */
+    public ReleaseRecord record(String application, String ticketPath, String body) {
         String app = requireApplication(application);
+        String ticket = optionalTicketPath(ticketPath);
         if (body == null || body.isBlank()) {
             throw new ReleaseReportException("400", "请求体不能为空：应为 smoke.sh --report 输出的 JSON");
         }
@@ -59,10 +69,10 @@ public class ReleaseReportService {
         int passed = report.assertions().passed() == null ? 0 : Math.max(0, report.assertions().passed());
 
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, startedAt, finishedAt, report.ok(),
-                trim(report.requestNo()), trim(report.orderId()), passed, failed, body, Instant.now());
+                trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, body, Instant.now());
         repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(app, startedAt, finishedAt, report.ok(),
-                write.requestNo(), write.orderId(), passed, failed, write.receivedAt());
+                write.requestNo(), write.orderId(), passed, failed, ticket, write.receivedAt());
         metrics.record(record);
         return record;
     }
@@ -113,6 +123,20 @@ public class ReleaseReportService {
             throw new ReleaseReportException("400", "application 只接受字母数字和 ._-：" + app);
         }
         return app;
+    }
+
+    private static String optionalTicketPath(String ticketPath) {
+        String path = trim(ticketPath);
+        if (path == null) {
+            return null;
+        }
+        if (path.length() > MAX_TICKET_PATH_LENGTH) {
+            throw new ReleaseReportException("400", "ticketPath 超过 " + MAX_TICKET_PATH_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(path).find()) {
+            throw new ReleaseReportException("400", "ticketPath 不允许控制字符（换行、制表符等）");
+        }
+        return path;
     }
 
     /**

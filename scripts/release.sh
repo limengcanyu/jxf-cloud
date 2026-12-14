@@ -21,7 +21,8 @@
 # 报告上传：配了 --alert-url 就把冒烟报告 POST 给 alert-service（成功失败都传）；
 #          上传失败只在输出里标 [warn]，**不改变发布结论**（结论由冒烟定）。
 # 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
-#        失败也写，--dry-run 不写（没发生的事写成记录会误导）。
+#        失败也写，--dry-run 不写（没发生的事写成记录会误导）；路径同时以 ticketPath 上报，
+#        存进 release_record.ticket_path，换台机器也能从 GET /release/last 找到它。
 # 退出码：0 成功，1 流程失败，2 用法错误。
 
 set -uo pipefail
@@ -188,6 +189,12 @@ smoke_args() {
   printf '%s\n' "${args[@]}"
 }
 
+# 查询参数里的路径要转义：中文目录、空格都能被 alert-service 原样收到
+url_encode() {
+  python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""), end="")' "$1" 2>/dev/null \
+    || printf '%s' "$1"
+}
+
 # 报告上传：旁路动作，任何失败都只 warn，不影响发布结论
 upload_report() {
   if [ -z "$ALERT_URL" ]; then
@@ -195,9 +202,13 @@ upload_report() {
     echo "   [skip] 没配 --alert-url / ALERT_SERVICE_URL，报告只留在本地：$REPORT"
     return 0
   fi
+  local url="$ALERT_URL/release/report?application=$APPLICATION"
+  if [ -n "$TICKET" ]; then
+    url="$url&ticketPath=$(url_encode "$TICKET")"
+  fi
   # dry-run 排在文件检查之前：这时冒烟只是被打印，报告文件本来就不存在
   if [ "$DRY_RUN" -eq 1 ]; then
-    echo "   [dry-run] $CURL -sS --max-time 5 -X POST $ALERT_URL/release/report?application=$APPLICATION --data-binary @$REPORT"
+    echo "   [dry-run] $CURL -sS --max-time 5 -X POST $url --data-binary @$REPORT"
     return 0
   fi
   if [ ! -s "$REPORT" ]; then
@@ -206,7 +217,7 @@ upload_report() {
     return 0
   fi
   local out
-  if ! out="$("$CURL" -sS --max-time 5 -X POST "$ALERT_URL/release/report?application=$APPLICATION" \
+  if ! out="$("$CURL" -sS --max-time 5 -X POST "$url" \
       -H 'Content-Type: application/json' --data-binary "@$REPORT" 2>&1)"; then
     UPLOAD_STATE="上传失败，没进监控"
     echo "   [warn] 报告没进监控（上传失败）：${out:-无输出}" >&2
@@ -427,6 +438,7 @@ FAKE
   assert_contains "发布单结论是成功" "$tmp/ticket-a.md" "结论：成功"
   assert_contains "发布单带冒烟报告路径" "$tmp/ticket-a.md" "$rdir/release-order-service-"
   assert_contains "发布单记了步骤耗时" "$tmp/ticket-a.md" "| 4/6 冒烟 |"
+  assert_contains "上传地址带 ticketPath（发布单路径进监控）" "$log_a" "ticketPath="
   local line_start line_restart line_smoke line_curl line_stop
   line_start="$(grep -n "silence start" "$log_a" | head -1 | cut -d: -f1)"
   line_restart="$(grep -n "rollout restart" "$log_a" | head -1 | cut -d: -f1)"

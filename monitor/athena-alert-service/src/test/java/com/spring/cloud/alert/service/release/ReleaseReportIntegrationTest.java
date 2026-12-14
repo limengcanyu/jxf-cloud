@@ -11,6 +11,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.util.UriComponentsBuilder;
 import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -141,6 +142,27 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("ticketPath 落库并在 /release/last 回显；不传则为 null；含换行的路径 400")
+    void ticketPathRoundTrip() {
+        postReport("order-service", "logs/release-order-service.md", report(true, 11, 0, "1001",
+                "2026-12-13T12:00:00Z"));
+
+        assertEquals("logs/release-order-service.md",
+                jdbcTemplate.queryForObject("SELECT ticket_path FROM release_record", String.class));
+        assertTrue(getLast("order-service").contains("\"ticketPath\":\"logs/release-order-service.md\""),
+                getLast("order-service"));
+
+        jdbcTemplate.update("DELETE FROM release_record");
+        postReport("order-service", report(true, 11, 0, "1002", "2026-12-13T12:01:00Z"));
+        assertEquals(null, jdbcTemplate.queryForObject("SELECT ticket_path FROM release_record", String.class));
+        assertTrue(getLast("order-service").contains("\"ticketPath\":null"), getLast("order-service"));
+
+        assertTrue(postReport("order-service", "logs/a\nb.md", report(true, 1, 0, "1",
+                "2026-12-13T12:02:00Z")).contains("\"code\":\"400\""));
+        assertEquals(1, count("SELECT COUNT(*) FROM release_record"), "脏路径不许落库");
+    }
+
+    @Test
     @DisplayName("没有记录返回 404；非法 application 与超长 body 返回 400 且不落库")
     void rejectsBadInput() {
         assertTrue(get("/release/last?application=order-service").contains("\"code\":\"404\""));
@@ -154,9 +176,19 @@ class ReleaseReportIntegrationTest {
     }
 
     private String postReport(String application, String json) {
+        return postReport(application, null, json);
+    }
+
+    private String postReport(String application, String ticketPath, String json) {
+        // 用 URI 对象而不是字符串：RestClient 对字符串会再编码一次，%2F 会变成 %252F
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromUriString("http://127.0.0.1:" + port + "/release/report")
+                .queryParam("application", application);
+        if (ticketPath != null) {
+            builder.queryParam("ticketPath", ticketPath);
+        }
         return RestClient.create()
-                .post().uri("http://127.0.0.1:" + port + "/release/report?application="
-                        + java.net.URLEncoder.encode(application, java.nio.charset.StandardCharsets.UTF_8))
+                .post().uri(builder.encode().build().toUri())
                 .contentType(MediaType.APPLICATION_JSON)
                 .body(json)
                 .retrieve()

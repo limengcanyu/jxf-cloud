@@ -19,12 +19,12 @@ public class ReleaseReportRepository {
 
     private static final String INSERT = """
             INSERT INTO release_record (application, started_at, finished_at, smoke_ok, request_no, order_id,
-                                        passed, failed, report_json, received_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        passed, failed, ticket_path, report_json, received_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     private static final String COLUMNS = "application, started_at, finished_at, smoke_ok, request_no, "
-            + "order_id, passed, failed, received_at";
+            + "order_id, passed, failed, ticket_path, received_at";
 
     private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
 
@@ -43,7 +43,8 @@ public class ReleaseReportRepository {
     public void insert(ReleaseRecordWrite write) {
         jdbcTemplate.update(INSERT, write.application(), timestamp(write.startedAt()),
                 timestamp(write.finishedAt()), write.ok(), write.requestNo(), write.orderId(),
-                write.passed(), write.failed(), write.reportJson(), timestamp(write.receivedAt()));
+                write.passed(), write.failed(), write.ticketPath(), write.reportJson(),
+                timestamp(write.receivedAt()));
     }
 
     /**
@@ -97,14 +98,14 @@ public class ReleaseReportRepository {
         return new ReleaseRecord(rs.getString("application"), instant(rs, "started_at"),
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
-                instant(rs, "received_at"));
+                rs.getString("ticket_path"), instant(rs, "received_at"));
     }
 
     private static ReleaseRecordDetail toDetail(ResultSet rs, int rowNum) throws SQLException {
         return new ReleaseRecordDetail(rs.getString("application"), instant(rs, "started_at"),
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
-                instant(rs, "received_at"), rs.getString("report_json"));
+                rs.getString("ticket_path"), instant(rs, "received_at"), rs.getString("report_json"));
     }
 
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {

@@ -22,9 +22,10 @@ public class ReleaseReportController {
 
     @PostMapping(path = "/release/report")
     public Result report(@RequestParam(value = "application", required = false) String application,
+                         @RequestParam(value = "ticketPath", required = false) String ticketPath,
                          @RequestBody(required = false) String body) {
         try {
-            return success(service.record(application, body));
+            return success(service.record(application, ticketPath, body));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

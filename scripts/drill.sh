@@ -672,6 +672,10 @@ STUB
   assert_eq "成功发布单结论=成功" "$(grep -c '结论：成功' "$LOG_DIR/ticket-ok.md")" "1"
   assert_eq "失败发布单结论=冒烟没过" "$(grep -c '结论：冒烟没过' "$LOG_DIR/ticket-fail.md")" "1"
   assert_eq "发布单带冒烟报告路径" "$(grep -c '^- 冒烟报告：.*release-order-service-' "$LOG_DIR/ticket-ok.md")" "1"
+  assert_eq "发布单路径落库" \
+    "$(mysql_q alert 'SELECT ticket_path FROM release_record ORDER BY id DESC LIMIT 1')" "$LOG_DIR/ticket-fail.md"
+  assert_eq "latest 回显发布单路径" \
+    "$(curl -s "$base/release/last?application=order-service" | grep -cF "\"ticketPath\":\"$LOG_DIR/ticket-fail.md\"")" "1"
 
   # 3. 不传 application 取全局最新：应当是刚失败的那条
   latest="$(curl -s "$base/release/last")"

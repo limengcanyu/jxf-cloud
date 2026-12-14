@@ -44,7 +44,7 @@
 
 ## 4. 验收
 
-- 八段演练全部通过（92 条断言），退出码 0；单跑 `./scripts/drill.sh alert-receipt` 是 18 条、`./scripts/drill.sh release-report` 是 28 条；
+- 八段演练全部通过（94 条断言），退出码 0；单跑 `./scripts/drill.sh alert-receipt` 是 18 条、`./scripts/drill.sh release-report` 是 30 条；
 - 有效性实测：把演练 1 的「恢复改名」注释掉 → 6 条断言红；把积分演练的过期时间改成未来 →
   4 条断言红；把死信行状态插成 `SENT` → 4 条断言红；把 `release.sh` 上传地址里的 `?application=` 改成 `?app=` → 报告段 8 条断言红（输出没有「报告已进监控」、`release_record` 0 行、`GET /release/last` 返回 404）；四处都以 1 退出。
 - 跑完 `git status` 干净（脚本自己清理 `logs` 与容器）。

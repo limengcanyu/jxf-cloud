@@ -474,7 +474,7 @@ curl -s "$BASE/release/last?application=order-service" | python3 -m json.tool
 curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m json.tool
 ```
 
-返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
+请求可带 `&ticketPath=<发布单路径>`，落进 `release_record.ticket_path`，`/release/last` 回显（`release.sh --ticket` 会自动带）。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
 `/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。
 `data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`/release/last` 的 `data.reportJson` 里能逐条看断言。
 **排障顺序**：先 `/release/last` 看这一份红在哪，再 `/release/history` 看是不是连着几次都在红——

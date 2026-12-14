@@ -11,10 +11,10 @@ alert-service 存进 `release_record` 表、更新两个 Gauge、提供 `GET /re
 
 ## 2. 接口
 
-**`POST /release/report?application=order-service`**
+**`POST /release/report?application=order-service[&ticketPath=logs/release-order-service.md]`**
 
 请求体就是 `smoke.sh --report` 写出的 JSON（字段见 [冒烟报告](smoke-report.md)），
-额外要求 `application` 查询参数。返回 `Result`，`data` 是落库后的记录。
+额外要求 `application` 查询参数；`ticketPath` 可选，记发布单在哪（见 [发布单路径进监控](release-ticket-path.md)）。返回 `Result`，`data` 是落库后的记录。
 
 校验（全部返回 `code=400`，HTTP 保持 200）：
 
@@ -24,11 +24,12 @@ alert-service 存进 `release_record` 表、更新两个 Gauge、提供 `GET /re
 | body 空或超过 64 KB | 报告只装断言文本，64 KB 足够；不设上限等于给了个免鉴权的大字段写入点 |
 | JSON 解析失败 / 缺 `ok` / 缺 `assertions.failed` | 缺这两个字段的报告无法判断结论，宁可拒收也不存半份 |
 | `finishedAt` 不是 ISO-8601 | 时间轴是这份记录的主要用途，解析不了就不存 |
+| `ticketPath` 超过 512 字符 / 含换行等控制字符 | 路径里出现换行只可能是拼错或注入；不校验文件是否存在（服务与构建机不同机） |
 
 **`GET /release/last?application=order-service`**
 
 `application` 可不传（全局最近一次）。没有记录返回 `code=404`；有则返回
-`{application, startedAt, finishedAt, ok, requestNo, orderId, passed, failed, receivedAt}`。
+`{application, startedAt, finishedAt, ok, requestNo, orderId, passed, failed, ticketPath, receivedAt}`。
 
 ## 3. 表
 
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS release_record (
   passed INT NOT NULL,
   failed INT NOT NULL,
   report_json MEDIUMTEXT NULL,
+  ticket_path VARCHAR(512) NULL,
   received_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
   KEY idx_release_app_finished (application, finished_at DESC),
   KEY idx_release_finished (finished_at DESC)
@@ -75,14 +77,15 @@ CREATE TABLE IF NOT EXISTS release_record (
 冒烟结束后把报告文件 `POST` 过去，成功/失败都传。上传失败**不改变发布结论**（结论由冒烟定），
 只打一行 `[warn]`——但会在输出里明确「这份报告没进监控」，避免误以为面板上有。
 `--dry-run` 不上传。`CURL` 可替换实现，供 `--self-check` 断言上传参数。
+带 `--ticket` 时上传地址追加 `&ticketPath=<URL 编码后的路径>`；路径里有中文或空格也照原样落到 `ticket_path`。
 
 ## 6. 验收
 
 解析用模块里已有的 fastjson2（`JSON.parseObject`）：Boot 4 自动装配的是 Jackson 3，alert-service 里没有 Jackson 2 的 `ObjectMapper` bean，再引一套只会多一个要维护的依赖。
 
-- 单测：校验六类拒绝原因、成功落库、无记录 404、Gauge 值；
-- 集成（Testcontainers MySQL + 真 HTTP）：POST 报告 → GET 取回字段一致；两个 application → `/release/last` 取全局最新；超长 body 400；
-- `release.sh --self-check`：21 条断言，含「冒烟后用 `--data-binary @<报告>` 打到 `/release/report?application=order-service`」「冒烟失败也上传」「dry-run 只打印上传命令」；
-- `./scripts/drill.sh release-report`：第八段演练 21 条断言，真起 MySQL + alert-service，把 `release.sh` 的冒烟换成桩跑「通过 / 失败」两遍；
+- 单测：校验六类拒绝原因 + `ticketPath` 超长/控制字符、成功落库、`ticketPath` 原样进 `ReleaseRecordWrite`、无记录 404、Gauge 值；
+- 集成（Testcontainers MySQL + 真 HTTP）：POST 报告 → GET 取回字段一致；两个 application → `/release/last` 取全局最新；超长 body 400；`ticketPath` 落库并在 `/release/last` 回显，不传为 `null`；
+- `release.sh --self-check`：28 条断言，含「冒烟后用 `--data-binary @<报告>` 打到 `/release/report?application=order-service`」「冒烟失败也上传」「dry-run 只打印上传命令」；
+- `./scripts/drill.sh release-report`：第八段演练 30 条断言，真起 MySQL + alert-service，把 `release.sh` 的冒烟换成桩跑「通过 / 失败」两遍；
 - 面板：`athena-runtime.json` 加一行「最近发布」（结论 + 多久以前）；
 - 规则：`athena-release.yml` 1 条，`runbook.md` 对应小节、`[runbook]`/`[alertmanager]` 通过。

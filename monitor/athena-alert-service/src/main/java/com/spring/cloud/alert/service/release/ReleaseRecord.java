@@ -13,8 +13,10 @@ import java.time.Instant;
  * @param orderId     冒烟下出来的订单号
  * @param passed      通过断言数
  * @param failed      失败断言数
+ * @param ticketPath  发布单路径（release.sh --ticket），可空
  * @param receivedAt  入库时间
  */
 public record ReleaseRecord(String application, Instant startedAt, Instant finishedAt, boolean ok,
-                            String requestNo, String orderId, int passed, int failed, Instant receivedAt) {
+                            String requestNo, String orderId, int passed, int failed,
+                            String ticketPath, Instant receivedAt) {
 }

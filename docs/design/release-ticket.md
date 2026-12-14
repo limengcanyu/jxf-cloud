@@ -60,6 +60,8 @@
 - 步骤表用三个并列数组（`STEP_NAMES/STEP_SECS/STEP_RESULTS`），macOS 自带 bash 3.2 没有关联数组。
 - 单一出口：`write_ticket <结论> <下一步>` 在每个 `return` 之前调用一次，避免「某个分支忘了写」。
 - 发布单不写进 `logs/` 的固定文件名——路径由调用方给，避免覆盖上一次的发布单。
+- 路径同时以 `&ticketPath=` 上报（URL 编码），alert-service 存进 `release_record.ticket_path`，
+  `GET /release/last` 能回显——换台机器也知道这次发布单在哪（见 [发布单路径进监控](release-ticket-path.md)）。
 
 ## 5. 验收
 
