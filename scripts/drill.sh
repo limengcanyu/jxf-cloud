@@ -693,6 +693,8 @@ STUB
       | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["data"]))')" "1"
   assert_eq "history 未知服务给空数组（code=0）" \
     "$(curl -s "$base/release/history?application=no-such-service" | json_field code)" "0"
+  assert_eq "history 摘要带发布单路径" \
+    "$(curl -s "$base/release/history?application=order-service" | grep -cF "\"ticketPath\":\"$LOG_DIR/ticket-fail.md\"")" "1"
   assert_eq "latest 带报告原文" \
     "$(curl -s "$base/release/last?application=order-service" | grep -c reportJson)" "1"
 

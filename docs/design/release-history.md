@@ -21,10 +21,12 @@
 ```json
 {"code":"0","message":"ok","data":[
   {"application":"order-service","finishedAt":"2026-12-14T03:00:00Z","ok":false,
-   "requestNo":"smoke-12","orderId":"9001","passed":9,"failed":2,"receivedAt":"2026-12-14T03:00:01Z"}
+   "requestNo":"smoke-12","orderId":"9001","passed":9,"failed":2,
+   "ticketPath":"logs/release-order-service.md","receivedAt":"2026-12-14T03:00:01Z"}
 ]}
 ```
 
+- 摘要里带 `ticketPath`（可有可无）：一次就能看全「最近几次各自的发布单在哪」，不用逐个查 `/release/last`。
 - 一条都没有时返回 `code=0` + 空数组，**不是 404**：问「历史上有没有」和问「最近一次是什么」是两件事，
   空列表本身就是答案。`/release/last` 保持 404（那里「没有」确实是异常状态）。
 
@@ -48,5 +50,5 @@
 - 单测：`clamp`（null / 0 / 负数 / 超上限）、`application` 脏值 400、历史摘要不含 `reportJson`；
 - 集成（Testcontainers MySQL + 真 HTTP）：同一服务发 3 份（1 过 2 红）→ `history` 倒序、`limit=2` 取两条、
   别的服务不混进来；未知服务 → 空数组 + `code=0`；`/release/last` 带 `reportJson` 且与上传原文一致；
-- 演练：`./scripts/drill.sh release-report` 追加 4 条断言（history 2 条、limit=1 一条、未知服务空数组一条）；
+- 演练：`./scripts/drill.sh release-report` 追加 5 条断言（history 2 条、limit=1 一条、未知服务空数组一条、摘要带发布单路径一条）；
 - 手册第 11 节：排障顺序改成「先 `/release/last` 看这一份，再 `/release/history` 看是不是连续坏版本」。

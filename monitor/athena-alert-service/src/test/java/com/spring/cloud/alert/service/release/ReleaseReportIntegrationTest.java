@@ -126,6 +126,7 @@ class ReleaseReportIntegrationTest {
         String history = get("/release/history?application=order-service");
         assertTrue(history.contains("\"code\":\"0\""), history);
         assertEquals(3, occurrences(history, "\"application\":\"order-service\""));
+        assertTrue(history.contains("\"ticketPath\":null"), "没传 ticketPath 的历史项该是 null：" + history);
         assertTrue(history.indexOf("2026-12-13T12:10:00Z") < history.indexOf("2026-12-13T12:05:00Z"),
                 "要按结束时间倒序：" + history);
         assertTrue(!history.contains("reportJson"), "历史摘要不带报告原文");
@@ -160,6 +161,19 @@ class ReleaseReportIntegrationTest {
         assertTrue(postReport("order-service", "logs/a\nb.md", report(true, 1, 0, "1",
                 "2026-12-13T12:02:00Z")).contains("\"code\":\"400\""));
         assertEquals(1, count("SELECT COUNT(*) FROM release_record"), "脏路径不许落库");
+    }
+
+    @Test
+    @DisplayName("history 摘要也带 ticketPath：一次看全最近几次的发布单在哪")
+    void historyCarriesTicketPath() {
+        postReport("order-service", "logs/release-1.md", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        postReport("order-service", "logs/release-2.md", report(false, 9, 2, "", "2026-12-13T12:05:00Z"));
+
+        String history = get("/release/history?application=order-service");
+        assertTrue(history.contains("\"ticketPath\":\"logs/release-2.md\""), history);
+        assertTrue(history.contains("\"ticketPath\":\"logs/release-1.md\""), history);
+        assertTrue(history.indexOf("logs/release-2.md") < history.indexOf("logs/release-1.md"),
+                "倒序：最新的发布单路径在前：" + history);
     }
 
     @Test

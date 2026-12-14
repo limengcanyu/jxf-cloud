@@ -111,7 +111,8 @@ public class ReleaseReportRepository {
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
         return new ReleaseHistoryItem(rs.getString("application"), instant(rs, "finished_at"),
                 rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
-                rs.getInt("passed"), rs.getInt("failed"), instant(rs, "received_at"));
+                rs.getInt("passed"), rs.getInt("failed"), rs.getString("ticket_path"),
+                instant(rs, "received_at"));
     }
 
     private static Timestamp timestamp(Instant instant) {
