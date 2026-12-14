@@ -467,12 +467,18 @@ BASE=http://localhost:8085
 # 全局最近一次发布（不传 application）；看某个服务就加 ?application=order-service
 curl -s "$BASE/release/last" | python3 -m json.tool
 
-# 最近一次是什么时候、哪几条断言红了（报告原文整份存着）
+# 最近一次是什么时候、哪几条断言红了（reportJson 是报告原文，整份存着）
 curl -s "$BASE/release/last?application=order-service" | python3 -m json.tool
+
+# 是不是连续几次都红（默认 10 条、上限 50；不传 application 就是所有服务混排）
+curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m json.tool
 ```
 
-返回 `Result`：`code=0` 有记录，`404` 这个服务还没上报过（没配 `--alert-url`，或报告上传失败）。
-`data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`data.reportJson` 里能逐条看。
+返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
+`/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。
+`data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`/release/last` 的 `data.reportJson` 里能逐条看断言。
+**排障顺序**：先 `/release/last` 看这一份红在哪，再 `/release/history` 看是不是连着几次都在红——
+一次红可能是环境抖动，连着红就是坏版本在往前滚（见 [发布记录历史](design/release-history.md)）。
 指标只有两条：`athena_release_smoke_ok{service}`（1 通过 / 0 失败）与
 `athena_release_finished_timestamp_seconds{service}`（结束时间，面板用它算「多久以前」）。
 

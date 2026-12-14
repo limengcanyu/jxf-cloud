@@ -7,6 +7,7 @@ import org.springframework.stereotype.Service;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.List;
 import java.util.regex.Pattern;
 
 /**
@@ -19,6 +20,12 @@ public class ReleaseReportService {
 
     /** 报告只装断言文本，64 KB 足够；不设上限等于开了个免鉴权的大字段写入点。 */
     static final int MAX_REPORT_BYTES = 64 * 1024;
+
+    /** 历史默认一页 10 条：够看清「连着几次红」，又不至于一屏翻不完。 */
+    static final int DEFAULT_HISTORY_LIMIT = 10;
+
+    /** 上限 50：再大就是拿这个接口当导出用，该去查库了。 */
+    static final int MAX_HISTORY_LIMIT = 50;
 
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
@@ -63,13 +70,35 @@ public class ReleaseReportService {
     /**
      * @param application 为空取全局最近一条
      */
-    public ReleaseRecord latest(String application) {
+    public ReleaseRecordDetail latest(String application) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
-        return repository.findLatest(app)
+        return repository.findLatestDetail(app)
                 .orElseThrow(() -> new ReleaseReportException("404", "还没有发布记录"));
+    }
+
+    /**
+     * 历史摘要，倒序。
+     *
+     * @param application 为空取所有服务混排
+     * @param limit       默认 {@value #DEFAULT_HISTORY_LIMIT}，上限 {@value #MAX_HISTORY_LIMIT}；
+     *                    非正数按默认值处理（和 /alert/events 一致，不报错）
+     */
+    public List<ReleaseHistoryItem> history(String application, Integer limit) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        return repository.findHistory(app, clamp(limit));
+    }
+
+    static int clamp(Integer limit) {
+        if (limit == null || limit <= 0) {
+            return DEFAULT_HISTORY_LIMIT;
+        }
+        return Math.min(limit, MAX_HISTORY_LIMIT);
     }
 
     private String requireApplication(String application) {

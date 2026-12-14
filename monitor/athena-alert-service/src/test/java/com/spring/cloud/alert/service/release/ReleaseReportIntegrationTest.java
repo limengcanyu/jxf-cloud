@@ -105,6 +105,42 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/last 带报告原文：值班能直接看是哪几条断言红了")
+    void latestCarriesReportJson() {
+        postReport("order-service", report(false, 9, 2, "", "2026-12-13T12:00:00Z"));
+
+        String last = getLast("order-service");
+        assertTrue(last.contains("\"reportJson\""), last);
+        assertTrue(last.contains("assertions"), "原文里要有断言明细：" + last);
+    }
+
+    @Test
+    @DisplayName("/release/history：倒序、按服务过滤、limit 生效、没记录给空数组而不是 404")
+    void historyIsNewestFirstAndFiltered() {
+        postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        postReport("order-service", report(false, 9, 2, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", report(false, 8, 3, "", "2026-12-13T12:10:00Z"));
+        postReport("point-service", report(true, 4, 0, "", "2026-12-13T12:20:00Z"));
+
+        String history = get("/release/history?application=order-service");
+        assertTrue(history.contains("\"code\":\"0\""), history);
+        assertEquals(3, occurrences(history, "\"application\":\"order-service\""));
+        assertTrue(history.indexOf("2026-12-13T12:10:00Z") < history.indexOf("2026-12-13T12:05:00Z"),
+                "要按结束时间倒序：" + history);
+        assertTrue(!history.contains("reportJson"), "历史摘要不带报告原文");
+        assertTrue(!history.contains("point-service"), "按 application 过滤");
+
+        String limited = get("/release/history?application=order-service&limit=2");
+        assertEquals(2, occurrences(limited, "\"application\":\"order-service\""));
+
+        String global = get("/release/history?limit=1");
+        assertTrue(global.contains("point-service"), "全局混排取最新一条：" + global);
+
+        String empty = get("/release/history?application=no-such-service");
+        assertTrue(empty.contains("\"code\":\"0\"") && empty.contains("\"data\":[]"), empty);
+    }
+
+    @Test
     @DisplayName("没有记录返回 404；非法 application 与超长 body 返回 400 且不落库")
     void rejectsBadInput() {
         assertTrue(get("/release/last?application=order-service").contains("\"code\":\"404\""));
@@ -125,6 +161,16 @@ class ReleaseReportIntegrationTest {
                 .body(json)
                 .retrieve()
                 .body(String.class);
+    }
+
+    private static int occurrences(String text, String needle) {
+        int count = 0;
+        int from = 0;
+        while ((from = text.indexOf(needle, from)) >= 0) {
+            count++;
+            from += needle.length();
+        }
+        return count;
     }
 
     private String getLast(String application) {

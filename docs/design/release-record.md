@@ -32,6 +32,8 @@ alert-service 存进 `release_record` 表、更新两个 Gauge、提供 `GET /re
 
 ## 3. 表
 
+> 往回翻多个发布见 [发布记录历史](release-history.md)；`GET /release/last` 的返回体里带 `reportJson`（报告原文）。
+
 ```sql
 CREATE TABLE IF NOT EXISTS release_record (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,

@@ -26,7 +26,13 @@ public class ReleaseReportRepository {
     private static final String COLUMNS = "application, started_at, finished_at, smoke_ok, request_no, "
             + "order_id, passed, failed, received_at";
 
+    private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
+
     private static final RowMapper<ReleaseRecord> ROW_MAPPER = ReleaseReportRepository::toRecord;
+
+    private static final RowMapper<ReleaseRecordDetail> DETAIL_MAPPER = ReleaseReportRepository::toDetail;
+
+    private static final RowMapper<ReleaseHistoryItem> HISTORY_MAPPER = ReleaseReportRepository::toHistoryItem;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -53,6 +59,33 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 最近一条 + 报告原文（值班要看「哪几条断言红了」）。
+     *
+     * @param application 为空表示不限服务
+     */
+    public Optional<ReleaseRecordDetail> findLatestDetail(String application) {
+        List<ReleaseRecordDetail> rows = application == null
+                ? jdbcTemplate.query("SELECT " + DETAIL_COLUMNS + " FROM release_record "
+                        + "ORDER BY finished_at DESC, id DESC LIMIT 1", DETAIL_MAPPER)
+                : jdbcTemplate.query("SELECT " + DETAIL_COLUMNS + " FROM release_record WHERE application = ? "
+                        + "ORDER BY finished_at DESC, id DESC LIMIT 1", DETAIL_MAPPER, application);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * 历史摘要：倒序、最多 limit 条。finished_at 撞秒时用 id 兜底，顺序才稳定。
+     *
+     * @param application 为空表示所有服务混排
+     */
+    public List<ReleaseHistoryItem> findHistory(String application, int limit) {
+        String order = " ORDER BY finished_at DESC, id DESC LIMIT ?";
+        return application == null
+                ? jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record" + order, HISTORY_MAPPER, limit)
+                : jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record WHERE application = ?" + order,
+                        HISTORY_MAPPER, application, limit);
+    }
+
+    /**
      * 每个服务最近一条，供进程重启后回填 Gauge。
      */
     public List<ReleaseRecord> findLatestPerApplication() {
@@ -65,6 +98,19 @@ public class ReleaseReportRepository {
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 instant(rs, "received_at"));
+    }
+
+    private static ReleaseRecordDetail toDetail(ResultSet rs, int rowNum) throws SQLException {
+        return new ReleaseRecordDetail(rs.getString("application"), instant(rs, "started_at"),
+                instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
+                rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
+                instant(rs, "received_at"), rs.getString("report_json"));
+    }
+
+    private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
+        return new ReleaseHistoryItem(rs.getString("application"), instant(rs, "finished_at"),
+                rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
+                rs.getInt("passed"), rs.getInt("failed"), instant(rs, "received_at"));
     }
 
     private static Timestamp timestamp(Instant instant) {

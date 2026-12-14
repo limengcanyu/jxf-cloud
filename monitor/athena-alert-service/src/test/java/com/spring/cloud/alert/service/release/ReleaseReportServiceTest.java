@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -114,7 +116,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("没有记录：404")
     void latestMissing() {
-        when(repository.findLatest("order-service")).thenReturn(Optional.empty());
+        when(repository.findLatestDetail("order-service")).thenReturn(Optional.empty());
 
         assertCode("404", () -> service.latest("order-service"));
     }
@@ -122,9 +124,9 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("latest 不传 application 走全局最近一条")
     void latestWithoutApplication() {
-        ReleaseRecord record = new ReleaseRecord("order-service", null, Instant.now(), true, "r", "1",
-                1, 0, Instant.now());
-        when(repository.findLatest(null)).thenReturn(Optional.of(record));
+        ReleaseRecordDetail record = new ReleaseRecordDetail("order-service", null, Instant.now(), true, "r", "1",
+                1, 0, Instant.now(), "{}");
+        when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
 
         assertEquals(record, service.latest(" "));
     }
@@ -140,5 +142,35 @@ class ReleaseReportServiceTest {
                  "orderId":"%s","assertions":{"passed":%d,"failed":%d},"ok":%s,
                  "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
                 .formatted(orderId, passed, failed, ok);
+    }
+
+    @Test
+    @DisplayName("最近一次带报告原文：值班不用去构建机翻 logs")
+    void latestCarriesReportJson() {
+        when(repository.findLatestDetail("order-service")).thenReturn(Optional.of(
+                new ReleaseRecordDetail("order-service", null, Instant.parse("2026-12-13T12:00:00Z"),
+                        true, "smoke-1", "1001", 11, 0, Instant.parse("2026-12-13T12:00:01Z"),
+                        report(true, 11, 0, "1001"))));
+
+        ReleaseRecordDetail detail = service.latest("order-service");
+
+        assertEquals("smoke-1", detail.requestNo());
+        assertTrue(detail.reportJson().contains("\"assertions\""), "报告原文要整份带回来");
+    }
+
+    @Test
+    @DisplayName("历史 limit：null/0/负数按默认 10，超上限夹到 50，application 照常校验")
+    void historyClampsLimit() {
+        when(repository.findHistory(any(), any(Integer.class))).thenReturn(List.of());
+
+        service.history("order-service", null);
+        service.history("order-service", 0);
+        service.history("order-service", -3);
+        service.history("order-service", 999);
+
+        verify(repository, times(3)).findHistory("order-service", 10);
+        verify(repository).findHistory("order-service", 50);
+
+        assertCode("400", () -> service.history("order service", 5));
     }
 }

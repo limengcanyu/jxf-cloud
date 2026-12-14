@@ -677,7 +677,19 @@ STUB
   assert_eq "全局最新 ok = False" \
     "$(printf '%s' "$latest" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["ok"])')" "False"
 
-  # 4. 脏 application 拒收；没上报过的服务 404（HTTP 仍 200）
+  # 4. 历史：倒序、limit 生效、未知服务给空数组；latest 带报告原文
+  assert_eq "history 倒序 2 条（最新是失败那条）" \
+    "$(curl -s "$base/release/history?application=order-service" \
+      | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; print(len(d), d[0]["ok"], d[1]["ok"])')" "2 False True"
+  assert_eq "history limit=1" \
+    "$(curl -s "$base/release/history?application=order-service&limit=1" \
+      | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["data"]))')" "1"
+  assert_eq "history 未知服务给空数组（code=0）" \
+    "$(curl -s "$base/release/history?application=no-such-service" | json_field code)" "0"
+  assert_eq "latest 带报告原文" \
+    "$(curl -s "$base/release/last?application=order-service" | grep -c reportJson)" "1"
+
+  # 5. 脏 application 拒收；没上报过的服务 404（HTTP 仍 200）
   assert_eq "application 带空格 → 400" \
     "$(curl -s -X POST "$base/release/report?application=bad%20app" -H 'Content-Type: application/json' \
       --data-binary @$(ls "$reports"/release-order-service-*.json | tail -1) | json_field code)" "400"

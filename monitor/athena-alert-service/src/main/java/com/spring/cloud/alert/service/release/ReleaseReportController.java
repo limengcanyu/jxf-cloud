@@ -30,6 +30,16 @@ public class ReleaseReportController {
         }
     }
 
+    @GetMapping(path = "/release/history")
+    public Result history(@RequestParam(value = "application", required = false) String application,
+                          @RequestParam(value = "limit", required = false) Integer limit) {
+        try {
+            return success(service.history(application, limit));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
     @GetMapping(path = "/release/last")
     public Result last(@RequestParam(value = "application", required = false) String application) {
         try {
