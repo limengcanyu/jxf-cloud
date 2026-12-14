@@ -1,0 +1,55 @@
+# 发布回滚超时告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/release-rollback-overdue.test.yml
+# 三组用例：失败且超 30 分钟必须报、失败但才 10 分钟不许报、失败后又发了一版不许报。
+rule_files:
+  - ../rules/athena-release.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 失败后 30 分钟没有新发布：静默到期了还没回滚，要叫醒人。
+  #    finished_timestamp 固定为 0（Prometheus 单测从 epoch 0 开始），时间差就是流逝的分钟数；
+  #    for: 5m 意味着要过 35 分钟才 firing，看 40 分钟那个点。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '0x45'
+      - series: 'athena_release_finished_timestamp_seconds{service="order-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: AthenaReleaseRollbackOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: order-service
+            exp_annotations:
+              summary: "order-service 上次发布冒烟失败已超过 30 分钟，没有新发布也没有回滚记录"
+              description: "静默认的 30 分钟已经到期，坏版本可能还在跑。先 GET /release/last?application=order-service 取 failed / reportJson / ticketPath（发布单路径），确认后回滚：kubectl -n athena rollout undo deployment/athena-<服务>，回滚完 silence.sh stop order-service，再发一版成功的把本条消掉"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserollbackoverdue"
+
+  # 2. 失败但才过 10 分钟：正在回滚的窗口里，不许报（否则和 AthenaReleaseSmokeFailed 重复轰炸）。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '0x15'
+      - series: 'athena_release_finished_timestamp_seconds{service="order-service"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: AthenaReleaseRollbackOverdue
+        exp_alerts: []
+
+  # 3. 失败后又发了一版（时间戳被刷新到当前时刻）：即使还是红的，也不算「没回滚」。
+  #    finished_timestamp 用 offset 的方式表达不了，这里让它在第 20 分钟跳到 1200（= 20m），
+  #    之后时间差始终 0 附近，不满足 > 1800。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '0x45'
+      - series: 'athena_release_finished_timestamp_seconds{service="order-service"}'
+        values: '0x19 1140 1200x25'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: AthenaReleaseRollbackOverdue
+        exp_alerts: []

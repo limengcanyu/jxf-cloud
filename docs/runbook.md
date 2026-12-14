@@ -495,3 +495,22 @@ curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m j
 - **报告没进监控时**：面板上这个服务一直没有值（不是 0），说明 `release.sh` 的上传段失败——
   输出里会有 `[warn] 报告没进监控`。先 `curl $BASE/actuator/health` 看 alert-service 与库，
   再确认 `release.sh` 的 `--alert-url` 指向的是这个栈。
+
+### AthenaReleaseRollbackOverdue（冒烟失败已超 30 分钟，没有新发布也没有回滚记录） <a id="alert-athenareleaserollbackoverdue"></a>
+
+- **含义**：`athena_release_smoke_ok{service}` 仍为 0，而 `athena_release_finished_timestamp_seconds{service}`
+  显示最近一次冒烟结束已经超过 30 分钟（`time() - finished > 1800`），持续 5 分钟。
+  30 分钟取的正是 `release.sh` 的默认 `--for`：静默到期那一刻还没人收尾，就再叫一次。
+  和上一条的区别是：`AthenaReleaseSmokeFailed` 只在刚红的那 10 分钟里响，响完被确认就安静了；
+  本条盯的是「确认了但没做」——静默失效后坏版本继续跑才是真事故。
+- **第一眼看**：`GET /release/last?application=<service>`——`failed` 与 `reportJson` 看红在哪，
+  `ticketPath` 是那次发布单的路径（`release.sh --ticket` 写的），把它找出来对着回滚命令执行；
+  `GET /release/history?application=<service>&limit=5` 确认是不是「失败后再也没发过新版本」。
+- **处置**：回滚 `kubectl -n athena rollout undo deployment/athena-<服务>`，回滚完
+  `./scripts/silence.sh stop <application>`（静默可能已自己到期，`stop` 在没静默时是空操作），
+  再发一版成功的。**回滚了也要发**：本条只认「有没有新记录」，不发就一直响——这是故意的，
+  「回滚了但没记录」和「没回滚」在监控里长得一样，宁可多叫一次。
+- **要不要停机**：不要。这条是提醒收尾，不是线上正在出错；线上是否真在错看 `AthenaHttpServerErrorRateHigh` 与 5xx 面板。
+- **不想被叫的话**：如果这次失败本来就是「已知问题、暂时接受、继续跑旧逻辑」，在发布单里写清楚并由值班点确认，
+  同时把该服务从 `AthenaReleaseRollbackOverdue` 的评估里摘掉（`deploy/monitoring/prometheus/rules/athena-release.yml`
+  加 `service!~"<服务>"`），别用长期静默盖住整条告警。
