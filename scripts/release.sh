@@ -10,11 +10,15 @@
 #       [--gateway http://127.0.0.1:8091] [--report-dir logs] \
 #       [--alert-url http://127.0.0.1:8085] [--ticket logs/release-order-service.md] \
 #       [--skip-rollout] [--skip-silence] [--dry-run]
-#   ./scripts/release.sh --self-check        # 用假实现把三种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --application order-service --rollback [--deploy athena-order] \
+#       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md]
+#   ./scripts/release.sh --self-check        # 用假实现把四种剧本跑一遍（不需要集群）
 #
 # 失败口径（写死，不靠人记）：
 #   静默建不上 / 滚动重启失败 → 先撤静默再退出 1（还没动或已回滚，不需要留静默）；
 #   冒烟失败 → **保留静默**，打印回滚命令，回滚完再手动 `silence.sh stop`。
+# --rollback 是「收尾」动作，专给告警 AthenaReleaseRollbackOverdue 用：
+#   rollout undo → rollout status → 撤静默，一条命令；rollout undo 或就绪失败时**保留静默**退出 1。
 #
 # 环境变量：KUBECTL / SILENCE_CMD / SMOKE_CMD / CURL 可替换实现（自检用），默认 kubectl 与仓库脚本；
 #          ALERTMANAGER_URL 透传给 silence.sh；ALERT_SERVICE_URL 等同于 --alert-url。
@@ -50,7 +54,9 @@ SKIP_SILENCE=0
 DRY_RUN=0
 SELF_CHECK=0
 SILENCED=0
+ROLLBACK=0
 TICKET=""
+TICKET_TITLE="发布单"
 SILENCE_STATE="未启用"
 UPLOAD_STATE="没配 --alert-url（报告只在本地）"
 STEP_NAMES=()
@@ -83,6 +89,7 @@ while [ $# -gt 0 ]; do
     --report-dir) REPORT_DIR="${2:?--report-dir 需要一个目录}"; shift 2 ;;
     --alert-url) ALERT_URL="${2:?--alert-url 需要一个地址}"; shift 2 ;;
     --ticket) TICKET="${2:?--ticket 需要一个路径}"; shift 2 ;;
+    --rollback) ROLLBACK=1; shift ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-silence) SKIP_SILENCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
@@ -129,13 +136,17 @@ write_ticket() {
   dir="$(dirname "$TICKET")"
   mkdir -p "$dir"
   {
-    echo "# 发布单：$APPLICATION"
+    echo "# ${TICKET_TITLE}：$APPLICATION"
     echo
     echo "- 时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "- 结论：$verdict"
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
-    echo "- 冒烟报告：${REPORT}${size}"
+    if [ -n "$REPORT" ]; then
+      echo "- 冒烟报告：${REPORT}${size}"
+    else
+      echo "- 冒烟报告：（本次不产生，最近一次见 GET /release/last）"
+    fi
     echo "- 报告上传：$UPLOAD_STATE"
     echo
     echo "## 步骤"
@@ -162,10 +173,12 @@ do_cmd() {
 
 rollback_hint() {
   cat <<EOF
-   回滚：
+   回滚（一条命令，含撤静默）：
+     ./scripts/release.sh --application $APPLICATION --rollback
+   想自己一步步来：
      $KUBECTL -n $NAMESPACE rollout undo deployment/$DEPLOY
      $KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOY --timeout=$TIMEOUT
-   回滚完再撤静默：$SILENCE_CMD stop $APPLICATION
+     $SILENCE_CMD stop $APPLICATION
    静默到期会自动失效（最多 ${DURATION}），不会永久压住告警。
 EOF
 }
@@ -269,7 +282,7 @@ run_release() {
   else
     step "2/6 滚动重启 deployment/$DEPLOY"
     begin_step "2/6 滚动重启"
-    if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout restart "deployment/$DEPLOY"; then
+    if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout restart "deployment/${DEPLOY}"; then
       end_step "失败"
       echo "   rollout restart 失败。" >&2
       step "撤静默 $APPLICATION"
@@ -349,7 +362,66 @@ run_release() {
   write_ticket "成功" "发布完成。把这份发布单与冒烟报告路径（${REPORT}）贴进发布单/群里。"
 }
 
-# ---- 自检：假实现 + 三种剧本 ----
+# 回滚收尾：rollout undo → 等就绪 → 撤静默。给告警 AthenaReleaseRollbackOverdue 一条能直接粘的命令。
+run_rollback() {
+  if [ -z "$DEPLOY" ]; then
+    local base="${APPLICATION#athena-}"
+    base="${base%-service}"
+    DEPLOY="athena-$base"
+  fi
+  TICKET_TITLE="回滚单"
+  REPORT=""
+  step "回滚 ${APPLICATION}（deploy=${DEPLOY}，ns=${NAMESPACE}，超时 ${TIMEOUT}）"
+  [ "$DRY_RUN" -eq 1 ] && echo "   [dry-run] 只打印将执行的命令，不动集群"
+
+  begin_step "1/3 rollout undo"
+  if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout undo "deployment/$DEPLOY"; then
+    end_step "失败"
+    SILENCE_STATE="保留中（回滚没成功，静默不动）"
+    echo "   rollout undo 失败：没有上一个版本可回（首次发布），或 RBAC 不够看 deployment 历史。" >&2
+    echo "   静默保持不动，修好后再跑同一条命令；需要手动：$KUBECTL -n $NAMESPACE rollout undo deployment/$DEPLOY" >&2
+    write_ticket "回滚失败（静默保留中）" "rollout undo 没成功，静默原样保留。先确认 deployment/${DEPLOY} 有历史版本（kubectl -n $NAMESPACE rollout history deployment/${DEPLOY}），再重跑本命令：
+     ./scripts/release.sh --application $APPLICATION --rollback"
+    return 1
+  fi
+  end_step "成功"
+
+  begin_step "2/3 等回滚就绪"
+  if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout status "deployment/$DEPLOY" --timeout="$TIMEOUT"; then
+    end_step "失败"
+    SILENCE_STATE="保留中（回滚未就绪）"
+    echo "   rollout status 失败：回滚出来的 Pod 没在 $TIMEOUT 内就绪。" >&2
+    rollback_hint
+    write_ticket "回滚未就绪（静默保留中）" "旧版本 Pod 没就绪，静默先留着。查 kubectl -n $NAMESPACE get pods，必要时再 undo 一次：
+     $KUBECTL -n $NAMESPACE rollout undo deployment/$DEPLOY
+   就绪后撤静默：$SILENCE_CMD stop $APPLICATION"
+    return 1
+  fi
+  end_step "成功"
+
+  step "3/3 撤静默 $APPLICATION"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $SILENCE_CMD stop $APPLICATION"
+    end_step "跳过（dry-run）"
+    SILENCE_STATE="dry-run 未动"
+    echo "== 回滚完成（dry-run，未执行任何命令）"
+    return 0
+  fi
+  begin_step "3/3 撤静默"
+  if ! do_cmd "$SILENCE_CMD" stop "$APPLICATION"; then
+    end_step "失败"
+    SILENCE_STATE="撤静默失败"
+    write_ticket "回滚完成但撤静默失败" "手动执行：$SILENCE_CMD stop $APPLICATION（静默最长 $DURATION 后也会自动失效）。"
+    return 1
+  fi
+  end_step "成功"
+  SILENCE_STATE="已解除"
+  echo "== 回滚完成：$DEPLOY 已回到上一个版本、静默已解除"
+  echo "   收尾提醒：再发一版成功的，AthenaReleaseRollbackOverdue 才会消失（它只认有没有新发布记录）"
+  write_ticket "回滚完成" "回滚完成、静默已解除。**还要再发一版成功的**：AthenaReleaseRollbackOverdue 只认「有没有新发布记录」，不发就一直响。"
+}
+
+# ---- 自检：假实现 + 四种剧本 ----
 
 assert_eq() {
   local label="$1" actual="$2" expect="$3"
@@ -362,7 +434,7 @@ assert_contains() {
 }
 
 self_check() {
-  local tmp fakes log_a log_b log_c code rdir
+  local tmp fakes log_a log_b log_c log_d log_e code rdir
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-selfcheck.XXXXXX")"
   fakes="$tmp/bin"
   rdir="$tmp/reports"
@@ -371,6 +443,11 @@ self_check() {
   cat > "$fakes/kubectl" <<'FAKE'
 #!/usr/bin/env bash
 echo "kubectl $*" >> "${FAKE_LOG:?}"
+if [ -n "${FAKE_KUBECTL_FAIL_MATCH:-}" ]; then
+  case "$*" in
+    *"$FAKE_KUBECTL_FAIL_MATCH"*) exit 1 ;;
+  esac
+fi
 exit 0
 FAKE
   cat > "$fakes/silence.sh" <<'FAKE'
@@ -410,7 +487,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/3：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/5：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -453,7 +530,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/3：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/5：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -473,7 +550,7 @@ FAKE
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
 
-  echo "== 自检 3/3：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/5：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -497,10 +574,42 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
+  echo "== 自检 4/5：--rollback（undo → status → stop，顺手写回滚单）"
+  log_d="$tmp/d.log"
+  : > "$log_d"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" FAKE_LOG="$log_d" \
+    "$0" --application order-service --rollback --ticket "$tmp/ticket-d.md" \
+    >"$tmp/d.out" 2>&1 || code=$?
+  assert_eq "回滚退出码" "$code" "0"
+  assert_contains "回滚先 rollout undo" "$log_d" "rollout undo deployment/athena-order"
+  assert_contains "回滚后等 rollout status" "$log_d" "rollout status deployment/athena-order"
+  assert_eq "回滚不新建静默" "$(grep -c 'silence start' "$log_d")" "0"
+  assert_contains "回滚完撤静默" "$log_d" "silence stop order-service"
+  assert_contains "回滚单结论=回滚完成" "$tmp/ticket-d.md" "结论：回滚完成"
+
+  echo "== 自检 5/5：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  log_e="$tmp/e.log"
+  : > "$log_e"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" FAKE_LOG="$log_e" \
+    FAKE_KUBECTL_FAIL_MATCH="rollout undo" \
+    "$0" --application order-service --rollback --ticket "$tmp/ticket-e.md" \
+    >"$tmp/e.out" 2>&1 || code=$?
+  assert_eq "回滚失败退出码" "$code" "1"
+  assert_eq "回滚失败不撤静默" "$(grep -c 'silence stop' "$log_e")" "0"
+  assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
+
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
   [ "$FAIL" -eq 0 ]
 }
+
+if [ "$ROLLBACK" -eq 1 ]; then
+  [ -n "$APPLICATION" ] || die_usage "--rollback 需要 --application"
+  run_rollback
+  exit $?
+fi
 
 if [ "$SELF_CHECK" -eq 1 ]; then
   self_check
