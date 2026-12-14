@@ -640,7 +640,7 @@ STUB
   # 1. 冒烟通过：报告上传成功，结论进库进指标
   DRILL_SMOKE_OK=1 SMOKE_CMD="$stub" "$ROOT_DIR/scripts/release.sh" \
     --application order-service --order "$base" --skip-rollout --skip-silence \
-    --report-dir "$reports" --alert-url "$base" >"$LOG_DIR/release-ok.out" 2>&1
+    --report-dir "$reports" --alert-url "$base" --ticket "$LOG_DIR/ticket-ok.md" >"$LOG_DIR/release-ok.out" 2>&1
   code=$?
   assert_eq "冒烟通过时 release.sh 退出码" "$code" "0"
   assert_eq "输出确认报告进了监控" "$(grep -c '\[ok\] 报告已进监控' "$LOG_DIR/release-ok.out")" "1"
@@ -659,7 +659,7 @@ STUB
   # 2. 冒烟失败：release.sh 该退出 1 且保留结论，但报告照样上传（库、指标都要反映失败）
   DRILL_SMOKE_OK=0 SMOKE_CMD="$stub" "$ROOT_DIR/scripts/release.sh" \
     --application order-service --order "$base" --skip-rollout --skip-silence \
-    --report-dir "$reports" --alert-url "$base" >"$LOG_DIR/release-fail.out" 2>&1
+    --report-dir "$reports" --alert-url "$base" --ticket "$LOG_DIR/ticket-fail.md" >"$LOG_DIR/release-fail.out" 2>&1
   code=$?
   assert_eq "冒烟失败时 release.sh 退出码" "$code" "1"
   assert_eq "失败报告也落库（2 行）" "$(mysql_q alert 'SELECT COUNT(*) FROM release_record')" "2"
@@ -669,6 +669,9 @@ STUB
     "$(mysql_q alert 'SELECT failed FROM release_record ORDER BY id DESC LIMIT 1')" "2"
   assert_eq "指标 smoke.ok 变 0" "$(metric_value 18085 athena_release_smoke_ok 'service=\"order-service\"')" "0"
   assert_eq "冒烟失败也不撤静默/不误报成功" "$(grep -c '冒烟没过' "$LOG_DIR/release-fail.out")" "1"
+  assert_eq "成功发布单结论=成功" "$(grep -c '结论：成功' "$LOG_DIR/ticket-ok.md")" "1"
+  assert_eq "失败发布单结论=冒烟没过" "$(grep -c '结论：冒烟没过' "$LOG_DIR/ticket-fail.md")" "1"
+  assert_eq "发布单带冒烟报告路径" "$(grep -c '^- 冒烟报告：.*release-order-service-' "$LOG_DIR/ticket-ok.md")" "1"
 
   # 3. 不传 application 取全局最新：应当是刚失败的那条
   latest="$(curl -s "$base/release/last")"
