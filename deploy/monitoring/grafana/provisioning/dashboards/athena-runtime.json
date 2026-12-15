@@ -2004,6 +2004,138 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 28,
+      "type": "state-timeline",
+      "title": "发布 / 回滚时间线",
+      "description": "绿=最近一次发布冒烟通过，红=没过（smoke_ok）；蓝块=该服务在 10 分钟内有过回滚记录（athena_release_rollback_timestamp）。看的是顺序：先变红、多久之后变蓝（人撤了）、之后有没有再变绿（发了新版）。红块一直不变绿说明这条发布记录一直压着，AthenaReleaseSmokeFailed 也会一直响。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 77,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "冒烟 .*"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "red",
+                        "index": 0,
+                        "text": "失败"
+                      },
+                      "1": {
+                        "color": "green",
+                        "index": 1,
+                        "text": "通过"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "回滚 .*"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "color": "transparent",
+                        "index": 0,
+                        "text": "—"
+                      },
+                      "1": {
+                        "color": "blue",
+                        "index": 1,
+                        "text": "回滚"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showValue": "auto",
+        "alignValue": "left",
+        "mergeValues": true,
+        "rowHeight": 0.85,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "max by (service) (athena_release_smoke_ok{job=~\"$job\"})",
+          "legendFormat": "冒烟 {{service}}",
+          "refId": "A"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "(time() - max by (service) (athena_release_rollback_timestamp{job=~\"$job\"})) < bool 600",
+          "legendFormat": "回滚 {{service}}",
+          "refId": "B"
+        }
+      ]
     }
   ]
 }

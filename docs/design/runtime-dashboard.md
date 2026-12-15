@@ -50,6 +50,7 @@ folder `athena`，与拒绝看板共用 `job` 变量）：
 | 连接池 | 连接占用（活动/等待/上限） | `hikaricp_connections_{active,pending,max}`；`pending` 持续 > 0 就是池子在排队 |
 | 连接池 | 获取连接耗时（均值） | `rate(acquire_seconds_sum) / rate(acquire_seconds_count)`，正常 < 1ms |
 | 连接池 | 获取连接超时（近 5 分钟） | `increase(hikaricp_connections_timeout_total[5m])`，出现即说明池子不够或连接泄漏 |
+| 最近发布 | 发布 / 回滚时间线（state timeline） | 冒烟结论 `athena_release_smoke_ok` 当红绿背景，`(time() - athena_release_rollback_timestamp) < bool 600` 当蓝块；看「红了 → 多久被撤 → 有没有再发绿」，见 [发布 / 回滚时间线](release-timeline-panel.md) |
 
 ## 4. 告警只留一条
 

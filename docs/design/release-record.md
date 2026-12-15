@@ -88,5 +88,5 @@ CREATE TABLE IF NOT EXISTS release_record (
 - 集成（Testcontainers MySQL + 真 HTTP）：POST 报告 → GET 取回字段一致；两个 application → `/release/last` 取全局最新；超长 body 400；`ticketPath` 落库并在 `/release/last` 回显，不传为 `null`；
 - `release.sh --self-check`：28 条断言，含「冒烟后用 `--data-binary @<报告>` 打到 `/release/report?application=order-service`」「冒烟失败也上传」「dry-run 只打印上传命令」；
 - `./scripts/drill.sh release-report`：第八段演练 30 条断言，真起 MySQL + alert-service，把 `release.sh` 的冒烟换成桩跑「通过 / 失败」两遍；
-- 面板：`athena-runtime.json` 加一行「最近发布」（结论 + 多久以前）；
+- 面板：`athena-runtime.json` 加一行「最近发布」（结论 + 多久以前 + 「发布 / 回滚时间线」，见[时间线面板](release-timeline-panel.md)）；
 - 规则：`athena-release.yml` 1 条，`runbook.md` 对应小节、`[runbook]`/`[alertmanager]` 通过。

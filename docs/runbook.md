@@ -485,6 +485,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`/release/last` 的 `data.reportJson` 里能逐条看断言。
 **排障顺序**：先 `/release/last` 看这一份红在哪，再 `/release/history` 看是不是连着几次都在红——
 一次红可能是环境抖动，连着红就是坏版本在往前滚（见 [发布记录历史](design/release-history.md)）。
+面板在「最近发布」行：结论与「多久以前」两块 stat，加一块**发布 / 回滚时间线**（`athena-runtime`，
+绿=冒烟通过、红=失败、蓝块=10 分钟内有过回滚，读法见 [发布 / 回滚时间线](design/release-timeline-panel.md)）。
+
 指标三条，都带 `service` 标签、都**没有 `_seconds` 后缀**（Micrometer 只给 Timer/Summary 加单位后缀）：
 `athena_release_smoke_ok`（1 通过 / 0 失败）、`athena_release_finished_timestamp`（最近一次冒烟结束时间，面板算「多久以前」）、
 `athena_release_rollback_timestamp`（最近一次回滚收尾时间）。
