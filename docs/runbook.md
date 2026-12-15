@@ -396,7 +396,7 @@ curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
   别人在 Alertmanager UI 上手工加的不动。所以发布完放心 `stop <application>`。
 
 发布流程里插在哪：`start` → 滚动重启 → 冒烟 `./scripts/smoke.sh --order <订单地址> --stock <库存地址> --prometheus <Prom 地址>`（下单、同一 `requestNo` 重发、库存侧确认已扣、近 10 分钟 5xx）→ `stop`。
-四步固化成一条命令：`./scripts/release.sh --application order-service --order <订单地址> --stock <库存地址> --prometheus <Prom 地址> --alert-url http://127.0.0.1:8085`（默认 `--for 30m`、`--namespace athena`，deploy 名按 `order-service` → `athena-order` 推导）。跑发布带上 `--ticket logs/release-order-service.md`，结束时（成功或失败）写一份发布单：结论、每步耗时、冒烟报告路径、报告有没有进监控、失败时的回滚命令；把这份文件贴进发布单/群，别贴终端截图（见 [发布单](design/release-ticket.md)）。**冒烟失败时它不会撤静默**，而是打印一键回滚命令（`./scripts/release.sh --application <服务> --rollback`）与手动三步；静默建不上时它不动集群直接退出。先看它要干什么用 `--dry-run`（见 [发布编排](design/release-orchestration.md)）。回滚是它的第二个动作：`--rollback` 做 `rollout undo` → `rollout status` → 撤静默，任一前两步失败都**保留静默**并写一份回滚单（见 [一键回滚](design/release-rollback.md)）。每次冒烟都会落一份 JSON（`logs/release-<application>-<时间>.json`，失败也写），里面有请求号、订单号与逐条断言，发布单里贴这个路径而不是截图（见 [冒烟报告](design/smoke-report.md)）。配了 `--alert-url` 就把这份报告 POST 给 alert-service（成功失败都传），面板与告警因此能看到「最近一次发布」的结论；上传失败只会打 `[warn] 报告没进监控`，不改变发布结论（见 [最近一次发布](design/release-record.md)）。
+四步固化成一条命令：`./scripts/release.sh --application order-service --order <订单地址> --stock <库存地址> --prometheus <Prom 地址> --alert-url http://127.0.0.1:8085`（默认 `--for 30m`、`--namespace athena`，deploy 名按 `order-service` → `athena-order` 推导）。跑发布带上 `--ticket logs/release-order-service.md`，结束时（成功或失败）写一份发布单：结论、每步耗时、冒烟报告路径、报告有没有进监控、失败时的回滚命令；把这份文件贴进发布单/群，别贴终端截图（见 [发布单](design/release-ticket.md)）。**冒烟失败时它不会撤静默**，而是打印一键回滚命令（`./scripts/release.sh --application <服务> --rollback`）与手动三步；静默建不上时它不动集群直接退出。先看它要干什么用 `--dry-run`（见 [发布编排](design/release-orchestration.md)）。回滚是它的第二个动作：`--rollback` 做 `rollout undo` → `rollout status` → 回滚后自查 → 撤静默，前两步任一失败都**保留静默**并写一份回滚单；带 `--order`（可加 `--prometheus`）时第 3 步会跑 `smoke.sh --rollback-check`——只验健康 UP 与近 10 分钟无新增 5xx、**不下单**（回滚跑的是旧版本，整条冒烟会误判），自查失败仍撤静默并退出 1（见 [一键回滚](design/release-rollback.md) 与 [回滚后自查](design/rollback-post-check.md)）。每次冒烟都会落一份 JSON（`logs/release-<application>-<时间>.json`，失败也写），里面有请求号、订单号与逐条断言，发布单里贴这个路径而不是截图（见 [冒烟报告](design/smoke-report.md)）。配了 `--alert-url` 就把这份报告 POST 给 alert-service（成功失败都传），面板与告警因此能看到「最近一次发布」的结论；上传失败只会打 `[warn] 报告没进监控`，不改变发布结论（见 [最近一次发布](design/release-record.md)）。
 如果冒烟没过要回滚，**先回滚再 `stop`**：静默留到回滚结束，否则回滚过程中的真异常也被吞掉。
 静默到期时间到了会自动失效，忘了 `stop` 也只是最多多静 4 小时。
 
@@ -506,7 +506,7 @@ curl -s -X POST -H 'Content-Type: application/json' \
   对照 [冒烟报告](design/smoke-report.md) 里的断言清单定位是下单失败、幂等没生效、库存侧没确认，还是 5xx；
   再看该服务的 `AthenaHttpServerErrorRateHigh` 面板确认线上是否还在出错。
 - **处置**：先决定回滚还是前进。回滚一条命令：
-  `./scripts/release.sh --application <application> --rollback`——内部 `rollout undo` → `rollout status` → 撤静默，
+  `./scripts/release.sh --application <application> --rollback --order <该服务地址>`——内部 `rollout undo` → `rollout status` → 回滚后自查 → 撤静默，
   失败时**保留静默**并写一份回滚单（见 [一键回滚](design/release-rollback.md)）；想逐步来也可以手动
   `kubectl -n athena rollout undo deployment/athena-<服务>`，再 `./scripts/silence.sh stop <application>`。
   修完重新发布成功，报告会把 Gauge 改回 1，本条自动消失。
@@ -527,7 +527,7 @@ curl -s -X POST -H 'Content-Type: application/json' \
   `ticketPath` 是那次发布单的路径（`release.sh --ticket` 写的），把它找出来对着回滚命令执行；
   `GET /release/history?application=<service>&limit=5` 确认是不是「失败后再也没发过新版本」，
   `&kind=rollback` 看有没有人撤过、`&sinceHours=24` 只看昨天以来。
-- **处置**：`./scripts/release.sh --application <application> --rollback --rolled-back-to <revision>`（`rollout undo` →
+- **处置**：`./scripts/release.sh --application <application> --rollback --rolled-back-to <revision> --order <地址>`（`rollout undo` →
   等就绪 → 撤静默 → 上报一条 `kind=rollback` 记录）。手动分步与失败口径见 [一键回滚](design/release-rollback.md)，
   回滚记录的字段见 [回滚也进监控](design/release-rollback-record.md)。
 - **回滚之后**：本条会停（有比失败更晚的回滚记录），但 `AthenaReleaseSmokeFailed` 继续响——`smoke_ok` 还是 0。

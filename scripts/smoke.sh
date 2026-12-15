@@ -6,10 +6,15 @@
 #   ./scripts/smoke.sh --order http://127.0.0.1:8011 [--stock http://127.0.0.1:8031] \
 #                      [--prometheus http://127.0.0.1:9090] [--gateway http://127.0.0.1:8091] \
 #                      [--report logs/release.json]   # 落一份 JSON 记录（失败也写）
+#   ./scripts/smoke.sh --rollback-check --order http://127.0.0.1:8011 \
+#                      [--prometheus http://127.0.0.1:9090] [--report logs/rollback-check.json]
 #   ./scripts/smoke.sh --self-check          # 用本地桩验证脚本自身（CI 可跑，不需要完整环境）
 #
 # 断言：订单/库存健康、下单成功、同一 requestNo 重发返回原订单、库存侧确认已扣过（applied=false）、
 #       近 10 分钟没有新增 5xx（给了 --prometheus 才查）。
+# --rollback-check 是「回滚后自查」：只验目标服务 /actuator/health 为 UP、近 10 分钟无新增 5xx。
+#   它**不下单**——回滚后跑的是旧版本，旧版本未必接受新的下单报文，拿它当冒烟会误判；
+#   回滚后要回答的也不是「业务链路通不通」，而是「撤回来这个版本活着吗、还在报错吗」。
 # 退出码：全过 0，任一断言失败 1，参数错误 2。
 
 set -uo pipefail
@@ -22,6 +27,7 @@ STOCK_BASE=""
 PROM_BASE=""
 GATEWAY_BASE=""
 SELF_CHECK=0
+MODE="smoke"
 PASS=0
 FAIL=0
 REQUEST_NO=""
@@ -42,6 +48,7 @@ while [ $# -gt 0 ]; do
     --prometheus) PROM_BASE="${2:?--prometheus 需要一个地址}"; shift 2 ;;
     --gateway) GATEWAY_BASE="${2:?--gateway 需要一个地址}"; shift 2 ;;
     --report) REPORT="${2:?--report 需要一个文件路径}"; shift 2 ;;
+    --rollback-check) MODE="rollback_check"; shift ;;
     --self-check) SELF_CHECK=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1" >&2; usage >&2; exit 2 ;;
@@ -161,12 +168,18 @@ run_smoke() {
     assert_eq "库存侧 applied（应为 False）" "$applied" "False"
   fi
 
-  # 5xx：前几步全绿但后台在报错的情况真实存在，这一条把「看不到的坏」也拦下来
-  if [ -n "$PROM_BASE" ]; then
-    local five_xx
-    five_xx="$(curl -s -G --max-time 10 "$PROM_BASE/api/v1/query" \
-      --data-urlencode 'query=sum(increase(http_server_requests_seconds_count{status=~"5.."}[10m]))' \
-      | python3 -c '
+  check_no_5xx
+
+  finish_run "冒烟结果"
+}
+
+# 5xx：前几步全绿但后台在报错的情况真实存在，这一条把「看不到的坏」也拦下来
+check_no_5xx() {
+  [ -n "$PROM_BASE" ] || return 0
+  local five_xx
+  five_xx="$(curl -s -G --max-time 10 "$PROM_BASE/api/v1/query" \
+    --data-urlencode 'query=sum(increase(http_server_requests_seconds_count{status=~"5.."}[10m]))' \
+    | python3 -c '
 import json, sys
 try:
     data = json.load(sys.stdin)["data"]["result"]
@@ -175,15 +188,18 @@ except Exception:
     raise SystemExit
 print(data[0]["value"][1] if data else "0")
 ')"
-    if [ -z "$five_xx" ]; then
-      bad "Prometheus 查询失败——确认 --prometheus 指向的是这个环境的 Prometheus"
-    else
-      assert_eq "近 10 分钟新增 5xx（应为 0）" "${five_xx%%.*}" "0"
-    fi
+  if [ -z "$five_xx" ]; then
+    bad "Prometheus 查询失败——确认 --prometheus 指向的是这个环境的 Prometheus"
+  else
+    assert_eq "近 10 分钟新增 5xx（应为 0）" "${five_xx%%.*}" "0"
   fi
+}
 
+# 两种模式共用的收尾：打汇总、按需写报告、按失败数给下一步
+finish_run() {
+  local label="$1"
   echo
-  echo "== 冒烟结果：断言 $((PASS + FAIL)) 条，通过 ${PASS}，失败 ${FAIL}"
+  echo "== ${label}：断言 $((PASS + FAIL)) 条，通过 ${PASS}，失败 ${FAIL}"
   if [ -n "$REPORT" ]; then
     if write_report; then
       echo "   报告：$REPORT"
@@ -197,6 +213,20 @@ print(data[0]["value"][1] if data else "0")
     return 1
   }
   return 0
+}
+
+# 回滚后自查：只看「活着吗、还在报错吗」，不下单
+run_rollback_check() {
+  SMOKE_ORDER_ID=""
+  echo "== 回滚后自查（不下单，只看健康与 5xx）"
+  echo "   目标 : $ORDER_BASE"
+  [ -n "$PROM_BASE" ] && echo "   Prom : $PROM_BASE"
+  echo
+
+  check_health "回滚后 $ORDER_BASE" "$ORDER_BASE"
+  check_no_5xx
+
+  finish_run "回滚自查结果"
 }
 
 # 把这次冒烟写成 JSON：字段固定，失败也写（排障要的就是失败那份）
@@ -275,6 +305,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/actuator/health"):
+            if mode == "down":
+                return self.send_json(503, {"status": "DOWN"})
             return self.send_json(200, {"status": "UP"})
         if self.path.startswith("/api/v1/query"):
             return self.send_json(200, {"status": "success", "data": {"resultType": "vector", "result": []}})
@@ -333,12 +365,13 @@ stop_stub() {
 
 self_check() {
   local port=18191 good_fail bad_fail good_report bad_report
+  local rb_pass_fail rb_down_fail rb_report
   local report_dir="${TMPDIR:-/tmp}/athena-smoke/selfcheck-$$"
   rm -rf "$report_dir"
   write_stub
   trap 'stop_stub' EXIT INT TERM
 
-  echo "== 自检 1/2：好桩必须全绿"
+  echo "== 自检 1/4：好桩必须全绿"
   if ! start_stub "$port" good; then
     echo "自检失败：桩没起来" >&2
     exit 1
@@ -357,7 +390,7 @@ self_check() {
   good_fail=$FAIL
   stop_stub
 
-  echo "== 自检 2/2：坏桩（下单 503）必须红"
+  echo "== 自检 2/4：坏桩（下单 503）必须红"
   start_stub "$port" bad || exit 1
   ORDER_BASE="http://127.0.0.1:$port"
   STOCK_BASE="http://127.0.0.1:$port"
@@ -374,6 +407,37 @@ self_check() {
   REPORT=""
   stop_stub
 
+  echo "== 自检 3/4：回滚后自查（好桩）必须全绿，而且不下单"
+  start_stub "$port" good || exit 1
+  ORDER_BASE="http://127.0.0.1:$port"
+  STOCK_BASE=""
+  PROM_BASE="http://127.0.0.1:$port"
+  REQUEST_NO=""
+  rb_report="$report_dir/rollback-check.json"
+  REPORT="$rb_report"
+  PASS=0
+  FAIL=0
+  RESULT_KIND=()
+  RESULT_TEXT=()
+  run_rollback_check >/dev/null
+  rb_pass_fail=$FAIL
+  stop_stub
+
+  echo "== 自检 4/4：回滚后自查（健康 DOWN 的桩）必须红"
+  start_stub "$port" down || exit 1
+  ORDER_BASE="http://127.0.0.1:$port"
+  STOCK_BASE=""
+  PROM_BASE=""
+  REQUEST_NO=""
+  REPORT=""
+  PASS=0
+  FAIL=0
+  RESULT_KIND=()
+  RESULT_TEXT=()
+  run_rollback_check >/dev/null
+  rb_down_fail=$FAIL
+  stop_stub
+
   PASS=0
   FAIL=0
   assert_eq "好桩失败条数" "$good_fail" "0"
@@ -384,6 +448,11 @@ self_check() {
   assert_eq "好桩报告 ok/failed/orderId" "$good_ok" "True/0/1001"
   bad_ok="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s/%s" % (d["ok"], d["assertions"]["failed"] >= 1))' "$bad_report" 2>/dev/null)"
   assert_eq "坏桩报告 ok/有失败" "$bad_ok" "False/True"
+  assert_eq "回滚自查（好桩）失败条数" "$rb_pass_fail" "0"
+  assert_eq "回滚自查（好桩）报告 ok/断言数/orderId" \
+    "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print("%s/%s/%s" % (d["ok"], d["assertions"]["passed"], d["orderId"]))' "$rb_report" 2>/dev/null)" \
+    "True/2/"
+  if [ "${rb_down_fail:-0}" -ge 1 ]; then ok "回滚自查（DOWN 桩）失败条数 = ${rb_down_fail}（>= 1）"; else bad "健康 DOWN 却没红，说明自查没生效"; fi
   rm -rf "$report_dir"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
   [ "$FAIL" -eq 0 ]
@@ -394,5 +463,8 @@ if [ "$SELF_CHECK" -eq 1 ]; then
   exit $?
 fi
 
-run_smoke
-exit $?
+case "$MODE" in
+  rollback_check) run_rollback_check; rc=$? ;;
+  *) run_smoke; rc=$? ;;
+esac
+exit $rc

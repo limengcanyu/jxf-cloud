@@ -12,14 +12,19 @@
 #       [--skip-rollout] [--skip-silence] [--dry-run]
 #   ./scripts/release.sh --application order-service --rollback [--deploy athena-order] \
 #       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md] \
-#       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085]
+#       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085] \
+#       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check]
 #   ./scripts/release.sh --self-check        # 用假实现把四种剧本跑一遍（不需要集群）
 #
 # 失败口径（写死，不靠人记）：
 #   静默建不上 / 滚动重启失败 → 先撤静默再退出 1（还没动或已回滚，不需要留静默）；
 #   冒烟失败 → **保留静默**，打印回滚命令，回滚完再手动 `silence.sh stop`。
 # --rollback 是「收尾」动作，专给告警 AthenaReleaseRollbackOverdue 用：
-#   rollout undo → rollout status → 撤静默，一条命令；rollout undo 或就绪失败时**保留静默**退出 1。
+#   rollout undo → rollout status → 回滚后自查 → 撤静默，一条命令；
+#   rollout undo 或就绪失败时**保留静默**退出 1。
+#   回滚后自查 = smoke.sh --rollback-check：只验目标服务健康 UP、近 10 分钟无新增 5xx，**不下单**
+#   （回滚后跑的是旧版本，旧报文未必兼容，拿整条冒烟当自查会误判）。配了 --order 才跑；
+#   自查失败照样撤静默（让告警继续响）、回滚单写「自查未通过」并退出 1——回滚已执行，这个结论不变。
 #   配了 --alert-url 还会 POST /release/rollback 落一条 kind=rollback 的记录（刷新回滚 Gauge，
 #   让「红了 30 分钟没人管」那条告警停），上传失败只打 [warn]，不影响回滚结论。
 #
@@ -54,6 +59,7 @@ REPORT=""
 ALERT_URL="${ALERT_SERVICE_URL:-}"
 SKIP_ROLLOUT=0
 SKIP_SILENCE=0
+SKIP_CHECK=0
 DRY_RUN=0
 SELF_CHECK=0
 SILENCED=0
@@ -62,6 +68,7 @@ ROLLED_BACK_TO=""
 TICKET=""
 TICKET_TITLE="发布单"
 SILENCE_STATE="未启用"
+CHECK_FAILED=0
 UPLOAD_STATE="没配 --alert-url（报告只在本地）"
 STEP_NAMES=()
 STEP_SECS=()
@@ -96,6 +103,7 @@ while [ $# -gt 0 ]; do
     --rollback) ROLLBACK=1; shift ;;
     --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
+    --skip-check) SKIP_CHECK=1; shift ;;
     --skip-silence) SKIP_SILENCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --self-check) SELF_CHECK=1; shift ;;
@@ -413,7 +421,7 @@ run_rollback() {
   step "回滚 ${APPLICATION}（deploy=${DEPLOY}，ns=${NAMESPACE}，超时 ${TIMEOUT}）"
   [ "$DRY_RUN" -eq 1 ] && echo "   [dry-run] 只打印将执行的命令，不动集群"
 
-  begin_step "1/3 rollout undo"
+  begin_step "1/4 rollout undo"
   if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout undo "deployment/$DEPLOY"; then
     end_step "失败"
     SILENCE_STATE="保留中（回滚没成功，静默不动）"
@@ -425,7 +433,7 @@ run_rollback() {
   fi
   end_step "成功"
 
-  begin_step "2/3 等回滚就绪"
+  begin_step "2/4 等回滚就绪"
   if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout status "deployment/$DEPLOY" --timeout="$TIMEOUT"; then
     end_step "失败"
     SILENCE_STATE="保留中（回滚未就绪）"
@@ -438,7 +446,36 @@ run_rollback() {
   fi
   end_step "成功"
 
-  step "3/3 撤静默 $APPLICATION"
+  begin_step "3/4 回滚后自查"
+  local check_state="跳过（没配 --order）" check_args=()
+  if [ -z "$ORDER_BASE" ]; then
+    echo "   [skip] 没配 --order，跳过回滚后自查；想验一下就补上：--order http://<该服务地址>"
+    end_step "$check_state"
+  elif [ "$SKIP_CHECK" -eq 1 ]; then
+    check_state="跳过（--skip-check）"
+    echo "   [skip] 按 --skip-check 跳过回滚后自查"
+    end_step "$check_state"
+  else
+    check_args=(--rollback-check --order "$ORDER_BASE")
+    [ -n "$PROM_BASE" ] && check_args+=(--prometheus "$PROM_BASE")
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "   [dry-run] $SMOKE_CMD ${check_args[*]}"
+      check_state="跳过（dry-run）"
+      end_step "$check_state"
+    elif do_cmd "$SMOKE_CMD" "${check_args[@]}"; then
+      check_state="通过"
+      end_step "通过"
+    else
+      check_state="未通过"
+      CHECK_FAILED=1
+      end_step "未通过"
+      echo "   回滚后自查未通过：旧版本起来了但还在报错（或健康不 UP）。" >&2
+      echo "   看该服务的 /actuator/health、启动日志与「athena 运行时」看板的 5xx；必要时换个历史版本：" >&2
+      echo "     $KUBECTL -n $NAMESPACE rollout history deployment/$DEPLOY" >&2
+    fi
+  fi
+
+  step "4/4 撤静默 $APPLICATION"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $SILENCE_CMD stop $APPLICATION"
     end_step "跳过（dry-run）"
@@ -447,7 +484,7 @@ run_rollback() {
     echo "== 回滚完成（dry-run，未执行任何命令）"
     return 0
   fi
-  begin_step "3/3 撤静默"
+  begin_step "4/4 撤静默"
   if ! do_cmd "$SILENCE_CMD" stop "$APPLICATION"; then
     end_step "失败"
     SILENCE_STATE="撤静默失败"
@@ -457,10 +494,20 @@ run_rollback() {
   end_step "成功"
   SILENCE_STATE="已解除"
   upload_rollback
-  echo "== 回滚完成：$DEPLOY 已回到上一个版本、静默已解除"
+  if [ "$CHECK_FAILED" -eq 1 ]; then
+    echo "== 回滚已执行：$DEPLOY 已回到上一个版本、静默已解除，但**回滚后自查未通过**"
+    echo "   静默已解，所以告警会继续响——这正是想要的：旧版本仍不健康就别让它安静"
+    write_ticket "回滚完成但自查未通过" "回滚已执行、静默已解除，但回滚后自查未通过（健康不 UP 或近 10 分钟仍有 5xx）：旧版本可能本身也有问题，或依赖没恢复。看：
+     curl -s $ORDER_BASE/actuator/health
+     $KUBECTL -n $NAMESPACE get pods
+     $KUBECTL -n $NAMESPACE rollout history deployment/$DEPLOY
+   处理完再跑一次自查：$SMOKE_CMD --rollback-check --order $ORDER_BASE"
+    return 1
+  fi
+  echo "== 回滚完成：$DEPLOY 已回到上一个版本、静默已解除（自查：${check_state}）"
   echo "   收尾提醒：回滚记录会让 AthenaReleaseRollbackOverdue 停，但 smoke_ok 仍是 0，"
   echo "             AthenaReleaseSmokeFailed 会一直响，直到再发一版通过的为止"
-  write_ticket "回滚完成" "回滚完成、静默已解除。回滚记录已上报的，AthenaReleaseRollbackOverdue 会停；但 **smoke_ok 仍是 0**，AthenaReleaseSmokeFailed 继续响，得再发一版通过的才消。"
+  write_ticket "回滚完成" "回滚完成、静默已解除（回滚后自查：${check_state}）。回滚记录已上报的，AthenaReleaseRollbackOverdue 会停；但 **smoke_ok 仍是 0**，AthenaReleaseSmokeFailed 继续响，得再发一版通过的才消。"
 }
 
 # ---- 自检：假实现 + 四种剧本 ----
@@ -529,7 +576,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/5：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/6：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -572,7 +619,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/5：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/6：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -592,7 +639,7 @@ FAKE
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
 
-  echo "== 自检 3/5：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/6：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -616,28 +663,60 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/5：--rollback（undo → status → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/6：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
-  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" CURL="$fakes/curl" FAKE_LOG="$log_d" \
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d" \
     "$0" --application order-service --rollback --ticket "$tmp/ticket-d.md" \
+    --order http://127.0.0.1:1 --prometheus http://127.0.0.1:19090 \
     --rolled-back-to 41 --alert-url http://127.0.0.1:18085 \
     >"$tmp/d.out" 2>&1 || code=$?
   assert_eq "回滚退出码" "$code" "0"
   assert_contains "回滚先 rollout undo" "$log_d" "rollout undo deployment/athena-order"
   assert_contains "回滚后等 rollout status" "$log_d" "rollout status deployment/athena-order"
   assert_eq "回滚不新建静默" "$(grep -c 'silence start' "$log_d")" "0"
+  assert_contains "回滚后跑了自查（带 --rollback-check）" "$log_d" \
+    "smoke --rollback-check --order http://127.0.0.1:1 --prometheus http://127.0.0.1:19090"
   assert_contains "回滚完撤静默" "$log_d" "silence stop order-service"
   assert_contains "回滚单结论=回滚完成" "$tmp/ticket-d.md" "结论：回滚完成"
+  assert_contains "回滚单记了自查结果" "$tmp/ticket-d.md" "回滚后自查：通过"
   assert_contains "回滚记录 POST 到 /release/rollback" "$log_d" \
     "/release/rollback?application=order-service"
   assert_contains "回滚记录带上目标版本" "$log_d" "rolledBackTo=41"
   assert_contains "回滚记录带上回滚单路径" "$log_d" "ticketPath="
   assert_eq "回滚不传冒烟报告" "$(grep -c '/release/report' "$log_d")" "0"
   assert_contains "回滚单记了上传回执" "$tmp/ticket-d.md" "已进监控"
+  local l_undo l_status l_check l_stop l_curl2
+  l_undo="$(grep -n "rollout undo" "$log_d" | head -1 | cut -d: -f1)"
+  l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
+  l_check="$(grep -n "^smoke --rollback-check" "$log_d" | head -1 | cut -d: -f1)"
+  l_stop="$(grep -n "silence stop" "$log_d" | head -1 | cut -d: -f1)"
+  l_curl2="$(grep -n "^curl " "$log_d" | head -1 | cut -d: -f1)"
+  if [ -n "$l_undo" ] && [ -n "$l_status" ] && [ -n "$l_check" ] && [ -n "$l_stop" ] && [ -n "$l_curl2" ] \
+    && [ "$l_undo" -lt "$l_status" ] && [ "$l_status" -lt "$l_check" ] \
+    && [ "$l_check" -lt "$l_stop" ] && [ "$l_stop" -lt "$l_curl2" ]; then
+    echo "   [ok] 回滚顺序正确（undo→status→自查→撤静默→上报）"; PASS=$((PASS + 1))
+  else
+    echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=$l_stop curl=$l_curl2）"; FAIL=$((FAIL + 1))
+  fi
 
-  echo "== 自检 5/5：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 5/6：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  log_f="$tmp/f.log"
+  : > "$log_f"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_f" FAKE_SMOKE_EXIT=1 \
+    "$0" --application order-service --rollback --ticket "$tmp/ticket-f.md" \
+    --order http://127.0.0.1:1 --alert-url http://127.0.0.1:18085 \
+    >"$tmp/f.out" 2>&1 || code=$?
+  assert_eq "自查失败退出码" "$code" "1"
+  assert_contains "自查失败仍撤静默（让告警继续响）" "$log_f" "silence stop order-service"
+  assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
+  assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
+
+  echo "== 自检 6/6：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -647,6 +726,7 @@ FAKE
     >"$tmp/e.out" 2>&1 || code=$?
   assert_eq "回滚失败退出码" "$code" "1"
   assert_eq "回滚失败不撤静默" "$(grep -c 'silence stop' "$log_e")" "0"
+  assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
   rm -rf "$tmp"
