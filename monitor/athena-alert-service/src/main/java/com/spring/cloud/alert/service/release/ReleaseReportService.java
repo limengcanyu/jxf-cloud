@@ -9,8 +9,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 /**
@@ -32,6 +35,12 @@ public class ReleaseReportService {
 
     /** 时间窗上限 30 天：表只追加不清理，再往前翻就是拿在线接口当归档查询。 */
     static final int MAX_HISTORY_SINCE_HOURS = 720;
+
+    /** 统计默认看 7 天：一次迭代的典型长度，够看出「这周发版顺不顺」。 */
+    static final int DEFAULT_STATS_DAYS = 7;
+
+    /** 统计窗口上限 30 天，和 /release/history 的 sinceHours 上限同一条线。 */
+    static final int MAX_STATS_DAYS = 30;
 
     /** 发布单路径只存指针，512 字符足够放下构建机上的绝对路径。 */
     static final int MAX_TICKET_PATH_LENGTH = 512;
@@ -146,6 +155,54 @@ public class ReleaseReportService {
             requireApplication(app);
         }
         return repository.findHistory(app, optionalKind(kind), cutoff(sinceHours), clamp(limit));
+    }
+
+    /**
+     * 一段时间的发布统计：按服务给出「发了几次 / 红了几次 / 撤了几次 / 成功率 / 最后一条什么性质」。
+     * <p>
+     * 次数走一条聚合语句、「最后一条」走一条明细语句，在内存里按服务名合并——
+     * 都比把它们塞进一条带窗口函数或相关子查询的 SQL 好读；记录量是「每次发布一行」，不是业务流水。
+     *
+     * @param application 为空取所有服务
+     * @param days        窗口天数，默认 {@value #DEFAULT_STATS_DAYS}、上限 {@value #MAX_STATS_DAYS}；
+     *                    非正数按默认值处理
+     */
+    public List<ReleaseStatsItem> stats(String application, Integer days) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        List<ReleaseStatsItem> counts = repository.countByApplication(app, since);
+        Map<String, ReleaseRecord> latest = new HashMap<>(counts.size() * 2);
+        for (ReleaseRecord record : repository.findLatestInWindow(app, since)) {
+            latest.putIfAbsent(record.application(), record);
+        }
+        List<ReleaseStatsItem> rows = new ArrayList<>(counts.size());
+        for (ReleaseStatsItem count : counts) {
+            ReleaseRecord last = latest.get(count.application());
+            rows.add(new ReleaseStatsItem(count.application(), count.releases(), count.failed(),
+                    count.rollbacks(), successRate(count.releases(), count.failed()),
+                    last == null ? null : last.finishedAt(),
+                    last == null || last.ok(),
+                    last == null ? null : last.kind()));
+        }
+        return rows;
+    }
+
+    static int clampDays(Integer days) {
+        if (days == null || days <= 0) {
+            return DEFAULT_STATS_DAYS;
+        }
+        return Math.min(days, MAX_STATS_DAYS);
+    }
+
+    /** 成功率只给两位小数：再精确也只是「大概顺不顺」的读数。没有发布时为 0，不是 1。 */
+    static double successRate(int releases, int failed) {
+        if (releases <= 0) {
+            return 0.0d;
+        }
+        return Math.round((releases - failed) * 100.0d / releases) / 100.0d;
     }
 
     static int clamp(Integer limit) {

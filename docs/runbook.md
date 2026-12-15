@@ -476,6 +476,9 @@ curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m j
 # 只要回滚单 / 只看最近 24 小时（kind=release|rollback，sinceHours 上限 720）
 curl -s "$BASE/release/history?application=order-service&kind=rollback&sinceHours=24" | python3 -m json.tool
 
+# 这周每个服务发版顺不顺（次数 / 失败 / 回滚 / 成功率 / 最后一条性质；days 默认 7、上限 30）
+curl -s "$BASE/release/stats?days=7" | python3 -m json.tool
+
 # 回滚收尾也落一条记录（kind=rollback），release.sh --rollback 会自动调用；手工补记录用这条
 curl -s -X POST -H 'Content-Type: application/json' \
   "$BASE/release/rollback?application=order-service&rolledBackTo=41&ticketPath=logs/rollback-order-service.md" | python3 -m json.tool
@@ -486,6 +489,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `reportJson` 只有 `{"kind":"rollback","rolledBackTo":"41"}`。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
 `/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。
 `data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`/release/last` 的 `data.reportJson` 里能逐条看断言。
+`/release/stats` 按服务给出窗口内的 `releases` / `failed` / `rollbacks` / `successRate`
+（两位小数；一次没发时是 0 不是 1）与最后一条的 `lastKind` / `lastOk` / `lastFinishedAt`，
+复盘「这周谁最不稳」不用翻 history 自己数（见 [发布统计](design/release-stats.md)）。
 `/release/history` 还接受 `kind`（`release`/`rollback`，大小写不敏感，拼错 400）与 `sinceHours`
 （最近 N 小时，`<=0` 不限、上限 720）：复盘「这个服务撤过几次」「这周发过几次」直接带条件查，
 别把一页捞出来自己筛（见 [发布记录的过滤](design/release-history-filter.md)）。

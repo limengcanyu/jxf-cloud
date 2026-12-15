@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 发布记录四个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次与历史。
+ * 发布记录五个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史与统计。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
 @RestController
@@ -49,6 +49,16 @@ public class ReleaseReportController {
                           @RequestParam(value = "sinceHours", required = false) Integer sinceHours) {
         try {
             return success(service.history(application, limit, kind, sinceHours));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    @GetMapping(path = "/release/stats")
+    public Result stats(@RequestParam(value = "application", required = false) String application,
+                        @RequestParam(value = "days", required = false) Integer days) {
+        try {
+            return success(service.stats(application, days));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

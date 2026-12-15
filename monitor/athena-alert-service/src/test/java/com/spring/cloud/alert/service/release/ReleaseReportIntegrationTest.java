@@ -282,6 +282,42 @@ class ReleaseReportIntegrationTest {
         assertEquals(0, count("SELECT COUNT(*) FROM release_record"));
     }
 
+    @Test
+    @DisplayName("/release/stats：次数/失败/回滚/成功率/最后一条，窗口外的记录不算")
+    void statsAggregatesWindow() {
+        postReport("order-service", report(true, 11, 0, "1001",
+                Instant.now().minus(Duration.ofHours(2)).toString()));
+        postReport("order-service", report(false, 9, 2, "",
+                Instant.now().minus(Duration.ofHours(1)).toString()));
+        postRollback("order-service", null, "41");
+        postReport("point-service", report(true, 4, 0, "",
+                Instant.now().minus(Duration.ofHours(1)).toString()));
+        // 窗口外：7 天前那次不该进统计
+        postReport("order-service", report(true, 11, 0, "9001",
+                Instant.now().minus(Duration.ofDays(9)).toString()));
+
+        String stats = get("/release/stats?days=1");
+        assertTrue(stats.contains("\"code\":\"0\""), stats);
+        assertTrue(stats.contains("\"application\":\"order-service\""), stats);
+        assertTrue(stats.indexOf("order-service") < stats.indexOf("point-service"), "按服务名排序：" + stats);
+
+        String order = stats.substring(stats.indexOf("order-service"));
+        assertTrue(order.contains("\"releases\":2"), "1 天内 2 次发布（9 天前那次不算）：" + order);
+        assertTrue(order.contains("\"failed\":1"), order);
+        assertTrue(order.contains("\"rollbacks\":1"), order);
+        assertTrue(order.contains("\"successRate\":0.5"), order);
+        assertTrue(order.contains("\"lastKind\":\"rollback\""), "最后一条是回滚单：" + order);
+
+        String only = get("/release/stats?application=point-service&days=1");
+        assertEquals(1, occurrences(only, "\"application\":"), only);
+        assertTrue(only.contains("\"releases\":1") && only.contains("\"successRate\":1.0"), only);
+
+        String empty = get("/release/stats?application=no-such-service");
+        assertTrue(empty.contains("\"data\":[]"), "没有记录是空数组不是 404：" + empty);
+
+        assertTrue(get("/release/stats?application=order service").contains("\"code\":\"400\""));
+    }
+
     private String postReport(String application, String json) {
         return postReport(application, null, json);
     }

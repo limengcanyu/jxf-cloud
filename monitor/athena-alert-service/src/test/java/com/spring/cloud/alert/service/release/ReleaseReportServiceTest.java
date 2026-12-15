@@ -155,6 +155,83 @@ class ReleaseReportServiceTest {
         assertEquals("logs/release-order-service.md", captor.getValue().ticketPath());
     }
 
+    @Test
+    @DisplayName("统计：次数与「最后一条」按服务合并，成功率两位小数，回滚最后一条也算好")
+    void mergesCountsWithLatest() {
+        ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0.0d, null, true, null);
+        when(repository.countByApplication(any(), any())).thenReturn(List.of(twiceOneFailed));
+        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of(
+                new ReleaseRecord("order-service", ReleaseRecord.KIND_ROLLBACK, null,
+                        Instant.parse("2026-12-14T03:00:00Z"), true, null, null, 0, 0, null,
+                        Instant.parse("2026-12-14T03:00:01Z")),
+                new ReleaseRecord("order-service", ReleaseRecord.KIND_RELEASE, null,
+                        Instant.parse("2026-12-14T02:00:00Z"), false, null, null, 0, 8, null,
+                        Instant.parse("2026-12-14T02:00:01Z"))));
+
+        List<ReleaseStatsItem> rows = service.stats("order-service", 7);
+
+        assertEquals(1, rows.size());
+        ReleaseStatsItem row = rows.get(0);
+        assertEquals(3, row.releases());
+        assertEquals(1, row.failed());
+        assertEquals(1, row.rollbacks());
+        assertEquals(0.67d, row.successRate(), "3 次发布 1 次失败 = 0.67");
+        assertEquals(ReleaseRecord.KIND_ROLLBACK, row.lastKind(), "最后一条是回滚");
+        assertTrue(row.lastOk(), "回滚记录算「好」：它表示已经撤了");
+        assertEquals(Instant.parse("2026-12-14T03:00:00Z"), row.lastFinishedAt());
+    }
+
+    @Test
+    @DisplayName("统计：没有明细时最后一条留空；没有发布时成功率是 0 不是 1")
+    void handlesEmptyDetail() {
+        when(repository.countByApplication(any(), any())).thenReturn(List.of(
+                new ReleaseStatsItem("point-service", 0, 0, 2, 0.0d, null, true, null)));
+        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
+
+        ReleaseStatsItem row = service.stats(null, 1).get(0);
+
+        assertEquals(0.0d, row.successRate());
+        assertNull(row.lastKind());
+        assertNull(row.lastFinishedAt());
+        assertTrue(row.lastOk());
+    }
+
+    @Test
+    @DisplayName("统计窗口：null/0/负数按 7 天，超上限夹到 30 天；application 照常校验")
+    void clampsStatsDays() {
+        when(repository.countByApplication(any(), any())).thenReturn(List.of());
+        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
+
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+        Instant before = Instant.now();
+        service.stats(null, null);
+        service.stats(null, 0);
+        service.stats(null, -1);
+        service.stats(null, 90);
+
+        verify(repository, times(4)).countByApplication(isNull(), captor.capture());
+        List<Instant> values = captor.getAllValues();
+        for (int i = 0; i < 3; i++) {
+            assertTrue(!values.get(i).isAfter(before.minus(Duration.ofDays(7)).plusSeconds(5))
+                            && !values.get(i).isBefore(before.minus(Duration.ofDays(7)).minusSeconds(60)),
+                    "null/0/负数都是 7 天窗：" + values.get(i));
+        }
+        assertTrue(!values.get(3).isAfter(before.minus(Duration.ofDays(30)).plusSeconds(5))
+                        && !values.get(3).isBefore(before.minus(Duration.ofDays(30)).minusSeconds(60)),
+                "超上限夹到 30 天：" + values.get(3));
+
+        assertCode("400", () -> service.stats("order service", 7));
+    }
+
+    @Test
+    @DisplayName("成功率：边界值不被浮点坑到（全成 / 全败 / 一半）")
+    void successRateEdges() {
+        assertEquals(1.0d, ReleaseReportService.successRate(4, 0));
+        assertEquals(0.0d, ReleaseReportService.successRate(4, 4));
+        assertEquals(0.5d, ReleaseReportService.successRate(2, 1));
+        assertEquals(0.0d, ReleaseReportService.successRate(0, 0), "没有发布不该算 100%");
+    }
+
     private static void assertCode(String expected, Runnable action) {
         ReleaseReportException e = assertThrows(ReleaseReportException.class, action::run);
         assertEquals(expected, e.code(), e.getMessage());

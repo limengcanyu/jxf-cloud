@@ -108,6 +108,65 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 某一类记录的条数，按服务分组、只看窗口内。回滚行不计入发布次数，所以三类分别 sum。
+     *
+     * @param application 为空表示所有服务
+     * @param since       窗口起点（含），为空不限
+     */
+    public List<ReleaseStatsItem> countByApplication(String application, Instant since) {
+        StringBuilder sql = new StringBuilder("SELECT application, "
+                + "SUM(kind = ?) AS releases, SUM(kind = ? AND smoke_ok = 0) AS failed, "
+                + "SUM(kind = ?) AS rollbacks FROM release_record");
+        List<Object> args = new ArrayList<>(5);
+        args.add(ReleaseRecord.KIND_RELEASE);
+        args.add(ReleaseRecord.KIND_RELEASE);
+        args.add(ReleaseRecord.KIND_ROLLBACK);
+        List<String> conditions = new ArrayList<>(2);
+        if (since != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        if (!conditions.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", conditions));
+        }
+        sql.append(" GROUP BY application ORDER BY application");
+        return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new ReleaseStatsItem(
+                rs.getString("application"), rs.getInt("releases"), rs.getInt("failed"),
+                rs.getInt("rollbacks"), 0.0d, null, true, null), args.toArray());
+    }
+
+    /**
+     * 窗口内每个服务最后一条记录（发布或回滚），按时间倒序取每条服务的首次出现。
+     * <p>
+     * 次数是大盘、这一条是「现在什么状态」；两条语句在服务层按 application 合并。
+     *
+     * @param application 为空表示所有服务
+     * @param since       窗口起点（含），为空不限
+     */
+    public List<ReleaseRecord> findLatestInWindow(String application, Instant since) {
+        StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
+        List<Object> args = new ArrayList<>(2);
+        List<String> conditions = new ArrayList<>(2);
+        if (since != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        if (!conditions.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", conditions));
+        }
+        sql.append(" ORDER BY finished_at DESC, id DESC");
+        return jdbcTemplate.query(sql.toString(), ROW_MAPPER, args.toArray());
+    }
+
+    /**
      * 每个服务某类记录最近一条，供进程重启后回填 Gauge。
      *
      * @param kind 记录类型：发布与回滚各有各的 Gauge，不能混着回填
