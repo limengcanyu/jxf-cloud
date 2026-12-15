@@ -395,6 +395,12 @@ if errors:
     sys.exit(1)
 print("[runbook] OK")
 PYRUNBOOK
+  # 文档里的数字对账：`告警 N 条`、`curl 示例 N 条` 这类写死的计数必须等于仓库里的真实数，
+  # 否则手册越改越准、文档越读越假。句式变了就不管（不猜意图），所以只认固定写法。
+  if ! python3 "$ROOT_DIR/scripts/check_doc_numbers.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_doc_numbers.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_alertmanager() {
