@@ -6,9 +6,11 @@ import com.alibaba.fastjson2.JSONObject;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.List;
+import java.util.Locale;
 import java.util.regex.Pattern;
 
 /**
@@ -27,6 +29,9 @@ public class ReleaseReportService {
 
     /** 上限 50：再大就是拿这个接口当导出用，该去查库了。 */
     static final int MAX_HISTORY_LIMIT = 50;
+
+    /** 时间窗上限 30 天：表只追加不清理，再往前翻就是拿在线接口当归档查询。 */
+    static final int MAX_HISTORY_SINCE_HOURS = 720;
 
     /** 发布单路径只存指针，512 字符足够放下构建机上的绝对路径。 */
     static final int MAX_TICKET_PATH_LENGTH = 512;
@@ -130,13 +135,17 @@ public class ReleaseReportService {
      * @param application 为空取所有服务混排
      * @param limit       默认 {@value #DEFAULT_HISTORY_LIMIT}，上限 {@value #MAX_HISTORY_LIMIT}；
      *                    非正数按默认值处理（和 /alert/events 一致，不报错）
+     * @param kind        只看某一类：{@code release} / {@code rollback}，为空两类都要；
+     *                    拼错直接 400——静默当成「全都要」会让人以为没回滚过
+     * @param sinceHours  只看最近 N 小时（含端点），上限 {@value #MAX_HISTORY_SINCE_HOURS}；
+     *                    为空或非正数不限
      */
-    public List<ReleaseHistoryItem> history(String application, Integer limit) {
+    public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
-        return repository.findHistory(app, clamp(limit));
+        return repository.findHistory(app, optionalKind(kind), cutoff(sinceHours), clamp(limit));
     }
 
     static int clamp(Integer limit) {
@@ -144,6 +153,32 @@ public class ReleaseReportService {
             return DEFAULT_HISTORY_LIMIT;
         }
         return Math.min(limit, MAX_HISTORY_LIMIT);
+    }
+
+    /**
+     * 时间窗换算成截止时刻。非正数当作不限，超上限夹到 30 天——和 limit 一个口径：
+     * 取值超出范围是「要得太多」，夹一下继续查比直接 400 更有用。
+     */
+    static Instant cutoff(Integer sinceHours) {
+        if (sinceHours == null || sinceHours <= 0) {
+            return null;
+        }
+        return Instant.now().minus(sinceHours > MAX_HISTORY_SINCE_HOURS
+                ? Duration.ofHours(MAX_HISTORY_SINCE_HOURS)
+                : Duration.ofHours(sinceHours));
+    }
+
+    private static String optionalKind(String kind) {
+        String value = trim(kind);
+        if (value == null) {
+            return null;
+        }
+        String normalized = value.toLowerCase(Locale.ROOT);
+        if (!ReleaseRecord.KIND_RELEASE.equals(normalized) && !ReleaseRecord.KIND_ROLLBACK.equals(normalized)) {
+            throw new ReleaseReportException("400", "kind 只接受 " + ReleaseRecord.KIND_RELEASE + " 或 "
+                    + ReleaseRecord.KIND_ROLLBACK + "（不传取全部）：" + value);
+        }
+        return normalized;
     }
 
     private String requireApplication(String application) {

@@ -34,7 +34,12 @@
 
 返回体在原有字段上补 `reportJson`（报告原文，落库时那份）。看「最近一次为什么红」不用再去构建机翻 `logs/`。
 
-## 3. 实现要点
+## 3. 后续：按类型与时间窗过滤
+
+只有 `application` + `limit` 时，「这个服务撤过几次」「这周发过几次」都得靠人筛。
+后面补了两个可选条件 `kind` / `sinceHours`，见 [发布记录的过滤](release-history-filter.md)。
+
+## 4. 实现要点
 
 - 仓储加 `findHistory(application, limit)`：`ORDER BY finished_at DESC, id DESC LIMIT ?`，
   走 `idx_release_app_finished`；application 为空时走 `idx_release_finished`。
@@ -45,7 +50,7 @@
   以后给摘要加字段（比如 `durationMs`）不该连带改「最近一次」的返回结构。
 - 不加新指标、不加新告警：历史是排查用的读接口，不产生时间序列。
 
-## 4. 验收
+## 5. 验收
 
 - 单测：`clamp`（null / 0 / 负数 / 超上限）、`application` 脏值 400、历史摘要不含 `reportJson`；
 - 集成（Testcontainers MySQL + 真 HTTP）：同一服务发 3 份（1 过 2 红）→ `history` 倒序、`limit=2` 取两条、

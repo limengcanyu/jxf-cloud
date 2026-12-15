@@ -16,6 +16,8 @@ import org.testcontainers.mysql.MySQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 import java.io.IOException;
+import java.time.Duration;
+import java.time.Instant;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -214,6 +216,48 @@ class ReleaseReportIntegrationTest {
         assertEquals(1, occurrences(history, "\"kind\":\"release\""), history);
         assertTrue(history.indexOf("\"kind\":\"rollback\"") < history.indexOf("\"kind\":\"release\""),
                 "回滚最晚发生，应排在前面：" + history);
+    }
+
+    @Test
+    @DisplayName("/release/history 带 kind：只捞回滚单，复盘「这个服务撤过几次」不用自己翻")
+    void historyFiltersByKind() {
+        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postRollback("order-service", "logs/rollback-order-service.md", "41");
+
+        String rollbacks = get("/release/history?application=order-service&kind=rollback");
+        assertEquals(1, occurrences(rollbacks, "\"kind\":\"rollback\""), rollbacks);
+        assertEquals(0, occurrences(rollbacks, "\"kind\":\"release\""), "只要回滚：" + rollbacks);
+        assertTrue(rollbacks.contains("logs/rollback-order-service.md"), rollbacks);
+
+        String releases = get("/release/history?application=order-service&kind=RELEASE");
+        assertEquals(1, occurrences(releases, "\"kind\":\"release\""), releases);
+        assertEquals(0, occurrences(releases, "\"kind\":\"rollback\""), "只要发布（大小写不敏感）：" + releases);
+
+        assertTrue(get("/release/history?kind=deploy").contains("\"code\":\"400\""),
+                "kind 拼错不许静默当成全部");
+    }
+
+    @Test
+    @DisplayName("/release/history 带 sinceHours：只留窗口内的记录，非正数不限")
+    void historyFiltersByWindow() {
+        postReport("order-service", report(true, 11, 0, "1001",
+                Instant.now().minus(Duration.ofHours(6)).toString()));
+        postReport("order-service", report(false, 0, 8, "",
+                Instant.now().minus(Duration.ofMinutes(5)).toString()));
+
+        String all = get("/release/history?application=order-service");
+        assertEquals(2, occurrences(all, "\"kind\":\"release\""), all);
+
+        String recent = get("/release/history?application=order-service&sinceHours=1");
+        assertEquals(1, occurrences(recent, "\"kind\":\"release\""), "6 小时前那条该被裁掉：" + recent);
+        assertTrue(recent.contains("\"failed\":8"), "留下的应是 5 分钟前那条：" + recent);
+        assertTrue(!recent.contains("\"passed\":11"), "6 小时前那条不许出现：" + recent);
+
+        String old = get("/release/history?application=order-service&sinceHours=12");
+        assertEquals(2, occurrences(old, "\"kind\":\"release\""), old);
+
+        String unlimited = get("/release/history?application=order-service&sinceHours=0");
+        assertEquals(2, occurrences(unlimited, "\"kind\":\"release\""), "非正数当不限：" + unlimited);
     }
 
     @Test

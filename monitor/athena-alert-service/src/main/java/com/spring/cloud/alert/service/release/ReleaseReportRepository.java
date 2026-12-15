@@ -8,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -75,15 +76,35 @@ public class ReleaseReportRepository {
 
     /**
      * 历史摘要：倒序、最多 limit 条。finished_at 撞秒时用 id 兜底，顺序才稳定。
+     * <p>
+     * 三个条件都可空，只把用到的拼进 WHERE——避免「没传条件却多一个恒真且永不命中索引的 OR」。
      *
-     * @param application 为空表示所有服务混排
+     * @param application   为空表示所有服务混排
+     * @param kind          为空表示发布与回滚都要
+     * @param finishedSince 只看这个时刻之后结束的（含端点），为空不限
      */
-    public List<ReleaseHistoryItem> findHistory(String application, int limit) {
-        String order = " ORDER BY finished_at DESC, id DESC LIMIT ?";
-        return application == null
-                ? jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record" + order, HISTORY_MAPPER, limit)
-                : jdbcTemplate.query("SELECT " + COLUMNS + " FROM release_record WHERE application = ?" + order,
-                        HISTORY_MAPPER, application, limit);
+    public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit) {
+        List<String> conditions = new ArrayList<>(3);
+        List<Object> args = new ArrayList<>(4);
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        if (kind != null) {
+            conditions.add("kind = ?");
+            args.add(kind);
+        }
+        if (finishedSince != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(finishedSince));
+        }
+        StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
+        if (!conditions.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", conditions));
+        }
+        sql.append(" ORDER BY finished_at DESC, id DESC LIMIT ?");
+        args.add(limit);
+        return jdbcTemplate.query(sql.toString(), HISTORY_MAPPER, args.toArray());
     }
 
     /**

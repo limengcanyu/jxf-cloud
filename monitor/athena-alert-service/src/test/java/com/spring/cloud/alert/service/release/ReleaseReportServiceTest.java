@@ -5,6 +5,7 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
@@ -15,6 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -215,16 +220,58 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史 limit：null/0/负数按默认 10，超上限夹到 50，application 照常校验")
     void historyClampsLimit() {
-        when(repository.findHistory(any(), any(Integer.class))).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt())).thenReturn(List.of());
 
-        service.history("order-service", null);
-        service.history("order-service", 0);
-        service.history("order-service", -3);
-        service.history("order-service", 999);
+        service.history("order-service", null, null, null);
+        service.history("order-service", 0, null, null);
+        service.history("order-service", -3, null, null);
+        service.history("order-service", 999, null, null);
 
-        verify(repository, times(3)).findHistory("order-service", 10);
-        verify(repository).findHistory("order-service", 50);
+        verify(repository, times(3)).findHistory("order-service", null, null, 10);
+        verify(repository).findHistory("order-service", null, null, 50);
 
-        assertCode("400", () -> service.history("order service", 5));
+        assertCode("400", () -> service.history("order service", 5, null, null));
+    }
+
+    @Test
+    @DisplayName("历史 kind：大小写归一、空白当不传、拼错 400（不许静默当成全部）")
+    void historyNormalizesKind() {
+        when(repository.findHistory(any(), any(), any(), anyInt())).thenReturn(List.of());
+
+        service.history("order-service", 5, " ROLLBACK ", null);
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_ROLLBACK, null, 5);
+
+        service.history("order-service", 5, "Release", null);
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_RELEASE, null, 5);
+
+        service.history("order-service", 5, "  ", null);
+        verify(repository, times(1)).findHistory("order-service", null, null, 5);
+
+        assertCode("400", () -> service.history("order-service", 5, "deploy", null));
+        verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt());
+    }
+
+    @Test
+    @DisplayName("历史时间窗：非正数不限，N 小时按 N 小时算，超上限夹到 30 天")
+    void historyClampsWindow() {
+        when(repository.findHistory(any(), any(), any(), anyInt())).thenReturn(List.of());
+
+        service.history("order-service", 5, null, 0);
+        service.history("order-service", 5, null, -2);
+        verify(repository, times(2)).findHistory("order-service", null, null, 5);
+
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+        clearInvocations(repository);
+        service.history("order-service", 5, null, 48);
+        service.history("order-service", 5, null, ReleaseReportService.MAX_HISTORY_SINCE_HOURS * 10);
+        verify(repository, times(2)).findHistory(eq("order-service"), isNull(), captor.capture(), eq(5));
+
+        Instant now = Instant.now();
+        Instant twoDays = captor.getAllValues().get(0);
+        Instant capped = captor.getAllValues().get(1);
+        assertTrue(!twoDays.isAfter(now.minus(Duration.ofHours(48)).plusSeconds(5)), "48 小时窗：" + twoDays);
+        assertTrue(!twoDays.isBefore(now.minus(Duration.ofHours(48)).minusSeconds(60)), "48 小时窗：" + twoDays);
+        assertTrue(!capped.isAfter(now.minus(Duration.ofHours(ReleaseReportService.MAX_HISTORY_SINCE_HOURS))
+                .plusSeconds(5)), "超上限要夹到 30 天：" + capped);
     }
 }
