@@ -14,6 +14,7 @@
 - 普通逻辑：`@ExtendWith(MockitoExtension.class)` + `@Mock` + `@InjectMocks`。
 - 自动装配：`ApplicationContextRunner`（普通应用）或 `WebApplicationContextRunner`（Servlet 应用），配合 `AutoConfigurations.of(...)`，断言 Bean 是否存在。
 - 断言优先用 AssertJ（`assertThat`），集合、异常、Bean 断言更直观；简单值可用 JUnit `Assertions`。
+- 涉及耗时的用例：桩的延迟要和断言上限拉开距离（至少留 500ms 余量），被测路径先打一发热身再计时，别把断言贴死在超时值上——超时任务排在事件循环里，冷启动和机器负载会让它晚触发几百毫秒，贴死就变成「复跑即绿」的假红。
 
 ## 覆盖要求
 
