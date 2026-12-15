@@ -317,6 +317,12 @@ if errors:
     sys.exit(1)
 print("[monitoring] OK")
 PY
+  # 4. 发布指标闭环（代码注册 ↔ 看板 ↔ 告警规则）。单开一个脚本而不是塞进上面的 heredoc：
+  #    它要能被单独带着 --selftest 跑，自测里故意改坏看板，证明这条检查不是永远 OK 的摆设。
+  if ! python3 "$ROOT_DIR/scripts/check_metrics_consistency.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_metrics_consistency.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_runbook() {
@@ -403,7 +409,12 @@ import os
 import re
 import sys
 
-import yaml
+try:
+    import yaml
+except ImportError:  # 解析 alertmanager.yml / 规则文件要它；缺了要说清楚，而不是甩一段 traceback
+    print("[alertmanager] FAILED 这个 python3 没有 pyyaml：python3 -m pip install pyyaml（%s）"
+          % sys.executable)
+    sys.exit(1)
 
 root = sys.argv[1]
 am_dir = os.path.join(root, "deploy", "monitoring", "alertmanager")

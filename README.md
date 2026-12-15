@@ -255,7 +255,7 @@ docker compose up -d
 
 网关额外带一条 `gatewayRoutes`：路由表为空时 readiness 转 503 摘流量。进程活着但没有路由，等于把每个请求都答成 503，k8s 层面完全看不出来。它只看网关自己（路由数是否大于 0），**不探下游实例**——否则任何一个业务服务挂掉都会摘掉唯一入口。
 
-清单与整体回归用 `./scripts/verify.sh` 一条命令跑完（全量构建 + 全部用例 + 清单校验，失败只打摘要），只改清单时用 `./scripts/verify.sh --k8s-only`；细节见 `TESTING.md`。
+清单与整体回归用 `./scripts/verify.sh` 一条命令跑完（全量构建 + 全部用例 + 清单校验 + 指标闭环校验，失败只打摘要），只改清单时用 `./scripts/verify.sh --k8s-only`；细节见 `TESTING.md`。指标闭环可以单独跑：`python3 scripts/check_metrics_consistency.py --root .`（带 `--selftest` 会自测这条检查本身，见 [发布指标闭环](docs/design/release-metrics-consistency.md)）。
 
 $(statefulset name)-$(ordinal)
 
