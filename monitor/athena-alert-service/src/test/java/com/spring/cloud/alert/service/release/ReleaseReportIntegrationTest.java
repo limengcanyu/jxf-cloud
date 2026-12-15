@@ -318,6 +318,65 @@ class ReleaseReportIntegrationTest {
         assertTrue(get("/release/stats?application=order service").contains("\"code\":\"400\""));
     }
 
+    @Test
+    @DisplayName("留存视图与清理：预演不动库，confirm=true 只删超期行，每个服务的最新一条钉住不删")
+    void retentionAndCleanup() {
+        Instant fresh = Instant.now().minus(Duration.ofHours(1));
+        Instant old = Instant.now().minus(Duration.ofDays(100));
+        postReport("order-service", report(true, 11, 0, "1001", old.toString()));
+        postReport("order-service", report(true, 11, 0, "1002", fresh.toString()));
+        postReport("point-service", report(true, 4, 0, "", old.toString()));
+        postReport("point-service", report(true, 4, 0, "", fresh.toString()));
+        // 只有老数据的服务：最新一条同样超期，清理时必须留下它
+        postReport("legacy-service", report(true, 3, 0, "", old.toString()));
+
+        String view = get("/release/retention?olderThanDays=90");
+        assertTrue(view.contains("\"code\":\"0\""), view);
+        assertTrue(view.contains("\"total\":5"), "5 行总量：" + view);
+        assertTrue(view.contains("\"older\":3"), "3 行超过 90 天：" + view);
+        assertTrue(view.contains("\"wouldDelete\":2"), "legacy 那行被钉住，扣掉后只剩 2 行可删：" + view);
+        assertTrue(view.contains("\"pinned\":1"), view);
+        assertTrue(view.contains("\"application\":\"legacy-service\"") && view.contains("\"pinned\":true"), view);
+
+        String scoped = get("/release/retention?application=legacy-service&olderThanDays=90");
+        assertTrue(scoped.contains("\"total\":1") && scoped.contains("\"wouldDelete\":0"), scoped);
+
+        String preview = postNoBody("/release/retention/cleanup?olderThanDays=90");
+        assertTrue(preview.contains("\"dryRun\":true"), preview);
+        assertTrue(preview.contains("\"wouldDelete\":2"), preview);
+        assertTrue(preview.contains("\"deleted\":0"), preview);
+        assertEquals(5, count("SELECT COUNT(*) FROM release_record"), "预演一行都不许动");
+
+        String done = postNoBody("/release/retention/cleanup?olderThanDays=90&confirm=true");
+        assertTrue(done.contains("\"dryRun\":false"), done);
+        assertTrue(done.contains("\"deleted\":2"), "只有两条超期行可删：" + done);
+        assertEquals(3, count("SELECT COUNT(*) FROM release_record"));
+        assertEquals(1, count("SELECT COUNT(*) FROM release_record WHERE application = 'legacy-service'"),
+                "只有老数据的服务也要留最后一条");
+        // 留下的那一条正是被钉住的旧行：全库只剩 1 行超期数据，且属于 legacy-service
+        assertEquals(1, count("SELECT COUNT(*) FROM release_record WHERE finished_at < NOW() - INTERVAL 90 DAY"),
+                "超期行只该剩被钉住的那一条");
+        assertEquals(1, count("SELECT COUNT(*) FROM release_record WHERE application = 'legacy-service' "
+                + "AND finished_at < NOW() - INTERVAL 90 DAY"), "被钉住的必须是它自己那条旧行");
+        assertEquals(2, count("SELECT COUNT(*) FROM release_record WHERE finished_at >= NOW() - INTERVAL 90 DAY"),
+                "两个服务的近期记录都还在");
+
+        // 再跑一次：没有可删的了，deleted=0 而不是报错
+        assertTrue(postNoBody("/release/retention/cleanup?olderThanDays=90&confirm=true")
+                .contains("\"deleted\":0"));
+
+        assertTrue(get("/release/retention?olderThanDays=7").contains("\"code\":\"400\""), "低于 30 天必须拒绝");
+        assertTrue(postNoBody("/release/retention/cleanup?olderThanDays=7").contains("\"code\":\"400\""));
+        assertTrue(get("/release/retention?application=order service").contains("\"code\":\"400\""));
+    }
+
+    private String postNoBody(String path) {
+        return RestClient.create()
+                .post().uri("http://127.0.0.1:" + port + path)
+                .retrieve()
+                .body(String.class);
+    }
+
     private String postReport(String application, String json) {
         return postReport(application, null, json);
     }

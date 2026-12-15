@@ -3,6 +3,7 @@ package com.spring.cloud.alert.service.release;
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONException;
 import com.alibaba.fastjson2.JSONObject;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -19,6 +20,7 @@ import java.util.regex.Pattern;
 /**
  * 发布记录：接收冒烟报告、校验、落库、回写指标；给面板与交接提供「最近一次发布」。
  */
+@Slf4j
 @Service
 public class ReleaseReportService {
 
@@ -41,6 +43,15 @@ public class ReleaseReportService {
 
     /** 统计窗口上限 30 天，和 /release/history 的 sinceHours 上限同一条线。 */
     static final int MAX_STATS_DAYS = 30;
+
+    /** 清理默认看 90 天：历史与统计的窗口都封在 30 天，再往前就是纯占空间的数据。 */
+    static final int DEFAULT_RETENTION_DAYS = 90;
+
+    /** 保留下限 30 天：参数取小了就是「删掉上个迭代的证据」，宁可直接 400 让人重敲。 */
+    static final int MIN_RETENTION_DAYS = 30;
+
+    /** 上限 10 年：再往大没有意义，夹一下比报错更有用。 */
+    static final int MAX_RETENTION_DAYS = 3650;
 
     /** 发布单路径只存指针，512 字符足够放下构建机上的绝对路径。 */
     static final int MAX_TICKET_PATH_LENGTH = 512;
@@ -188,6 +199,101 @@ public class ReleaseReportService {
                     last == null ? null : last.kind()));
         }
         return rows;
+    }
+
+    /**
+     * 容量视图：每个服务多少行、超期多少行、真删会少多少。
+     * <p>
+     * 只读、不写库——「不自动清理」的决定不变，这里只提供拍板要看的那几个数。
+     *
+     * @param application   为空取所有服务
+     * @param olderThanDays 超期天数，默认 {@value #DEFAULT_RETENTION_DAYS}、下限 {@value #MIN_RETENTION_DAYS}、
+     *                      上限 {@value #MAX_RETENTION_DAYS}
+     */
+    public ReleaseRetentionSummary retention(String application, Integer olderThanDays) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        int days = retentionDays(olderThanDays);
+        Instant cutoff = Instant.now().minus(Duration.ofDays(days));
+        List<ReleaseRetentionItem> items = plan(repository.summarize(app, cutoff), cutoff);
+        int total = 0;
+        int older = 0;
+        int wouldDelete = 0;
+        int pinned = 0;
+        Instant oldest = null;
+        Instant newest = null;
+        for (ReleaseRetentionItem item : items) {
+            total += item.total();
+            older += item.older();
+            wouldDelete += item.wouldDelete();
+            pinned += item.pinned() ? 1 : 0;
+            if (item.oldestFinishedAt() != null && (oldest == null || item.oldestFinishedAt().isBefore(oldest))) {
+                oldest = item.oldestFinishedAt();
+            }
+            if (item.newestFinishedAt() != null && (newest == null || item.newestFinishedAt().isAfter(newest))) {
+                newest = item.newestFinishedAt();
+            }
+        }
+        return new ReleaseRetentionSummary(days, cutoff, total, older, wouldDelete, pinned, oldest, newest, items);
+    }
+
+    /**
+     * 清理超期记录：默认只预演，{@code confirm=true} 才真删。
+     * <p>
+     * 预演与真删共用同一份读数，所以预演给出的 {@code wouldDelete} 就是真删会消失的行数；
+     * 真正的删除量仍以 JDBC 影响行数为准——预演到真删之间可能又推进来一条。
+     *
+     * @param application   为空清所有服务
+     * @param olderThanDays 超期天数，口径同 {@link #retention(String, Integer)}
+     * @param confirm       false 只预演；true 真删
+     */
+    public ReleaseRetentionCleanup cleanup(String application, Integer olderThanDays, boolean confirm) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        int days = retentionDays(olderThanDays);
+        Instant cutoff = Instant.now().minus(Duration.ofDays(days));
+        List<ReleaseRetentionItem> items = plan(repository.summarize(app, cutoff), cutoff);
+        int wouldDelete = items.stream().mapToInt(ReleaseRetentionItem::wouldDelete).sum();
+        if (!confirm) {
+            return new ReleaseRetentionCleanup(true, days, cutoff, wouldDelete, 0, items);
+        }
+        int deleted = repository.deleteOlderThan(app, cutoff);
+        log.warn("清理发布记录：olderThanDays={}、application={}、wouldDelete={}、deleted={}、cutoff={}",
+                days, app == null ? "*" : app, wouldDelete, deleted, cutoff);
+        return new ReleaseRetentionCleanup(false, days, cutoff, wouldDelete, deleted, items);
+    }
+
+    /**
+     * 把仓储读数补齐成「清理计划」：最新一条也超期的服务标 {@code pinned}，且那一行不计入待删。
+     * <p>
+     * 留最新一条不是洁癖：{@code /release/last} 和重启后回填三个 Gauge 都只认它，
+     * 删空会让接口变 404、指标凭空消失。
+     */
+    private static List<ReleaseRetentionItem> plan(List<ReleaseRetentionItem> rows, Instant cutoff) {
+        List<ReleaseRetentionItem> items = new ArrayList<>(rows.size());
+        for (ReleaseRetentionItem row : rows) {
+            boolean pinned = row.newestFinishedAt() != null && row.newestFinishedAt().isBefore(cutoff);
+            int wouldDelete = pinned ? Math.max(0, row.total() - 1) : row.older();
+            items.add(new ReleaseRetentionItem(row.application(), row.total(), row.older(), wouldDelete,
+                    row.oldestFinishedAt(), row.newestFinishedAt(), pinned));
+        }
+        return items;
+    }
+
+    /** 留存天数：不传取默认；小于下限直接 400（这是删除的手，不能默默按默认值走）；超上限夹断。 */
+    static int retentionDays(Integer olderThanDays) {
+        if (olderThanDays == null) {
+            return DEFAULT_RETENTION_DAYS;
+        }
+        if (olderThanDays <= 0 || olderThanDays < MIN_RETENTION_DAYS) {
+            throw new ReleaseReportException("400", "olderThanDays 不能小于 " + MIN_RETENTION_DAYS
+                    + " 天（这个参数直接决定删多少）：" + olderThanDays);
+        }
+        return Math.min(olderThanDays, MAX_RETENTION_DAYS);
     }
 
     static int clampDays(Integer days) {

@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 发布记录五个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史与统计。
+ * 发布记录七个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、统计、留存视图与清理。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
 @RestController
@@ -59,6 +59,29 @@ public class ReleaseReportController {
                         @RequestParam(value = "days", required = false) Integer days) {
         try {
             return success(service.stats(application, days));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    /** 只读容量视图：不看这里的数字就动手删，等于闭眼开刀。 */
+    @GetMapping(path = "/release/retention")
+    public Result retention(@RequestParam(value = "application", required = false) String application,
+                            @RequestParam(value = "olderThanDays", required = false) Integer olderThanDays) {
+        try {
+            return success(service.retention(application, olderThanDays));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    /** 清理超期记录：不传 confirm 只预演，传 confirm=true 才真删。 */
+    @PostMapping(path = "/release/retention/cleanup")
+    public Result cleanup(@RequestParam(value = "application", required = false) String application,
+                          @RequestParam(value = "olderThanDays", required = false) Integer olderThanDays,
+                          @RequestParam(value = "confirm", required = false, defaultValue = "false") boolean confirm) {
+        try {
+            return success(service.cleanup(application, olderThanDays, confirm));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

@@ -176,6 +176,49 @@ public class ReleaseReportRepository {
                 + "(SELECT MAX(id) FROM release_record WHERE kind = ? GROUP BY application)", ROW_MAPPER, kind);
     }
 
+    /**
+     * 容量读数：每个服务多少行、其中超期多少行、最老/最新一条各是哪天。
+     * <p>
+     * {@code pinned} 与 {@code wouldDelete} 不在这里算——那是「清理时留最新一条」的策略，
+     * 归服务层，SQL 只管数行。
+     *
+     * @param application 为空表示所有服务
+     * @param cutoff      超期分界：finished_at 早于它的算超期
+     */
+    public List<ReleaseRetentionItem> summarize(String application, Instant cutoff) {
+        StringBuilder sql = new StringBuilder("SELECT application, COUNT(*) AS total, "
+                + "SUM(finished_at < ?) AS older, MIN(finished_at) AS oldest, MAX(finished_at) AS newest "
+                + "FROM release_record");
+        List<Object> args = new ArrayList<>(2);
+        args.add(timestamp(cutoff));
+        if (application != null) {
+            sql.append(" WHERE application = ?");
+            args.add(application);
+        }
+        sql.append(" GROUP BY application ORDER BY application");
+        return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new ReleaseRetentionItem(
+                rs.getString("application"), rs.getInt("total"), rs.getInt("older"), 0,
+                instant(rs, "oldest"), instant(rs, "newest"), false), args.toArray());
+    }
+
+    /**
+     * 删掉超期行，但每个服务的最新一条永远留着（{@code /release/last} 与重启后回填 Gauge 都靠它）。
+     * <p>
+     * 子查询外面再套一层派生表：MySQL 不允许在 DELETE 的子查询里直接引用同一张表。
+     *
+     * @param application 为空表示所有服务
+     * @param cutoff      只删 finished_at 早于它的行
+     * @return 实际删除行数（以 JDBC 影响行数为准，不信预演那个数）
+     */
+    public int deleteOlderThan(String application, Instant cutoff) {
+        String sql = "DELETE FROM release_record WHERE finished_at < ? AND id NOT IN "
+                + "(SELECT id FROM (SELECT MAX(id) AS id FROM release_record GROUP BY application) keep)"
+                + (application == null ? "" : " AND application = ?");
+        return application == null
+                ? jdbcTemplate.update(sql, timestamp(cutoff))
+                : jdbcTemplate.update(sql, timestamp(cutoff), application);
+    }
+
     private static ReleaseRecord toRecord(ResultSet rs, int rowNum) throws SQLException {
         return new ReleaseRecord(rs.getString("application"), rs.getString("kind"), instant(rs, "started_at"),
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),

@@ -479,6 +479,13 @@ curl -s "$BASE/release/history?application=order-service&kind=rollback&sinceHour
 # 这周每个服务发版顺不顺（次数 / 失败 / 回滚 / 成功率 / 最后一条性质；days 默认 7、上限 30）
 curl -s "$BASE/release/stats?days=7" | python3 -m json.tool
 
+# 表长到什么程度了：每个服务多少行、超过 90 天的多少、真删会少多少（只读，不动数据）
+curl -s "$BASE/release/retention?olderThanDays=90" | python3 -m json.tool
+
+# 清理预演：不传 confirm 只报「会删多少」，库里一行不动；确认无误再加 &confirm=true
+curl -s -X POST -H 'Content-Type: application/json' \
+  "$BASE/release/retention/cleanup?olderThanDays=90" | python3 -m json.tool
+
 # 回滚收尾也落一条记录（kind=rollback），release.sh --rollback 会自动调用；手工补记录用这条
 curl -s -X POST -H 'Content-Type: application/json' \
   "$BASE/release/rollback?application=order-service&rolledBackTo=41&ticketPath=logs/rollback-order-service.md" | python3 -m json.tool
@@ -492,6 +499,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `/release/stats` 按服务给出窗口内的 `releases` / `failed` / `rollbacks` / `successRate`
 （两位小数；一次没发时是 0 不是 1）与最后一条的 `lastKind` / `lastOk` / `lastFinishedAt`，
 复盘「这周谁最不稳」不用翻 history 自己数（见 [发布统计](design/release-stats.md)）。
+`/release/retention` 是容量视图：`total` / `older` / `wouldDelete` / `pinned` 与每个服务一行，
+`wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
+最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，
+`confirm=true` 才真删，`olderThanDays` 低于 30 天一律 400（见 [发布记录留存](design/release-retention.md)）。
 `/release/history` 还接受 `kind`（`release`/`rollback`，大小写不敏感，拼错 400）与 `sinceHours`
 （最近 N 小时，`<=0` 不限、上限 720）：复盘「这个服务撤过几次」「这周发过几次」直接带条件查，
 别把一页捞出来自己筛（见 [发布记录的过滤](design/release-history-filter.md)）。

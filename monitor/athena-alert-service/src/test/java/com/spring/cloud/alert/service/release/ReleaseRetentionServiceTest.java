@@ -1,0 +1,167 @@
+package com.spring.cloud.alert.service.release;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 留存与清理：只读视图的口径、默认只预演、最新一条不许删、参数下限必须拦得住。
+ */
+class ReleaseRetentionServiceTest {
+
+    private ReleaseReportRepository repository;
+
+    private ReleaseReportService service;
+
+    @BeforeEach
+    void setUp() {
+        repository = mock(ReleaseReportRepository.class);
+        service = new ReleaseReportService(repository, mock(ReleaseReportMetrics.class));
+    }
+
+    @Test
+    @DisplayName("容量视图：超期行数与待删行数分开算，每个服务被留住的最新一条标 pinned")
+    void summarizesWithPinnedLatestRow() {
+        Instant now = Instant.now();
+        when(repository.summarize(isNull(), any())).thenReturn(List.of(
+                // 只有老数据：最新一条也超期，清理时要留一行，所以待删 = 5 - 1
+                new ReleaseRetentionItem("legacy-service", 5, 5, 0,
+                        now.minus(Duration.ofDays(300)), now.minus(Duration.ofDays(200)), false),
+                // 有老有新：最新一条在窗口内，不钉，待删 = 超期的那 1 行
+                new ReleaseRetentionItem("order-service", 3, 1, 0,
+                        now.minus(Duration.ofDays(120)), now.minus(Duration.ofHours(2)), false)));
+
+        ReleaseRetentionSummary summary = service.retention(null, null);
+
+        assertEquals(90, summary.olderThanDays());
+        assertEquals(8, summary.total());
+        assertEquals(6, summary.older());
+        assertEquals(5, summary.wouldDelete(), "legacy 4 + order 1；被留住的旧最新一条不算待删");
+        assertEquals(1, summary.pinned());
+        assertEquals(now.minus(Duration.ofDays(300)).getEpochSecond(), summary.oldestFinishedAt().getEpochSecond());
+        assertEquals(now.minus(Duration.ofHours(2)).getEpochSecond(), summary.newestFinishedAt().getEpochSecond());
+
+        ReleaseRetentionItem legacy = summary.applications().get(0);
+        assertTrue(legacy.pinned(), "最新一条也超期的服务要标 pinned");
+        assertEquals(4, legacy.wouldDelete());
+        ReleaseRetentionItem order = summary.applications().get(1);
+        assertFalse(order.pinned());
+        assertEquals(1, order.wouldDelete());
+    }
+
+    @Test
+    @DisplayName("截止时刻按天数换算：默认 90 天，传 30 天就用 30 天")
+    void cutoffFollowsDays() {
+        when(repository.summarize(any(), any())).thenReturn(List.of());
+
+        service.retention(null, null);
+        Instant defaultCutoff = captureCutoff();
+        long defaultDays = Duration.between(defaultCutoff, Instant.now()).toDays();
+        assertTrue(defaultDays >= 89 && defaultDays <= 90, "默认应是 90 天，实际 " + defaultDays);
+
+        service.retention("order-service", 30);
+        long days = Duration.between(captureCutoff(), Instant.now()).toDays();
+        assertTrue(days >= 29 && days <= 30, "传 30 天就该按 30 天算，实际 " + days);
+    }
+
+    @Test
+    @DisplayName("olderThanDays：不传 90、超上限夹到 3650，小于 30 一律 400")
+    void retentionDaysBoundary() {
+        assertEquals(90, ReleaseReportService.retentionDays(null));
+        assertEquals(30, ReleaseReportService.retentionDays(30));
+        assertEquals(3650, ReleaseReportService.retentionDays(99_999));
+
+        assertThrows(ReleaseReportException.class, () -> ReleaseReportService.retentionDays(29));
+        assertThrows(ReleaseReportException.class, () -> ReleaseReportService.retentionDays(0));
+        assertThrows(ReleaseReportException.class, () -> ReleaseReportService.retentionDays(-1));
+    }
+
+    @Test
+    @DisplayName("默认只预演：算出该删多少，但一行都不删")
+    void cleanupPreviewDoesNotDelete() {
+        when(repository.summarize(isNull(), any())).thenReturn(List.of(
+                new ReleaseRetentionItem("order-service", 4, 3, 0,
+                        Instant.now().minus(Duration.ofDays(200)), Instant.now().minus(Duration.ofDays(150)), false)));
+
+        ReleaseRetentionCleanup cleanup = service.cleanup(null, null, false);
+
+        assertTrue(cleanup.dryRun());
+        assertEquals(3, cleanup.wouldDelete());
+        assertEquals(0, cleanup.deleted());
+        verify(repository, never()).deleteOlderThan(any(), any());
+    }
+
+    @Test
+    @DisplayName("confirm=true 才真删，deleted 取影响行数而不是预演值")
+    void cleanupConfirmedUsesAffectedRows() {
+        when(repository.summarize(isNull(), any())).thenReturn(List.of(
+                new ReleaseRetentionItem("legacy-service", 5, 5, 0,
+                        Instant.now().minus(Duration.ofDays(300)), Instant.now().minus(Duration.ofDays(200)), false)));
+        // 预演算出来是 4，但库里其实只删掉 3 行（预演之后又被人删过）：以影响行数为准
+        when(repository.deleteOlderThan(isNull(), any())).thenReturn(3);
+
+        ReleaseRetentionCleanup cleanup = service.cleanup(null, null, true);
+
+        assertFalse(cleanup.dryRun());
+        assertEquals(4, cleanup.wouldDelete());
+        assertEquals(3, cleanup.deleted());
+        verify(repository).deleteOlderThan(isNull(), any());
+    }
+
+    @Test
+    @DisplayName("按服务清理：服务名传给仓储，非法服务名两种接口都 400")
+    void cleanupScopedByApplication() {
+        when(repository.summarize(eq("order-service"), any())).thenReturn(List.of());
+        when(repository.deleteOlderThan(eq("order-service"), any())).thenReturn(0);
+
+        ReleaseRetentionCleanup cleanup = service.cleanup("order-service", 90, true);
+
+        assertEquals(0, cleanup.wouldDelete());
+        verify(repository).deleteOlderThan(eq("order-service"), any());
+
+        ReleaseReportException fromSummary = assertThrows(ReleaseReportException.class,
+                () -> service.retention("order service", 90));
+        assertEquals("400", fromSummary.code());
+        assertThrows(ReleaseReportException.class, () -> service.cleanup("order service", 90, false));
+    }
+
+    @Test
+    @DisplayName("空表：全是 0，最老/最新时间为空，不是 404")
+    void emptyTable() {
+        when(repository.summarize(any(), any())).thenReturn(List.of());
+
+        ReleaseRetentionSummary summary = service.retention(null, 90);
+
+        assertEquals(0, summary.total());
+        assertEquals(0, summary.older());
+        assertEquals(0, summary.wouldDelete());
+        assertEquals(0, summary.pinned());
+        assertNull(summary.oldestFinishedAt());
+        assertNull(summary.newestFinishedAt());
+        assertTrue(summary.applications().isEmpty());
+    }
+
+    private Instant captureCutoff() {
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+        verify(repository, org.mockito.Mockito.atLeastOnce()).summarize(any(), captor.capture());
+        return captor.getValue();
+    }
+}
