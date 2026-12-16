@@ -262,6 +262,38 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/history 能按镜像筛：同一个 tag 发过几次一目了然，老记录与不存在的不报错")
+    void historyFiltersByImage() {
+        postReport("order-service", null, "registry/athena/order:1.3.9", "39",
+                report(true, 5, 0, "1", "2026-12-13T12:00:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.4.0", "40",
+                report(false, 4, 1, "2", "2026-12-13T12:01:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.4.0", "41",
+                report(true, 5, 0, "3", "2026-12-13T12:02:00Z"));
+        postReport("payment-service", null, null, null, report(true, 5, 0, "4", "2026-12-13T12:03:00Z"));
+
+        String hits = getWithImage("/release/history", "registry/athena/order:1.4.0");
+        assertEquals(2, occurrences(hits, "\"imageTag\":\"registry/athena/order:1.4.0\""),
+                "只回这个 tag 的两条：" + hits);
+        assertTrue(!hits.contains("1.3.9") && !hits.contains("payment-service"),
+                "别的 tag 与别的服务都不许混进来：" + hits);
+
+        String one = getWithImage("/release/history?kind=release&limit=1", "registry/athena/order:1.4.0");
+        assertEquals(1, occurrences(one, "\"imageTag\":\"registry/athena/order:1.4.0\""), one);
+
+        String none = getWithImage("/release/history", "registry/athena/order:9.9.9");
+        assertTrue(none.contains("\"code\":\"0\"") && none.contains("\"data\":[]"),
+                "查不到就是空数组：" + none);
+
+        String blank = getWithImage("/release/history", "   ");
+        assertTrue(blank.contains("order-service") && blank.contains("payment-service"),
+                "空白当没传，回到全部：" + blank);
+
+        String bad = getWithImage("/release/history", "registry/athena/order:1.4\n0");
+        assertTrue(bad.contains("\"code\":\"400\""), bad);
+    }
+
+    @Test
     @DisplayName("/release/history 带 kind：发布与回滚交替时一眼看出哪条是撤")
     void historyCarriesKind() {
         postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
@@ -496,6 +528,16 @@ class ReleaseReportIntegrationTest {
         }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())
+                .retrieve()
+                .body(String.class);
+    }
+
+    private String getWithImage(String path, String image) {
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromUriString("http://127.0.0.1:" + port + path)
+                .queryParam("image", image);
+        return RestClient.create()
+                .get().uri(builder.encode().build().toUri())
                 .retrieve()
                 .body(String.class);
     }

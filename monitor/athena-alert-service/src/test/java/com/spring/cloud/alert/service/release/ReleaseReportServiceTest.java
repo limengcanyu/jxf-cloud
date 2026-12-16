@@ -341,15 +341,15 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史 limit：null/0/负数按默认 10，超上限夹到 50，application 照常校验")
     void historyClampsLimit() {
-        when(repository.findHistory(any(), any(), any(), anyInt())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any())).thenReturn(List.of());
 
         service.history("order-service", null, null, null);
         service.history("order-service", 0, null, null);
         service.history("order-service", -3, null, null);
         service.history("order-service", 999, null, null);
 
-        verify(repository, times(3)).findHistory("order-service", null, null, 10);
-        verify(repository).findHistory("order-service", null, null, 50);
+        verify(repository, times(3)).findHistory("order-service", null, null, 10, null);
+        verify(repository).findHistory("order-service", null, null, 50, null);
 
         assertCode("400", () -> service.history("order service", 5, null, null));
     }
@@ -357,35 +357,35 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史 kind：大小写归一、空白当不传、拼错 400（不许静默当成全部）")
     void historyNormalizesKind() {
-        when(repository.findHistory(any(), any(), any(), anyInt())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any())).thenReturn(List.of());
 
         service.history("order-service", 5, " ROLLBACK ", null);
-        verify(repository).findHistory("order-service", ReleaseRecord.KIND_ROLLBACK, null, 5);
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_ROLLBACK, null, 5, null);
 
         service.history("order-service", 5, "Release", null);
-        verify(repository).findHistory("order-service", ReleaseRecord.KIND_RELEASE, null, 5);
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_RELEASE, null, 5, null);
 
         service.history("order-service", 5, "  ", null);
-        verify(repository, times(1)).findHistory("order-service", null, null, 5);
+        verify(repository, times(1)).findHistory("order-service", null, null, 5, null);
 
         assertCode("400", () -> service.history("order-service", 5, "deploy", null));
-        verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt());
+        verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt(), any());
     }
 
     @Test
     @DisplayName("历史时间窗：非正数不限，N 小时按 N 小时算，超上限夹到 30 天")
     void historyClampsWindow() {
-        when(repository.findHistory(any(), any(), any(), anyInt())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any())).thenReturn(List.of());
 
         service.history("order-service", 5, null, 0);
         service.history("order-service", 5, null, -2);
-        verify(repository, times(2)).findHistory("order-service", null, null, 5);
+        verify(repository, times(2)).findHistory("order-service", null, null, 5, null);
 
         ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
         clearInvocations(repository);
         service.history("order-service", 5, null, 48);
         service.history("order-service", 5, null, ReleaseReportService.MAX_HISTORY_SINCE_HOURS * 10);
-        verify(repository, times(2)).findHistory(eq("order-service"), isNull(), captor.capture(), eq(5));
+        verify(repository, times(2)).findHistory(eq("order-service"), isNull(), captor.capture(), eq(5), isNull());
 
         Instant now = Instant.now();
         Instant twoDays = captor.getAllValues().get(0);
@@ -394,5 +394,23 @@ class ReleaseReportServiceTest {
         assertTrue(!twoDays.isBefore(now.minus(Duration.ofHours(48)).minusSeconds(60)), "48 小时窗：" + twoDays);
         assertTrue(!capped.isAfter(now.minus(Duration.ofHours(ReleaseReportService.MAX_HISTORY_SINCE_HOURS))
                 .plusSeconds(5)), "超上限要夹到 30 天：" + capped);
+    }
+
+    @Test
+    @DisplayName("历史按镜像筛：精确透传（大小写与 @sha256: 不折叠），空白当不传，控制符/超长 400")
+    void historyFiltersByImage() {
+        when(repository.findHistory(any(), any(), any(), anyInt(), any())).thenReturn(List.of());
+        String image = "registry/athena/order:1.4.0@sha256:" + "a".repeat(64);
+
+        service.history("order-service", 5, null, null, image);
+        verify(repository).findHistory("order-service", null, null, 5, image);
+
+        service.history("order-service", 5, null, null, "   ");
+        verify(repository).findHistory("order-service", null, null, 5, null);
+
+        assertCode("400", () -> service.history("order-service", 5, null, null, "repo/order:1.4\n0"));
+        assertCode("400", () -> service.history("order-service", 5, null, null,
+                "x".repeat(ReleaseReportService.MAX_IMAGE_LENGTH + 1)));
+        verify(repository, never()).findHistory(any(), any(), any(), anyInt(), eq("repo/order:1.4\n0"));
     }
 }

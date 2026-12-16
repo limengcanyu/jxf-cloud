@@ -84,8 +84,18 @@ public class ReleaseReportRepository {
      * @param finishedSince 只看这个时刻之后结束的（含端点），为空不限
      */
     public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit) {
-        List<String> conditions = new ArrayList<>(3);
-        List<Object> args = new ArrayList<>(4);
+        return findHistory(application, kind, finishedSince, limit, null);
+    }
+
+    /**
+     * 同上，多一个镜像条件：精确匹配 {@code image_tag}（老记录的该列为 {@code NULL}，因此永远不命中）。
+     *
+     * @param image 为空表示不限镜像
+     */
+    public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
+                                                String image) {
+        List<String> conditions = new ArrayList<>(4);
+        List<Object> args = new ArrayList<>(5);
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
@@ -97,6 +107,10 @@ public class ReleaseReportRepository {
         if (finishedSince != null) {
             conditions.add("finished_at >= ?");
             args.add(timestamp(finishedSince));
+        }
+        if (image != null) {
+            conditions.add("image_tag = ?");
+            args.add(image);
         }
         StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
         if (!conditions.isEmpty()) {

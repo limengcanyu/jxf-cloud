@@ -509,9 +509,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，
 `confirm=true` 才真删，`olderThanDays` 低于 30 天一律 400（见 [发布记录留存](design/release-retention.md)）。
-`/release/history` 还接受 `kind`（`release`/`rollback`，大小写不敏感，拼错 400）与 `sinceHours`
-（最近 N 小时，`<=0` 不限、上限 720）：复盘「这个服务撤过几次」「这周发过几次」直接带条件查，
-别把一页捞出来自己筛（见 [发布记录的过滤](design/release-history-filter.md)）。
+`/release/history` 还接受 `kind`（`release`/`rollback`，大小写不敏感，拼错 400）、`sinceHours`
+（最近 N 小时，`<=0` 不限、上限 720）与 `image`（精确匹配该镜像 tag，大小写敏感、≤512、拒控制字符；
+加列之前的老记录这一列是 NULL，查不到）：「这个服务撤过几次」「这周发过几次」
+「`order:1.4.0` 这个 tag 上线几次、都过了吗」都直接带条件查，
+别把一页捞出来自己筛（见 [发布记录的过滤](design/release-history-filter.md) 与 [按镜像翻记录](design/release-history-image-filter.md)）。
 **排障顺序**：先 `/release/last` 看这一份红在哪，再 `/release/history` 看是不是连着几次都在红——
 一次红可能是环境抖动，连着红就是坏版本在往前滚（见 [发布记录历史](design/release-history.md)）。
 面板在「最近发布」行：结论与「多久以前」两块 stat，加一块**发布 / 回滚时间线**（`athena-runtime`，

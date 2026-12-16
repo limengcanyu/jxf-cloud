@@ -50,9 +50,10 @@ public class ReleaseReportController {
     public Result history(@RequestParam(value = "application", required = false) String application,
                           @RequestParam(value = "limit", required = false) Integer limit,
                           @RequestParam(value = "kind", required = false) String kind,
-                          @RequestParam(value = "sinceHours", required = false) Integer sinceHours) {
+                          @RequestParam(value = "sinceHours", required = false) Integer sinceHours,
+                          @RequestParam(value = "image", required = false) String image) {
         try {
-            return success(service.history(application, limit, kind, sinceHours));
+            return success(service.history(application, limit, kind, sinceHours, image));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

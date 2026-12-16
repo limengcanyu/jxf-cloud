@@ -15,9 +15,10 @@
 
 ## 2. 接口
 
-**`GET /release/history?application=&limit=&kind=&sinceHours=`**
+**`GET /release/history?application=&limit=&kind=&sinceHours=&image=`**
 
-新增两个都可空的参数，和原有参数正交：
+新增两个都可空的参数，和原有参数正交（`image` 是后加的精确匹配条件，见
+[按镜像翻记录](release-history-image-filter.md)）：
 
 | 参数 | 取值 | 不传 / 越界 |
 | --- | --- | --- |
