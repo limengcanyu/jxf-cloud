@@ -122,6 +122,37 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 窗口内每次发布用的镜像、revision、结论与时间，按服务与时间正序——给版本台账按镜像聚合。
+     * <p>
+     * 只取 {@code kind=release} 且 {@code image_tag} 非空的行：回滚的镜像是「撤回去之后跑的那版」，
+     * 没记镜像的老记录归不了版本。
+     *
+     * @param application 为空表示所有服务
+     * @param since       窗口起点（含），为空不限
+     */
+    public List<ReleaseVersionRun> findVersionRuns(String application, Instant since) {
+        List<String> conditions = new ArrayList<>(4);
+        List<Object> args = new ArrayList<>(3);
+        conditions.add("kind = ?");
+        args.add(ReleaseRecord.KIND_RELEASE);
+        conditions.add("image_tag IS NOT NULL");
+        if (since != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        String sql = "SELECT application, image_tag, revision, smoke_ok, finished_at FROM release_record WHERE "
+                + String.join(" AND ", conditions)
+                + " ORDER BY application, finished_at, id";
+        return jdbcTemplate.query(sql, (rs, rowNum) -> new ReleaseVersionRun(
+                rs.getString("application"), rs.getString("image_tag"), rs.getString("revision"),
+                rs.getBoolean("smoke_ok"), instant(rs, "finished_at")), args.toArray());
+    }
+
+    /**
      * 某一类记录的条数，按服务分组、只看窗口内。回滚行不计入发布次数，所以三类分别 sum。
      *
      * @param application 为空表示所有服务

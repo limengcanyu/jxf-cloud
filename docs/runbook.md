@@ -507,6 +507,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 复盘「这周谁最不稳」不用翻 history 自己数（见 [发布统计](design/release-stats.md)）；
 `reboots` 是「相邻两次发布用的是同一个镜像」的次数——发版很勤但版本没动，这个数会顶上来
 （见 [同镜像重启计数](design/release-stats-reboots.md)）。
+`/release/versions?application=&days=` 是版本台账：按镜像聚合，每个 tag 一行给 `releases` / `failed`
+与首末次发布时间的 `firstFinishedAt` / `lastFinishedAt`、最近一次的 `lastOk` / `lastRevision`
+（revision 可直接喂 `--rolled-back-to`），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，
+还是同一版折腾了 6 次」一眼看出来（见 [发布版本台账](design/release-version-ledger.md)）。
 `/release/retention` 是容量视图：`total` / `older` / `wouldDelete` / `pinned` 与每个服务一行，
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，

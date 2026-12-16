@@ -290,6 +290,54 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("版本台账：同 tag 合成一行（首次/末次/最近一次结论），跨服务不串，空镜像跳过，按末次时间倒序")
+    void mergesVersionsByImage() {
+        when(repository.findVersionRuns(any(), any())).thenReturn(List.of(
+                new ReleaseVersionRun("order-service", "order:1.4.0", "40", false,
+                        Instant.parse("2026-12-13T01:00:00Z")),
+                new ReleaseVersionRun("order-service", "order:1.4.0", "41", true,
+                        Instant.parse("2026-12-13T02:00:00Z")),
+                new ReleaseVersionRun("point-service", "order:1.4.0", "7", true,
+                        Instant.parse("2026-12-13T03:00:00Z")),
+                new ReleaseVersionRun("order-service", null, "42", true,
+                        Instant.parse("2026-12-13T04:00:00Z"))));
+
+        List<ReleaseVersionItem> rows = service.versions(null, 7);
+
+        assertEquals(2, rows.size(), "同名 tag 在两个服务里是两行，空镜像不进来：" + rows);
+        assertEquals("point-service", rows.get(0).application(), "末次时间倒序：point 在 03:00 最后");
+        ReleaseVersionItem order = rows.get(1);
+        assertEquals("order:1.4.0", order.imageTag());
+        assertEquals(2, order.releases());
+        assertEquals(1, order.failed());
+        assertEquals(Instant.parse("2026-12-13T01:00:00Z"), order.firstFinishedAt());
+        assertEquals(Instant.parse("2026-12-13T02:00:00Z"), order.lastFinishedAt());
+        assertTrue(order.lastOk(), "最近一次是成功的");
+        assertEquals("41", order.lastRevision(), "revision 取最近一次的，可直接喂 --rolled-back-to");
+    }
+
+    @Test
+    @DisplayName("版本台账窗口：null/0/负数按 7 天，超上限夹到 30 天；application 照常校验")
+    void clampsVersionDays() {
+        when(repository.findVersionRuns(any(), any())).thenReturn(List.of());
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+
+        assertTrue(service.versions(null, null).isEmpty());
+        service.versions(null, 0);
+        service.versions(null, -3);
+        service.versions(null, 999);
+        verify(repository, times(4)).findVersionRuns(isNull(), captor.capture());
+
+        Instant now = Instant.now();
+        Instant week = captor.getAllValues().get(0);
+        Instant capped = captor.getAllValues().get(3);
+        assertTrue(!week.isAfter(now.minus(Duration.ofDays(7)).plusSeconds(5)), "默认 7 天：" + week);
+        assertTrue(!capped.isAfter(now.minus(Duration.ofDays(30)).plusSeconds(5)), "超上限夹到 30 天：" + capped);
+
+        assertCode("400", () -> service.versions("order service", 7));
+    }
+
+    @Test
     @DisplayName("统计窗口：null/0/负数按 7 天，超上限夹到 30 天；application 照常校验")
     void clampsStatsDays() {
         when(repository.countByApplication(any(), any())).thenReturn(List.of());

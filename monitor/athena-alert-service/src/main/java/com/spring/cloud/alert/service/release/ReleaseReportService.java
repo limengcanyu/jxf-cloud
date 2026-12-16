@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -273,6 +274,54 @@ public class ReleaseReportService {
             lastImage = run.imageTag();
         }
         return counts;
+    }
+
+    /**
+     * 发布版本台账：按 {@code (application, imageTag)} 聚合窗口内的发布，最近还在发的排前面。
+     * <p>
+     * 用 {@link LinkedHashMap} 顺序聚合，不写 {@code GROUP BY ... MAX(finished_at)}：这里是几十行数据，
+     * 而且要的「首次 / 末次 / 最近一次的结论与 revision」放在一条 SQL 里只会更长。
+     *
+     * @param application 为空取所有服务（每行仍带 application）
+     * @param days        窗口天数，默认 {@value #DEFAULT_STATS_DAYS}、上限 {@value #MAX_STATS_DAYS}；
+     *                    非正数按默认值处理
+     */
+    public List<ReleaseVersionItem> versions(String application, Integer days) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        Map<String, ReleaseVersionItem> merged = new LinkedHashMap<>();
+        for (ReleaseVersionRun run : repository.findVersionRuns(app, since)) {
+            if (run.application() == null || run.imageTag() == null) {
+                continue;
+            }
+            String key = run.application() + '\u0000' + run.imageTag();
+            ReleaseVersionItem before = merged.get(key);
+            if (before == null) {
+                merged.put(key, new ReleaseVersionItem(run.application(), run.imageTag(), 1, run.ok() ? 0 : 1,
+                        run.finishedAt(), run.finishedAt(), run.ok(), run.revision()));
+                continue;
+            }
+            merged.put(key, new ReleaseVersionItem(before.application(), before.imageTag(),
+                    before.releases() + 1, before.failed() + (run.ok() ? 0 : 1),
+                    earliest(before.firstFinishedAt(), run.finishedAt()), run.finishedAt(), run.ok(),
+                    run.revision()));
+        }
+        List<ReleaseVersionItem> rows = new ArrayList<>(merged.values());
+        rows.sort((left, right) -> right.lastFinishedAt().compareTo(left.lastFinishedAt()));
+        return rows;
+    }
+
+    private static Instant earliest(Instant left, Instant right) {
+        if (left == null) {
+            return right;
+        }
+        if (right == null) {
+            return left;
+        }
+        return left.isBefore(right) ? left : right;
     }
 
     /**

@@ -262,6 +262,37 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/versions：每个 tag 发过几次、过没过、活了多久；按末次时间倒序，可只查一个服务")
+    void versionLedger() {
+        postReport("order-service", null, "registry/athena/order:1.4.0", "40",
+                report(false, 3, 2, "1", "2026-12-13T12:00:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.4.0", "41",
+                report(true, 5, 0, "2", "2026-12-13T12:01:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.5.0", "42",
+                report(true, 5, 0, "3", "2026-12-13T12:02:00Z"));
+        postReport("point-service", null, "registry/athena/point:2.0.0", "7",
+                report(true, 5, 0, "4", "2026-12-13T12:03:00Z"));
+
+        String all = get("/release/versions?days=7");
+        assertTrue(all.contains("\"imageTag\":\"registry/athena/order:1.4.0\",\"releases\":2,\"failed\":1"),
+                "同一个 tag 的两条要合成一行：" + all);
+        assertTrue(all.contains("\"lastRevision\":\"41\""), "revision 取最近一次的：" + all);
+
+        // 三个 tag：order:1.5.0 在 12:02、order:1.4.0 在 12:01、point 在 12:03 → point 最前
+        assertTrue(all.indexOf("registry/athena/point:2.0.0") < all.indexOf("registry/athena/order:1.5.0")
+                && all.indexOf("registry/athena/order:1.5.0") < all.indexOf("registry/athena/order:1.4.0"),
+                "按末次发布时间倒序：" + all);
+        assertEquals(3, occurrences(all, "\"imageTag\":"), "两个服务的三个 tag：" + all);
+
+        String order = get("/release/versions?application=order-service&days=7");
+        assertEquals(2, occurrences(order, "\"imageTag\":"), order);
+        assertTrue(!order.contains("point:2.0.0"), order);
+
+        String bad = get("/release/versions?application=order%20service");
+        assertTrue(bad.contains("\"code\":\"400\""), bad);
+    }
+
+    @Test
     @DisplayName("/release/stats 的 reboots：同一镜像连着发几次数得出来，别的服务不串")
     void statsCountsReboots() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "40",
