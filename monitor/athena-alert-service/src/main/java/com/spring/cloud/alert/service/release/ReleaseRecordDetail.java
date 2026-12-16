@@ -3,17 +3,18 @@ package com.spring.cloud.alert.service.release;
 import java.time.Instant;
 
 /**
- * 「最近一次发布」的完整记录：在 {@link ReleaseRecord} 上补报告原文。
+ * 一条发布记录的完整内容：在 {@link ReleaseRecord} 上补报告原文。
  * <p>
  * 单独一个类型是为了让历史列表不必带原文——一页十份报告会把响应撑到几百 KB，
- * 而摘要只需要结论与断言计数。
+ * 而摘要只需要结论与断言计数。按 id 取单条时也用这个类型，两个出口同一份形状。
  *
+ * @param id         自增主键，拿它再去查这一条的原文
  * @param ticketPath 发布单路径（只存指针，正文不在这）
  * @param imageTag   实际运行的镜像，可空
  * @param revision   deployment revision，可空
  * @param reportJson 上传时的报告原文（整份 JSON）
  */
-public record ReleaseRecordDetail(String application, String kind, Instant startedAt, Instant finishedAt,
+public record ReleaseRecordDetail(long id, String application, String kind, Instant startedAt, Instant finishedAt,
                                   boolean ok, String requestNo, String orderId, int passed, int failed,
                                   String ticketPath, String imageTag, String revision, Instant receivedAt,
                                   String reportJson) {

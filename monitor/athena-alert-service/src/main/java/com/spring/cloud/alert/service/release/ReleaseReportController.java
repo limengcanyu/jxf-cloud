@@ -8,8 +8,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 发布记录八个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、统计、版本台账、
- * 留存视图与清理。
+ * 发布记录九个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
+ * 版本台账、留存视图与清理。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
 @RestController
@@ -76,6 +76,16 @@ public class ReleaseReportController {
                            @RequestParam(value = "days", required = false) Integer days) {
         try {
             return success(service.versions(application, days));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    /** 按 id 取单条：history 看到哪行红了，拿它的 id 来这儿取整份报告原文。 */
+    @GetMapping(path = "/release/record")
+    public Result record(@RequestParam(value = "id", required = false) Long id) {
+        try {
+            return success(service.detail(id));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

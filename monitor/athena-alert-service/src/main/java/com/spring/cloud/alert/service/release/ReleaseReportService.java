@@ -183,6 +183,22 @@ public class ReleaseReportService {
     }
 
     /**
+     * 按 id 取一条完整记录（含报告原文）。
+     * <p>
+     * 缺 id 与 id 非正数都算调用方写错（400），只有「查不到」才是 404——
+     * 两个码混在一起，调用方分不清是自己漏参数还是记录被清理了。
+     *
+     * @param id 自增主键；{@code null} 或 {@code <=0} 直接拒
+     */
+    public ReleaseRecordDetail detail(Long id) {
+        if (id == null || id <= 0) {
+            throw new ReleaseReportException("400", "id 必须是正整数");
+        }
+        return repository.findDetailById(id)
+                .orElseThrow(() -> new ReleaseReportException("404", "没有这条发布记录"));
+    }
+
+    /**
      * 历史摘要，倒序。
      *
      * @param application 为空取所有服务混排

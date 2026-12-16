@@ -25,6 +25,8 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Arrays;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -398,6 +400,34 @@ class ReleaseReportIntegrationTest {
 
         String unlimited = get("/release/history?application=order-service&sinceHours=0");
         assertEquals(2, occurrences(unlimited, "\"kind\":\"release\""), "非正数当不限：" + unlimited);
+    }
+
+    @Test
+    @DisplayName("/release/record?id=：history 的 id 能接上详情，原文逐字带回")
+    void recordByIdCarriesOriginalReport() {
+        String body = report(false, 9, 2, "1001", "2026-12-14T09:30:12Z");
+        postReport("order-service", "logs/ticket.md", body);
+
+        String history = get("/release/history?application=order-service");
+        assertTrue(history.contains("\"code\":\"0\""), history);
+        Matcher matcher = Pattern.compile("\"id\":(?<id>\\d+)").matcher(history);
+        assertTrue(matcher.find(), "历史每行要带 id，否则接不上详情：" + history);
+        String id = matcher.group("id");
+
+        String detail = get("/release/record?id=" + id);
+        assertTrue(detail.contains("\"code\":\"0\""), detail);
+        assertTrue(detail.contains("\"id\":" + id + ","), detail);
+        assertTrue(detail.contains("\"failed\":2"), detail);
+
+        // 原文按 JSON 字符串转义后再比对：换行变 \n、引号变 \"，逐字相等才算「原样」
+        String escaped = body.replace("\"", "\\\"").replace("\n", "\\n");
+        assertTrue(detail.contains("\"reportJson\":\"" + escaped + "\"}"),
+                "reportJson 必须是上传原文，不是重新拼的：" + detail);
+
+        assertTrue(get("/release/record?id=999999").contains("\"code\":\"404\""), "查不到是 404");
+        assertTrue(get("/release/record?id=0").contains("\"code\":\"400\""), "id 非正数是 400 不是 404");
+        assertTrue(get("/release/record?id=-3").contains("\"code\":\"400\""), "负数同 400");
+        assertTrue(get("/release/record").contains("\"code\":\"400\""), "缺 id 也是 400");
     }
 
     @Test

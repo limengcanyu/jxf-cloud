@@ -17,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.clearInvocations;
@@ -123,7 +124,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("latest 不传 application 走全局最近一条")
     void latestWithoutApplication() {
-        ReleaseRecordDetail record = new ReleaseRecordDetail("order-service", ReleaseRecord.KIND_RELEASE, null,
+        ReleaseRecordDetail record = new ReleaseRecordDetail(7L, "order-service", ReleaseRecord.KIND_RELEASE, null,
                 Instant.now(), true, "r", "1", 1, 0, null, null, null, Instant.now(), "{}");
         when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
 
@@ -424,7 +425,7 @@ class ReleaseReportServiceTest {
     @DisplayName("最近一次带报告原文：值班不用去构建机翻 logs")
     void latestCarriesReportJson() {
         when(repository.findLatestDetail("order-service")).thenReturn(Optional.of(
-                new ReleaseRecordDetail("order-service", ReleaseRecord.KIND_RELEASE,
+                new ReleaseRecordDetail(9L, "order-service", ReleaseRecord.KIND_RELEASE,
                         Instant.parse("2026-12-13T11:59:57Z"), Instant.parse("2026-12-13T12:00:00Z"),
                         true, "smoke-1", "1001", 11, 0, "logs/ticket.md",
                         "registry/athena/order:1.4.0", "42",
@@ -468,6 +469,52 @@ class ReleaseReportServiceTest {
 
         assertCode("400", () -> service.history("order-service", 5, "deploy", null));
         verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("按 id 取单条：报告原文原样带回，不是重新拼的")
+    void detailCarriesReportJson() {
+        String body = report(false, 9, 2, "1001");
+        when(repository.findDetailById(42L)).thenReturn(Optional.of(
+                new ReleaseRecordDetail(42L, "order-service", ReleaseRecord.KIND_RELEASE,
+                        Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
+                        false, "smoke-1", "1001", 9, 2, "logs/ticket.md",
+                        "registry/athena/order:1.4.0", "43",
+                        Instant.parse("2026-12-14T09:30:13Z"), body)));
+
+        ReleaseRecordDetail detail = service.detail(42L);
+
+        assertEquals(42L, detail.id());
+        assertEquals(body, detail.reportJson());
+        assertEquals("43", detail.revision());
+        verify(repository, times(1)).findDetailById(42L);
+    }
+
+    @Test
+    @DisplayName("按 id 取单条：缺 id / 非正数 400（不碰仓储），查不到 404")
+    void detailRejectsBadId() {
+        assertCode("400", () -> service.detail(null));
+        assertCode("400", () -> service.detail(0L));
+        assertCode("400", () -> service.detail(-1L));
+        verify(repository, never()).findDetailById(anyLong());
+
+        when(repository.findDetailById(999L)).thenReturn(Optional.empty());
+        assertCode("404", () -> service.detail(999L));
+    }
+
+    @Test
+    @DisplayName("历史每行带 id：拿它才能再去取原文")
+    void historyRowsCarryId() {
+        when(repository.findHistory(any(), any(), any(), anyInt(), any())).thenReturn(List.of(
+                new ReleaseHistoryItem(42L, "order-service", ReleaseRecord.KIND_RELEASE,
+                        Instant.parse("2026-12-14T09:30:12Z"), false, "smoke-1", "1001", 9, 2,
+                        "logs/ticket.md", "registry/athena/order:1.4.0", "43",
+                        Instant.parse("2026-12-14T09:30:13Z"))));
+
+        List<ReleaseHistoryItem> rows = service.history("order-service", 10, null, null, null);
+
+        assertEquals(1, rows.size());
+        assertEquals(42L, rows.get(0).id());
     }
 
     @Test

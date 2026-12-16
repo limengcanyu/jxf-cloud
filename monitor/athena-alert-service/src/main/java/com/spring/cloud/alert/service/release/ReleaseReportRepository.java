@@ -27,7 +27,10 @@ public class ReleaseReportRepository {
     private static final String COLUMNS = "application, kind, started_at, finished_at, smoke_ok, request_no, "
             + "order_id, passed, failed, ticket_path, image_tag, revision, received_at";
 
-    private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
+    /** 带 id：详情与历史都要能被单独点名，不加 id 就只能靠 application + 时间碰运气。 */
+    private static final String HISTORY_COLUMNS = "id, " + COLUMNS;
+
+    private static final String DETAIL_COLUMNS = "id, " + COLUMNS + ", report_json";
 
     private static final RowMapper<ReleaseRecord> ROW_MAPPER = ReleaseReportRepository::toRecord;
 
@@ -75,6 +78,17 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 按主键取一条完整记录（含报告原文）。
+     *
+     * @param id 自增主键，调用方已确认是正整数
+     */
+    public Optional<ReleaseRecordDetail> findDetailById(long id) {
+        List<ReleaseRecordDetail> rows = jdbcTemplate.query(
+                "SELECT " + DETAIL_COLUMNS + " FROM release_record WHERE id = ?", DETAIL_MAPPER, id);
+        return rows.stream().findFirst();
+    }
+
+    /**
      * 历史摘要：倒序、最多 limit 条。finished_at 撞秒时用 id 兜底，顺序才稳定。
      * <p>
      * 三个条件都可空，只把用到的拼进 WHERE——避免「没传条件却多一个恒真且永不命中索引的 OR」。
@@ -112,7 +126,7 @@ public class ReleaseReportRepository {
             conditions.add("image_tag = ?");
             args.add(image);
         }
-        StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
+        StringBuilder sql = new StringBuilder("SELECT ").append(HISTORY_COLUMNS).append(" FROM release_record");
         if (!conditions.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", conditions));
         }
@@ -303,16 +317,16 @@ public class ReleaseReportRepository {
     }
 
     private static ReleaseRecordDetail toDetail(ResultSet rs, int rowNum) throws SQLException {
-        return new ReleaseRecordDetail(rs.getString("application"), rs.getString("kind"), instant(rs, "started_at"),
-                instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
+        return new ReleaseRecordDetail(rs.getLong("id"), rs.getString("application"), rs.getString("kind"),
+                instant(rs, "started_at"), instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), rs.getString("image_tag"), rs.getString("revision"),
                 instant(rs, "received_at"), rs.getString("report_json"));
     }
 
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
-        return new ReleaseHistoryItem(rs.getString("application"), rs.getString("kind"), instant(rs, "finished_at"),
-                rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
+        return new ReleaseHistoryItem(rs.getLong("id"), rs.getString("application"), rs.getString("kind"),
+                instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
                 rs.getInt("passed"), rs.getInt("failed"), rs.getString("ticket_path"),
                 rs.getString("image_tag"), rs.getString("revision"), instant(rs, "received_at"));
     }

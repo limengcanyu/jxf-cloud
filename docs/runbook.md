@@ -511,6 +511,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 与首末次发布时间的 `firstFinishedAt` / `lastFinishedAt`、最近一次的 `lastOk` / `lastRevision`
 （revision 可直接喂 `--rolled-back-to`），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，
 还是同一版折腾了 6 次」一眼看出来（见 [发布版本台账](design/release-version-ledger.md)）。
+`/release/history` 的每一行都带 `id`，`/release/record?id=` 按它取回**这一条**的整份 `reportJson`
+（上传时什么样就什么样，服务端不解析不改写）：`failed=2` 但想知道红的是哪两条，就用这个，
+不必去数据库里翻列（缺 `id` 或 `id<=0` 是 400，查不到 404——「你没给」和「这条没了」分开；
+见 [单条发布记录详情](design/release-record-detail.md)）。
 `/release/retention` 是容量视图：`total` / `older` / `wouldDelete` / `pinned` 与每个服务一行，
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，
