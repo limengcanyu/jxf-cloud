@@ -126,7 +126,7 @@ class ReleaseReportServiceTest {
     @DisplayName("latest 不传 application 走全局最近一条")
     void latestWithoutApplication() {
         ReleaseRecordDetail record = new ReleaseRecordDetail(7L, "order-service", ReleaseRecord.KIND_RELEASE, null,
-                Instant.now(), true, "r", "1", 1, 0, null, null, null, Instant.now(), null, "{}");
+                Instant.now(), true, "r", "1", 1, 0, null, null, null, Instant.now(), null, null, "{}");
         when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
 
         assertEquals(record, service.latest(" "));
@@ -380,11 +380,18 @@ class ReleaseReportServiceTest {
         assertEquals(expected, e.code(), e.getMessage());
     }
 
+    private static ReleaseRecordDetail rollback(long id, String application) {
+        Instant finishedAt = Instant.parse("2026-12-14T10:02:00Z");
+        return new ReleaseRecordDetail(id, application, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true, null,
+                null, 0, 0, "logs/ticket-rollback.md", "registry/athena/order:1.3.0", "41",
+                finishedAt, null, null, "{\"kind\":\"rollback\",\"rolledBackTo\":\"registry/athena/order:1.3.0\"}");
+    }
+
     private static ReleaseRecordDetail release(long id, String application) {
         return new ReleaseRecordDetail(id, application, ReleaseRecord.KIND_RELEASE,
                 Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
                 true, "smoke-1", "1001", 11, 0, "logs/ticket.md", "registry/athena/order:1.4.0", "43",
-                Instant.parse("2026-12-14T09:30:13Z"), null, "{}");
+                Instant.parse("2026-12-14T09:30:13Z"), null, null, "{}");
     }
 
     private static String report(boolean ok, int passed, int failed, String orderId, String requestNo) {
@@ -445,7 +452,7 @@ class ReleaseReportServiceTest {
                         Instant.parse("2026-12-13T11:59:57Z"), Instant.parse("2026-12-13T12:00:00Z"),
                         true, "smoke-1", "1001", 11, 0, "logs/ticket.md",
                         "registry/athena/order:1.4.0", "42",
-                        Instant.parse("2026-12-13T12:00:01Z"), null, report(true, 11, 0, "1001"))));
+                        Instant.parse("2026-12-13T12:00:01Z"), null, null, report(true, 11, 0, "1001"))));
 
         ReleaseRecordDetail detail = service.latest("order-service");
 
@@ -509,7 +516,7 @@ class ReleaseReportServiceTest {
                         Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
                         false, "smoke-1", "1001", 9, 2, "logs/ticket.md",
                         "registry/athena/order:1.4.0", "43",
-                        Instant.parse("2026-12-14T09:30:13Z"), null, body)));
+                        Instant.parse("2026-12-14T09:30:13Z"), null, null, body)));
 
         ReleaseRecordDetail detail = service.detail(42L);
 
@@ -534,6 +541,8 @@ class ReleaseReportServiceTest {
         assertEquals(rolledBackAt, detail.rolledBackBy().finishedAt());
         assertEquals("registry/athena/order:1.3.0", detail.rolledBackBy().rolledBackTo());
         verify(repository, times(1)).findRollbackAfter("order-service", 42L);
+        verify(repository, never()).findReleaseBefore(any(), anyLong());
+        assertNull(detail.rolledBackFrom(), "发布记录不会「被撤」，那是回滚单上的字段");
     }
 
     @Test
@@ -542,12 +551,43 @@ class ReleaseReportServiceTest {
         when(repository.findDetailById(99L)).thenReturn(Optional.of(
                 new ReleaseRecordDetail(99L, "order-service", ReleaseRecord.KIND_ROLLBACK, null,
                         Instant.parse("2026-12-14T10:02:00Z"), true, null, null, 0, 0, null, null, null,
-                        Instant.parse("2026-12-14T10:02:00Z"), null, "{\"kind\":\"rollback\"}")));
+                        Instant.parse("2026-12-14T10:02:00Z"), null, null, "{\"kind\":\"rollback\"}")));
 
         ReleaseRecordDetail detail = service.detail(99L);
 
         assertNull(detail.rolledBackBy());
         verify(repository, never()).findRollbackAfter(any(), anyLong());
+        verify(repository, times(1)).findReleaseBefore("order-service", 99L);
+    }
+
+    @Test
+    @DisplayName("回滚详情带「撤的是哪一版」：镜像与 revision 直接可读，不用再翻 history")
+    void rollbackDetailCarriesSource() {
+        when(repository.findDetailById(99L)).thenReturn(Optional.of(rollback(99L, "order-service")));
+        Instant releasedAt = Instant.parse("2026-12-14T09:30:12Z");
+        when(repository.findReleaseBefore("order-service", 99L)).thenReturn(Optional.of(
+                new ReleaseRollbackSource(42L, "registry/athena/order:1.4.0", "43", releasedAt)));
+
+        ReleaseRecordDetail detail = service.detail(99L);
+
+        assertNotNull(detail.rolledBackFrom(), "回滚单要说清楚撤的是哪一版");
+        assertEquals(42L, detail.rolledBackFrom().id());
+        assertEquals("registry/athena/order:1.4.0", detail.rolledBackFrom().imageTag());
+        assertEquals("43", detail.rolledBackFrom().revision());
+        assertEquals(releasedAt, detail.rolledBackFrom().finishedAt());
+        assertNull(detail.rolledBackBy(), "回滚单不会「被回滚」");
+    }
+
+    @Test
+    @DisplayName("之前一版都没发过时 rolledBackFrom 是 null，不报错")
+    void rollbackDetailWithoutSource() {
+        when(repository.findDetailById(99L)).thenReturn(Optional.of(rollback(99L, "order-service")));
+        when(repository.findReleaseBefore("order-service", 99L)).thenReturn(Optional.empty());
+
+        ReleaseRecordDetail detail = service.detail(99L);
+
+        assertNull(detail.rolledBackFrom());
+        assertEquals(99L, detail.id(), "其余字段照旧");
     }
 
     @Test
@@ -623,7 +663,7 @@ class ReleaseReportServiceTest {
                 new ReleaseRecordDetail(42L, "order-service", ReleaseRecord.KIND_RELEASE,
                         Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
                         false, "smoke-1", "1001", 9, 2, null, null, null,
-                        Instant.parse("2026-12-14T09:30:13Z"), null, body)));
+                        Instant.parse("2026-12-14T09:30:13Z"), null, null, body)));
 
         ReleaseRecordDetail detail = service.detail(null, "  smoke-1  ");
 

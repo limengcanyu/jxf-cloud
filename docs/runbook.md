@@ -523,6 +523,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 详情末尾还有一块 `rolledBackBy`：这条发布后来被哪张回滚单滚掉了——给回滚单的 `id` 与它记下的
 `rolledBackTo`（没被回滚就是 `null`）。中间又发过一版的那张回滚单不算在你头上：`rollout undo` 撤的是
 最后一次 rollout，只有最近那一版会被指向；回滚单自己永远是 `null`（见 [发布记录的回滚关联](design/release-record-rollback-link.md)）。
+反过来，打开一张**回滚单**的详情能看到 `rolledBackFrom`：`{id, imageTag, revision, finishedAt}`，
+就是它撤掉的那一版——「从 1.4.0 撤到 1.3.0」两个方向在同一张回滚单上读全，不用再翻 history 对时间
+（之前一版都没发过时是 `null`；见 [回滚单的版本来源](design/release-rollback-source.md)）。
 `POST /release/report` 的回执里带 `id`（`data.id`，回滚回执同样带）：`release.sh` 上传成功后就用它拼
 `/release/record?id=` 打印出来、写进发布单，冒烟失败时那一行 `报告原文：<地址>` 直接点开就是这次的红在哪；
 回执没带 `id`（驱动不给主键）才退回 `/release/last`——两者的区别在补传：`last` 按 `finished_at` 排序，

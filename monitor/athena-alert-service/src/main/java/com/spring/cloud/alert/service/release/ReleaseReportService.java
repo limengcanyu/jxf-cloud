@@ -188,7 +188,7 @@ public class ReleaseReportService {
         if (app != null) {
             requireApplication(app);
         }
-        return withRollbackRef(repository.findLatestDetail(app)
+        return withRollbackLinks(repository.findLatestDetail(app)
                 .orElseThrow(() -> new ReleaseReportException("404", "还没有发布记录")));
     }
 
@@ -222,28 +222,32 @@ public class ReleaseReportService {
             throw new ReleaseReportException("400", "id 或 requestNo 至少给一个");
         }
         if (id == null) {
-            return withRollbackRef(repository.findDetailByRequestNo(no)
+            return withRollbackLinks(repository.findDetailByRequestNo(no)
                     .orElseThrow(() -> new ReleaseReportException("404", "没有这个 requestNo 的发布记录")));
         }
         if (id <= 0) {
             throw new ReleaseReportException("400", "id 必须是正整数");
         }
-        return withRollbackRef(repository.findDetailById(id)
+        return withRollbackLinks(repository.findDetailById(id)
                 .orElseThrow(() -> new ReleaseReportException("404", "没有这条发布记录")));
     }
 
     /**
-     * 给详情补上「这条发布后来被哪张回滚单滚掉了」。
+     * 给详情补上两侧的回滚关联：发布 →「后来被哪张回滚单滚掉了」，回滚 →「撤的是哪一版」。
      * <p>
-     * 只给发布记录查：回滚记录自己不会「被回滚」，多查一次只是白跑。
-     * 查不到就是没被回滚过（或中间又发了一版），不报错也不填默认值。
+     * 各查各的：发布记录不查「它撤了谁」，回滚记录不查「谁滚了它」，多查一次都是白跑。
+     * 查不到就是没有（没被回滚过 / 之前一版都没发过），不报错也不填默认值。
      */
-    private ReleaseRecordDetail withRollbackRef(ReleaseRecordDetail detail) {
-        if (!ReleaseRecord.KIND_RELEASE.equals(detail.kind())) {
-            return detail;
+    private ReleaseRecordDetail withRollbackLinks(ReleaseRecordDetail detail) {
+        if (ReleaseRecord.KIND_RELEASE.equals(detail.kind())) {
+            return detail.withRolledBackBy(
+                    repository.findRollbackAfter(detail.application(), detail.id()).orElse(null));
         }
-        return detail.withRolledBackBy(
-                repository.findRollbackAfter(detail.application(), detail.id()).orElse(null));
+        if (ReleaseRecord.KIND_ROLLBACK.equals(detail.kind())) {
+            return detail.withRolledBackFrom(
+                    repository.findReleaseBefore(detail.application(), detail.id()).orElse(null));
+        }
+        return detail;
     }
 
     /**

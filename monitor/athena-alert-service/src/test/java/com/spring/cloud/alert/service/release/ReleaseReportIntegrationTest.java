@@ -509,6 +509,27 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("回滚单上能直接读出「撤的是哪一版」：镜像与 revision 就是被撤那次发布的")
+    void rollbackDetailCarriesSource() {
+        long releaseId = idOf(postReport("order-service", "logs/ticket.md",
+                "registry/athena/order:1.4.0", "43", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));
+        long rollbackId = idOf(postRollback("order-service", "logs/ticket-rollback.md",
+                "registry/athena/order:1.3.0", "registry/athena/order:1.3.0", "41"));
+
+        String detail = get("/release/record?id=" + rollbackId);
+        assertTrue(detail.contains("\"rolledBackFrom\":{\"id\":" + releaseId), detail);
+        assertTrue(detail.contains("\"imageTag\":\"registry/athena/order:1.4.0\""),
+                "撤掉的是 1.4.0，不是回滚单自己那个 1.3.0：" + detail);
+        assertTrue(detail.contains("\"revision\":\"43\""), detail);
+        // rolledBackTo 只在原文里（没有独立列），响应里是转义过的，按转义后的形状断言
+        assertTrue(detail.contains("\\\"rolledBackTo\\\":\\\"registry/athena/order:1.3.0\\\""),
+                "两个方向都在同一张回滚单上：" + detail);
+
+        assertTrue(get("/release/record?id=" + releaseId).contains("\"rolledBackFrom\":null"),
+                "发布记录不会「被撤」");
+    }
+
+    @Test
     @DisplayName("中间又发了一版时，回滚单只算在最近那一版头上")
     void rollbackRefBelongsToLatestRelease() {
         long first = idOf(postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));

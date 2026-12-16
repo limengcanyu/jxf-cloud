@@ -147,6 +147,19 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 这张回滚单之前、同服务、入库顺序上最近的那条发布——也就是它撤掉的那一版。
+     * <p>
+     * 直接按 id 倒序取第一条就够，不需要额外排除什么：{@code rollout undo} 撤的永远是最后一次 rollout，
+     * 而它就是这张回滚单之前 id 最大的那条发布。
+     */
+    private static final String RELEASE_BEFORE = """
+            SELECT r.id, r.image_tag, r.revision, r.finished_at FROM release_record r
+            WHERE r.application = ? AND r.kind = 'release' AND r.id < ?
+            ORDER BY r.id DESC
+            LIMIT 1
+            """;
+
+    /**
      * 这条发布之后、同服务、且中间没夹新发布的那张回滚单。
      * <p>
      * 「中间夹了新发布就不算」是回滚的语义决定的：{@code rollout undo} 撤的是最后一次 rollout，
@@ -160,6 +173,20 @@ public class ReleaseReportRepository {
                 (rs, rowNum) -> new ReleaseRollbackRef(rs.getLong("id"), instant(rs, "finished_at"),
                         rolledBackTo(rs.getString("report_json"))),
                 application, recordId, recordId);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * 这张回滚单撤掉的是哪一版：同服务、入库顺序上最近的一条发布。
+     *
+     * @param application 回滚记录所属服务
+     * @param rollbackId  回滚记录的 id，发布必须比它早入库
+     */
+    public Optional<ReleaseRollbackSource> findReleaseBefore(String application, long rollbackId) {
+        List<ReleaseRollbackSource> rows = jdbcTemplate.query(RELEASE_BEFORE,
+                (rs, rowNum) -> new ReleaseRollbackSource(rs.getLong("id"), rs.getString("image_tag"),
+                        rs.getString("revision"), instant(rs, "finished_at")),
+                application, rollbackId);
         return rows.stream().findFirst();
     }
 
@@ -413,7 +440,7 @@ public class ReleaseReportRepository {
                 instant(rs, "started_at"), instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), rs.getString("image_tag"), rs.getString("revision"),
-                instant(rs, "received_at"), null, rs.getString("report_json"));
+                instant(rs, "received_at"), null, null, rs.getString("report_json"));
     }
 
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
