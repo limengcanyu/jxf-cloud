@@ -431,6 +431,27 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("报告体里 requestNo/orderId 超列宽：真库也返回 400 而不是 500，且一行都没写")
+    void rejectsOversizedReportFields() {
+        String tooLongRequestNo = postReport("order-service",
+                report(true, 1, 0, "1001", "r".repeat(129), "2026-12-13T12:00:00Z"));
+        assertTrue(tooLongRequestNo.contains("\"code\":\"400\""), "129 字符的请求号要 400：" + tooLongRequestNo);
+
+        String tooLongOrderId = postReport("order-service",
+                report(true, 1, 0, "o".repeat(65), "smoke-1", "2026-12-13T12:00:00Z"));
+        assertTrue(tooLongOrderId.contains("\"code\":\"400\""), "65 字符的订单号要 400：" + tooLongOrderId);
+
+        assertEquals(0, count("SELECT COUNT(*) FROM release_record"), "被拒的两份都不该落库");
+
+        // 128 正好等于 VARCHAR(128)：既要写得进去，也要能按它原样查回来（写入/查询同一档）
+        String exactly = "r".repeat(128);
+        String ok = postReport("order-service", report(true, 1, 0, "1001", exactly, "2026-12-13T12:00:00Z"));
+        assertTrue(ok.contains("\"code\":\"0\""), ok);
+        assertTrue(get("/release/record?requestNo=" + exactly).contains("\"code\":\"0\""),
+                "128 字符的请求号要能按 ?requestNo= 查回");
+    }
+
+    @Test
     @DisplayName("/release/record?requestNo=：只有请求号也能取，重发过取最近入库那份")
     void recordByRequestNo() {
         postReport("order-service", report(false, 9, 1, "1001", "2026-12-14T09:30:12Z"));
@@ -680,11 +701,16 @@ class ReleaseReportIntegrationTest {
     }
 
     private static String report(boolean ok, int passed, int failed, String orderId, String finishedAt) {
+        return report(ok, passed, failed, orderId, "smoke-1", finishedAt);
+    }
+
+    private static String report(boolean ok, int passed, int failed, String orderId, String requestNo,
+                                 String finishedAt) {
         return """
-                {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"%s","requestNo":"smoke-1","orderId":"%s",
+                {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"%s","requestNo":"%s","orderId":"%s",
                  "assertions":{"passed":%d,"failed":%d},"ok":%s,
                  "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
-                .formatted(finishedAt, orderId, passed, failed, ok);
+                .formatted(finishedAt, requestNo, orderId, passed, failed, ok);
     }
 
     // ---- schema ----

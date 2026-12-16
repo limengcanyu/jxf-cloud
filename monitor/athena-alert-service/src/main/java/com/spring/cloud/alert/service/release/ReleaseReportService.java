@@ -66,8 +66,11 @@ public class ReleaseReportService {
     /** deployment revision 就是个递增整数，64 字符只是防呆。 */
     static final int MAX_REVISION_LENGTH = 64;
 
-    /** 按 requestNo 查详情时允许的长度：报告里的请求号是脚本拼的，超过这个长度只能是写错了。 */
+    /** 请求号上限：等于 {@code request_no VARCHAR(128)} 的列宽，写入与查询共用这一档。 */
     static final int MAX_REQUEST_NO_LENGTH = 128;
+
+    /** 订单号上限：等于 {@code order_id VARCHAR(64)} 的列宽——它没有查询入口，但照样进列。 */
+    static final int MAX_ORDER_ID_LENGTH = 64;
 
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
@@ -119,12 +122,16 @@ public class ReleaseReportService {
         int failed = Math.max(0, report.assertions().failed());
         int passed = report.assertions().passed() == null ? 0 : Math.max(0, report.assertions().passed());
 
+        // 这两个只来自报告体，是唯一没卡过的字段：超一位就是 MySQL 的 Data too long → 500，
+        // 脚本只看到「上传失败」，不知道该删哪个字段。按列宽在入口拦住，错因才落在调用方身上。
+        String requestNo = optionalRequestNo(report.requestNo());
+        String orderId = optionalOrderId(report.orderId());
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, image, rev,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev,
                 body, Instant.now());
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), write.requestNo(), write.orderId(), passed, failed, ticket, image, rev,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev,
                 write.receivedAt());
         metrics.record(record);
         return record;
@@ -552,7 +559,10 @@ public class ReleaseReportService {
         return value;
     }
 
-    /** 查询用的请求号：空白当没传（好让「两个都没给」那条 400 生效），其余只做长度与控制字符校验。 */
+    /**
+     * 请求号：写入与查询共用同一档（同一个方法，避免「写得进去、查不出来」）。
+     * 空白当没传——写入侧存 {@code NULL}，查询侧好让「两个坐标都没给」那条 400 生效。
+     */
     private static String optionalRequestNo(String requestNo) {
         String value = trim(requestNo);
         if (value == null) {
@@ -563,6 +573,21 @@ public class ReleaseReportService {
         }
         if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
             throw new ReleaseReportException("400", "requestNo 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
+    /** 订单号：只做长度与控制字符校验（没有查询入口，但 {@code order_id} 是 VARCHAR(64)）。 */
+    private static String optionalOrderId(String orderId) {
+        String value = trim(orderId);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_ORDER_ID_LENGTH) {
+            throw new ReleaseReportException("400", "orderId 超过 " + MAX_ORDER_ID_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "orderId 不允许控制字符（换行、制表符等）");
         }
         return value;
     }

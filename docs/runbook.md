@@ -514,6 +514,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `/release/history` 的每一行都带 `id`，`/release/record?id=` 按它取回**这一条**的整份 `reportJson`
 （手上只有冒烟输出的请求号时用 `?requestNo=<请求号>`，两个坐标**二选一**：同时给 400——两处各命中一行时
 按谁都是猜；同一 `requestNo` 补传过多次则取最近入库那份）
+报告体里那两个只由脚本填的自由字段也按列宽卡死：`requestNo` ≤128、`orderId` ≤64，超长或中间夹换行
+直接 `400` 且一行不落——不卡的话 MySQL 的 `Data too long` 会被兜成 `500`，脚本只看到「上传失败」，
+不知道该改哪个字段（见 [报告字段上限](design/release-report-field-limits.md)）。
 （上传时什么样就什么样，服务端不解析不改写）：`failed=2` 但想知道红的是哪两条，就用这个，
 不必去数据库里翻列（缺 `id` 或 `id<=0` 是 400，查不到 404——「你没给」和「这条没了」分开；
 见 [单条发布记录详情](design/release-record-detail.md)）。

@@ -379,6 +379,14 @@ class ReleaseReportServiceTest {
         assertEquals(expected, e.code(), e.getMessage());
     }
 
+    private static String report(boolean ok, int passed, int failed, String orderId, String requestNo) {
+        return """
+                {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"2026-12-13T12:00:00Z","requestNo":"%s",
+                 "orderId":"%s","assertions":{"passed":%d,"failed":%d},"ok":%s,
+                 "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
+                .formatted(requestNo, orderId, passed, failed, ok);
+    }
+
     private static String report(boolean ok, int passed, int failed, String orderId) {
         return """
                 {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"2026-12-13T12:00:00Z","requestNo":"smoke-1",
@@ -513,6 +521,33 @@ class ReleaseReportServiceTest {
 
         when(repository.findDetailById(999L)).thenReturn(Optional.empty());
         assertCode("404", () -> service.detail(999L));
+    }
+
+    @Test
+    @DisplayName("报告里的 requestNo / orderId 也卡列宽：超长与换行 400，不往库里塞")
+    void rejectsOversizedRequestNoAndOrderId() {
+        assertCode("400", () -> service.record("order-service", null, report(true, 1, 0,
+                "1", "r".repeat(ReleaseReportService.MAX_REQUEST_NO_LENGTH + 1))));
+        assertCode("400", () -> service.record("order-service", null, report(true, 1, 0,
+                "1", "smoke\n1")));
+        assertCode("400", () -> service.record("order-service", null, report(true, 1, 0,
+                "o".repeat(ReleaseReportService.MAX_ORDER_ID_LENGTH + 1), "smoke-1")));
+        // 换个中间夹换行的：末尾换行会被 trim 掉，那是正常的「脚本多打了个回车」，不算脏数据
+        assertCode("400", () -> service.record("order-service", null, report(true, 1, 0, "10\n01", "smoke-1")));
+        verify(repository, never()).insert(any());
+    }
+
+    @Test
+    @DisplayName("刚好到列宽的两个字段照样能落库，值仍是去空白后的原文")
+    void acceptsFieldsAtColumnWidth() {
+        String requestNo = "r".repeat(ReleaseReportService.MAX_REQUEST_NO_LENGTH);
+        String orderId = "o".repeat(ReleaseReportService.MAX_ORDER_ID_LENGTH);
+        service.record("order-service", null, report(true, 1, 0, orderId, requestNo));
+
+        ArgumentCaptor<ReleaseRecordWrite> captor = ArgumentCaptor.forClass(ReleaseRecordWrite.class);
+        verify(repository).insert(captor.capture());
+        assertEquals(requestNo, captor.getValue().requestNo(), "128 正好放得下 VARCHAR(128)");
+        assertEquals(orderId, captor.getValue().orderId(), "64 正好放得下 VARCHAR(64)");
     }
 
     @Test
