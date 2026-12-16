@@ -23,9 +23,11 @@ public class ReleaseReportController {
     @PostMapping(path = "/release/report")
     public Result report(@RequestParam(value = "application", required = false) String application,
                          @RequestParam(value = "ticketPath", required = false) String ticketPath,
+                         @RequestParam(value = "image", required = false) String image,
+                         @RequestParam(value = "revision", required = false) String revision,
                          @RequestBody(required = false) String body) {
         try {
-            return success(service.record(application, ticketPath, body));
+            return success(service.record(application, ticketPath, image, revision, body));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
@@ -34,9 +36,11 @@ public class ReleaseReportController {
     @PostMapping(path = "/release/rollback")
     public Result rollback(@RequestParam(value = "application", required = false) String application,
                            @RequestParam(value = "ticketPath", required = false) String ticketPath,
-                           @RequestParam(value = "rolledBackTo", required = false) String rolledBackTo) {
+                           @RequestParam(value = "rolledBackTo", required = false) String rolledBackTo,
+                           @RequestParam(value = "image", required = false) String image,
+                           @RequestParam(value = "revision", required = false) String revision) {
         try {
-            return success(service.recordRollback(application, ticketPath, rolledBackTo));
+            return success(service.recordRollback(application, ticketPath, rolledBackTo, image, revision));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

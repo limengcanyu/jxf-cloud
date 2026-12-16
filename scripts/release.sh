@@ -37,7 +37,7 @@
 #          ALERTMANAGER_URL 透传给 silence.sh；ALERT_SERVICE_URL 等同于 --alert-url。
 # 报告上传：配了 --alert-url 就把冒烟报告 POST 给 alert-service（成功失败都传）；
 #          上传失败只在输出里标 [warn]，**不改变发布结论**（结论由冒烟定）。
-# 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
+# 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 版本 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
 #        失败也写，--dry-run 不写（没发生的事写成记录会误导）；路径同时以 ticketPath 上报，
 #        存进 release_record.ticket_path，换台机器也能从 GET /release/last 找到它。
 # 退出码：0 成功，1 流程失败，2 用法错误。
@@ -70,6 +70,8 @@ SELF_CHECK=0
 SILENCED=0
 LEFTOVER_SILENCE=0
 FORCE=0
+DEPLOY_IMAGE=""
+DEPLOY_REVISION=
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -162,6 +164,7 @@ write_ticket() {
     echo "- 时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "- 结论：$verdict"
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
+    echo "- 版本：$(version_line)"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
       echo "- 冒烟报告：${REPORT}${size}"
@@ -224,6 +227,35 @@ guard_concurrent_rollout() {
   esac
   echo "   没有别的发布在滚（generation 已 observed，副本都就绪）"
   return 0
+}
+
+# 读当前 deployment 跑的是哪个镜像、哪个 revision：只用来存档，读不到就留空，绝不阻断发布
+read_deploy_version() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $KUBECTL -n $NAMESPACE get deployment/$DEPLOY -o jsonpath='{.spec.template.spec.containers[0].image}'"
+    echo "   [dry-run] $KUBECTL -n $NAMESPACE get deployment/$DEPLOY -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}'"
+    return 0
+  fi
+  DEPLOY_IMAGE="$("$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" \
+    -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
+  DEPLOY_REVISION="$("$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" \
+    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null || true)"
+  DEPLOY_IMAGE="$(printf '%s' "$DEPLOY_IMAGE" | tr -d '\r\n')"
+  DEPLOY_REVISION="$(printf '%s' "$DEPLOY_REVISION" | tr -d '\r\n')"
+  if [ -z "$DEPLOY_IMAGE" ] && [ -z "$DEPLOY_REVISION" ]; then
+    echo "   [warn] 读不到 ${NAMESPACE}/${DEPLOY} 的镜像与 revision（没权限或对象不存在），发布单会写「未知」" >&2
+    return 0
+  fi
+  echo "   版本：${DEPLOY_IMAGE:-未知}（revision ${DEPLOY_REVISION:-未知}）"
+}
+
+# 发布单里的「版本」一行：两个都可能为空，读不到就写未知，不编
+version_line() {
+  if [ -z "$DEPLOY_IMAGE" ] && [ -z "$DEPLOY_REVISION" ]; then
+    echo "未知（没读到 deployment 的镜像与 revision）"
+    return 0
+  fi
+  printf '%s（revision %s）' "${DEPLOY_IMAGE:-未知}" "${DEPLOY_REVISION:-未知}"
 }
 
 # dry-run 只打印，不执行
@@ -296,6 +328,12 @@ upload_report() {
   local url="$ALERT_URL/release/report?application=$APPLICATION"
   if [ -n "$TICKET" ]; then
     url="$url&ticketPath=$(url_encode "$TICKET")"
+  fi
+  if [ -n "$DEPLOY_IMAGE" ]; then
+    url="$url&image=$(url_encode "$DEPLOY_IMAGE")"
+  fi
+  if [ -n "$DEPLOY_REVISION" ]; then
+    url="$url&revision=$(url_encode "$DEPLOY_REVISION")"
   fi
   # dry-run 排在文件检查之前：这时冒烟只是被打印，报告文件本来就不存在
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -402,6 +440,8 @@ run_release() {
     end_step "成功"
   fi
 
+  read_deploy_version
+
   step "4/6 冒烟"
   begin_step "4/6 冒烟"
   local -a args=()
@@ -468,6 +508,12 @@ upload_rollback() {
   fi
   if [ -n "$ROLLED_BACK_TO" ]; then
     url="$url&rolledBackTo=$(url_encode "$ROLLED_BACK_TO")"
+  fi
+  if [ -n "$DEPLOY_IMAGE" ]; then
+    url="$url&image=$(url_encode "$DEPLOY_IMAGE")"
+  fi
+  if [ -n "$DEPLOY_REVISION" ]; then
+    url="$url&revision=$(url_encode "$DEPLOY_REVISION")"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 -X POST $url"
@@ -538,6 +584,8 @@ run_rollback() {
     return 1
   fi
   end_step "成功"
+
+  read_deploy_version
 
   begin_step "3/4 回滚后自查"
   local check_state="跳过（没配 --order）" check_args=()
@@ -631,10 +679,17 @@ if [ -n "${FAKE_KUBECTL_FAIL_MATCH:-}" ]; then
     *"$FAKE_KUBECTL_FAIL_MATCH"*) exit 1 ;;
   esac
 fi
-# 并发检查会问 generation / observedGeneration / updated / total / available：
-# 默认「空着」；想演「已经有滚动在跑」就设 FAKE_ROLLOUT_STATE="2 1 1 2 2"
+# -o jsonpath= 会被问三种：镜像、revision、并发检查的副本数，按字段分发。
+# 并发检查默认「空着」；想演「已经有滚动在跑」就设 FAKE_ROLLOUT_STATE="2 1 1 2 2"。
+# 想演「读不到版本」就显式给空的 FAKE_IMAGE="" FAKE_REVISION=""（:- 会把空当没设，所以用 -）。
 case "$*" in
-  *"-o jsonpath="*) echo "${FAKE_ROLLOUT_STATE:-1 1 2 2 2}"; exit 0 ;;
+  *"-o jsonpath="*)
+    case "$*" in
+      *'.spec.template.spec.containers[0].image'*) echo "${FAKE_IMAGE-registry/athena/order:1.4.0}" ;;
+      *'.metadata.annotations.deployment\.kubernetes\.io/revision'*) echo "${FAKE_REVISION-42}" ;;
+      *) echo "${FAKE_ROLLOUT_STATE:-1 1 2 2 2}" ;;
+    esac
+    exit 0 ;;
 esac
 exit 0
 FAKE
@@ -682,7 +737,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/9：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/10：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -712,6 +767,11 @@ FAKE
   assert_contains "发布单带冒烟报告路径" "$tmp/ticket-a.md" "$rdir/release-order-service-"
   assert_contains "发布单记了步骤耗时" "$tmp/ticket-a.md" "| 4/6 冒烟 |"
   assert_contains "上传地址带 ticketPath（发布单路径进监控）" "$log_a" "ticketPath="
+  assert_contains "读了 deployment 的镜像" "$log_a" "get deployment/athena-order -o jsonpath="
+  assert_contains "上传地址带 image" "$log_a" "&image="
+  assert_contains "上传地址带 revision" "$log_a" "&revision=42"
+  assert_contains "发布单里有版本行" "$tmp/ticket-a.md" \
+    "- 版本：registry/athena/order:1.4.0（revision 42）"
   local line_start line_restart line_smoke line_curl line_stop
   line_start="$(grep -n "silence start" "$log_a" | head -1 | cut -d: -f1)"
   line_restart="$(grep -n "rollout restart" "$log_a" | head -1 | cut -d: -f1)"
@@ -726,7 +786,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/9：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/10：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -746,7 +806,7 @@ FAKE
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
 
-  echo "== 自检 3/9：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/10：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -764,13 +824,15 @@ FAKE
   assert_contains "dry-run 也打印报告路径" "$tmp/c.out" "--report $rdir/release-order-service-"
   assert_contains "dry-run 打印了计划" "$tmp/c.out" "[dry-run] $fakes/smoke.sh --order"
   assert_contains "dry-run 打印上传计划" "$tmp/c.out" "[dry-run] $fakes/curl -sS --max-time 5 -X POST"
+  assert_contains "dry-run 打印取版本的 kubectl" "$tmp/c.out" \
+    "[dry-run] $fakes/kubectl -n athena get deployment/athena-order -o jsonpath='{.spec.template.spec.containers[0].image}'"
   if [ -e "$tmp/ticket-c.md" ]; then
     echo "   [FAIL] dry-run 却写了发布单"; FAIL=$((FAIL + 1))
   else
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/9：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/10：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -789,6 +851,9 @@ FAKE
   assert_contains "回滚完撤静默" "$log_d" "silence stop order-service"
   assert_contains "回滚单结论=回滚完成" "$tmp/ticket-d.md" "结论：回滚完成"
   assert_contains "回滚单记了自查结果" "$tmp/ticket-d.md" "回滚后自查：通过"
+  assert_contains "回滚单也带版本行" "$tmp/ticket-d.md" "- 版本：registry/athena/order:1.4.0"
+  assert_contains "回滚上报也带 image / revision" "$log_d" "&image="
+  assert_contains "回滚上报带 revision" "$log_d" "&revision=42"
   assert_contains "回滚记录 POST 到 /release/rollback" "$log_d" \
     "/release/rollback?application=order-service"
   assert_contains "回滚记录带上目标版本" "$log_d" "rolledBackTo=41"
@@ -809,7 +874,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/9：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/10：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -823,7 +888,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/9：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/10：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -836,7 +901,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/9：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/10：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -852,7 +917,7 @@ FAKE
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
-  echo "== 自检 8/9：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  echo "== 自检 8/10：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
   log_g="$tmp/g.log"
   : > "$log_g"
   code=0
@@ -868,7 +933,7 @@ FAKE
   assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
   assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
 
-  echo "== 自检 9/9：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  echo "== 自检 9/10：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
   log_h="$tmp/h.log"
   : > "$log_h"
   code=0
@@ -894,6 +959,22 @@ FAKE
   grep -q "已经有一次滚动在跑" "$tmp/i.out" \
     && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
+
+  echo "== 自检 10/10：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
+  log_j="$tmp/j.log"
+  : > "$log_j"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_j" FAKE_IMAGE="" FAKE_REVISION="" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-j.md" \
+    >"$tmp/j.out" 2>&1 || code=$?
+  assert_eq "读不到版本发布照样成功" "$code" "0"
+  assert_contains "读不到就明说" "$tmp/j.out" "[warn] 读不到 athena/athena-order 的镜像与 revision"
+  assert_contains "发布单写未知不编" "$tmp/ticket-j.md" "- 版本：未知（没读到 deployment 的镜像与 revision）"
+  assert_eq "空值不拼 image" "$(grep -c '&image=' "$log_j")" "0"
+  assert_eq "空值不拼 revision" "$(grep -c '&revision=' "$log_j")" "0"
+  assert_contains "报告照样上报" "$log_j" "POST http://127.0.0.1:18085/release/report?application=order-service"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

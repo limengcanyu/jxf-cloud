@@ -8,8 +8,10 @@ import java.time.Instant;
  * @param kind       记录类型（release 发布 / rollback 回滚），一眼看出这次是发还是撤
  * @param finishedAt 结束时间（列表就是按它倒序）
  * @param ticketPath 发布单路径，可空；一次看全「最近几次各自的发布单在哪」
+ * @param imageTag   这次上的（回滚记录里是回滚后的）镜像，可空
+ * @param revision   deployment revision，可空
  */
 public record ReleaseHistoryItem(String application, String kind, Instant finishedAt, boolean ok,
                                  String requestNo, String orderId, int passed, int failed,
-                                 String ticketPath, Instant receivedAt) {
+                                 String ticketPath, String imageTag, String revision, Instant receivedAt) {
 }

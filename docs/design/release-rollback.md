@@ -71,10 +71,10 @@ kubectl -n athena rollout status deployment/athena-order --timeout=300s
 
 ## 5. 验收
 
-`./scripts/release.sh --self-check` 已是九种剧本（回滚相关四组 + 手工静默残留一组 + 发布侧并发保护一组）：
+`./scripts/release.sh --self-check` 已是十种剧本（回滚相关四组 + 手工静默残留一组 + 发布侧并发保护一组 + 版本留痕一组）：
 
 - **回滚全绿**：退出码 0；调用顺序 `rollout undo` → `rollout status` → `smoke --rollback-check` → `silence stop` → 上报；**全程没有 `silence start`**（回滚不该新建静默）；回滚单结论 `回滚完成` 且记「回滚后自查：通过」。
 - **回滚自查失败**：假冒烟退出 1，断言退出码 1、**仍然撤了静默**、回滚单结论 `回滚完成但自查未通过`、单子里给了重跑自查的命令。
 - **回滚失败**：让假 `kubectl` 在 `rollout undo` 上退出 1，断言退出码 1、**没有调用 `silence stop`**、**没有跑自查**、回滚单结论 `回滚失败`。
 
-`verify.sh` 的 `[release]` 段同步：用法检查 3 条，自检基线 37 → 42 → **50**（[回滚也进监控](release-rollback-record.md) 加 `--rolled-back-to`，这一件加自查）。
+`verify.sh` 的 `[release]` 段同步：用法检查 3 条，自检基线 37 → 42 → 50 → 56 → 70 → **84**（[回滚也进监控](release-rollback-record.md) 加 `--rolled-back-to`，这一件加自查；之后依次是静默去重、并发互斥、[版本留痕](release-image-trace.md)）。

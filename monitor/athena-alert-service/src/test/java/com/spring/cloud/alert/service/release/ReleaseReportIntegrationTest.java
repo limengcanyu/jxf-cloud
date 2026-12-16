@@ -206,6 +206,62 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("image / revision 落库并在 /release/last 与 /release/history 回显；不传则都是 null")
+    void imageAndRevisionRoundTrip() {
+        postReport("order-service", null, "registry/athena/order:1.4.0", "42",
+                report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+
+        assertEquals("registry/athena/order:1.4.0", jdbcTemplate.queryForObject(
+                "SELECT image_tag FROM release_record", String.class));
+        assertEquals("42", jdbcTemplate.queryForObject("SELECT revision FROM release_record", String.class));
+        String last = getLast("order-service");
+        assertTrue(last.contains("\"imageTag\":\"registry/athena/order:1.4.0\""), last);
+        assertTrue(last.contains("\"revision\":\"42\""), last);
+
+        String history = get("/release/history?application=order-service");
+        assertTrue(history.contains("\"imageTag\":\"registry/athena/order:1.4.0\""), history);
+
+        jdbcTemplate.update("DELETE FROM release_record");
+        postReport("order-service", null, null, null, report(true, 1, 0, "1002", "2026-12-13T12:01:00Z"));
+        assertEquals(null, jdbcTemplate.queryForObject("SELECT image_tag FROM release_record", String.class));
+        assertTrue(jdbcTemplate.queryForObject("SELECT revision FROM release_record", Object.class) == null,
+                "不传 revision 就该是 null");
+        String lastWithout = getLast("order-service");
+        assertTrue(lastWithout.contains("\"imageTag\":null") && lastWithout.contains("\"revision\":null"),
+                lastWithout);
+    }
+
+    @Test
+    @DisplayName("image 含换行 400 且不落库；超长同样拒")
+    void rejectsBadImageAndRevision() {
+        String body = postReport("order-service", null, "registry/athena/order:1.4\n0", null,
+                report(true, 1, 0, "1", "2026-12-13T12:00:00Z"));
+        assertTrue(body.contains("\"code\":\"400\""), body);
+
+        String tooLong = postReport("order-service", null, null, "4".repeat(65),
+                report(true, 1, 0, "1", "2026-12-13T12:01:00Z"));
+        assertTrue(tooLong.contains("\"code\":\"400\""), tooLong);
+        assertEquals(0, count("SELECT COUNT(*) FROM release_record"), "脏数据一条都不许落");
+    }
+
+    @Test
+    @DisplayName("回滚记录也带 image / revision：回滚后跑的是哪一版一目了然")
+    void rollbackCarriesImageAndRevision() {
+        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        String body = postRollback("order-service", null, "41", "registry/athena/order:1.3.9", "43");
+        assertTrue(body.contains("\"code\":\"0\""), body);
+
+        assertTrue(jdbcTemplate.queryForObject(
+                "SELECT image_tag FROM release_record ORDER BY id DESC LIMIT 1", String.class)
+                .equals("registry/athena/order:1.3.9"));
+        assertEquals("43", jdbcTemplate.queryForObject(
+                "SELECT revision FROM release_record ORDER BY id DESC LIMIT 1", String.class));
+        String last = getLast("order-service");
+        assertTrue(last.contains("\"imageTag\":\"registry/athena/order:1.3.9\""), last);
+        assertTrue(last.contains("\"revision\":\"43\""), last);
+    }
+
+    @Test
     @DisplayName("/release/history 带 kind：发布与回滚交替时一眼看出哪条是撤")
     void historyCarriesKind() {
         postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
@@ -382,12 +438,22 @@ class ReleaseReportIntegrationTest {
     }
 
     private String postReport(String application, String ticketPath, String json) {
+        return postReport(application, ticketPath, null, null, json);
+    }
+
+    private String postReport(String application, String ticketPath, String image, String revision, String json) {
         // 用 URI 对象而不是字符串：RestClient 对字符串会再编码一次，%2F 会变成 %252F
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + "/release/report")
                 .queryParam("application", application);
         if (ticketPath != null) {
             builder.queryParam("ticketPath", ticketPath);
+        }
+        if (image != null) {
+            builder.queryParam("image", image);
+        }
+        if (revision != null) {
+            builder.queryParam("revision", revision);
         }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())
@@ -408,6 +474,11 @@ class ReleaseReportIntegrationTest {
     }
 
     private String postRollback(String application, String ticketPath, String rolledBackTo) {
+        return postRollback(application, ticketPath, rolledBackTo, null, null);
+    }
+
+    private String postRollback(String application, String ticketPath, String rolledBackTo, String image,
+                                String revision) {
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + "/release/rollback")
                 .queryParam("application", application);
@@ -416,6 +487,12 @@ class ReleaseReportIntegrationTest {
         }
         if (rolledBackTo != null) {
             builder.queryParam("rolledBackTo", rolledBackTo);
+        }
+        if (image != null) {
+            builder.queryParam("image", image);
+        }
+        if (revision != null) {
+            builder.queryParam("revision", revision);
         }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())

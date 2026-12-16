@@ -59,6 +59,12 @@ public class ReleaseReportService {
     /** 回滚目标版本（revision 号或镜像 tag），128 字符够长；超了就是塞了别的什么东西。 */
     static final int MAX_ROLLED_BACK_TO_LENGTH = 128;
 
+    /** 镜像串可能自带 registry、digest（{@code repo:tag@sha256:…}），512 字符留足余量。 */
+    static final int MAX_IMAGE_LENGTH = 512;
+
+    /** deployment revision 就是个递增整数，64 字符只是防呆。 */
+    static final int MAX_REVISION_LENGTH = 64;
+
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
     /** 路径里出现换行/制表符只可能是拼错或注入，直接拒。 */
@@ -74,11 +80,23 @@ public class ReleaseReportService {
     }
 
     /**
-     * @param ticketPath 发布单路径，可空；alert-service 与构建机不同机，所以不校验文件是否存在
+     * 不传镜像/revision 时的口径：两列落 {@code null}，和加这两个字段之前完全一样（老调用方不受影响）。
      */
     public ReleaseRecord record(String application, String ticketPath, String body) {
+        return record(application, ticketPath, null, null, body);
+    }
+
+    /**
+     * @param ticketPath 发布单路径，可空；alert-service 与构建机不同机，所以不校验文件是否存在
+     * @param imageTag   这次发布实际运行的镜像，可空（老调用方不知道这一项，不因此拒收）
+     * @param revision   这次发布的 deployment revision，可空
+     */
+    public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
+                                String body) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
+        String image = optionalImage(imageTag);
+        String rev = optionalRevisionField(revision);
         if (body == null || body.isBlank()) {
             throw new ReleaseReportException("400", "请求体不能为空：应为 smoke.sh --report 输出的 JSON");
         }
@@ -98,11 +116,12 @@ public class ReleaseReportService {
         int passed = report.assertions().passed() == null ? 0 : Math.max(0, report.assertions().passed());
 
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, body,
-                Instant.now());
+                report.ok(), trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, image, rev,
+                body, Instant.now());
         repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), write.requestNo(), write.orderId(), passed, failed, ticket, write.receivedAt());
+                report.ok(), write.requestNo(), write.orderId(), passed, failed, ticket, image, rev,
+                write.receivedAt());
         metrics.record(record);
         return record;
     }
@@ -114,25 +133,38 @@ public class ReleaseReportService {
      * 于是「冒烟红了半小时还没人撤」那条告警自动停——但 {@code smoke_ok} 不动，
      * 「最近一次发布仍是坏的」由 {@code AthenaReleaseSmokeFailed} 继续压着，逼着再发一版。
      *
-     * @param ticketPath   回滚单路径，可空
-     * @param rolledBackTo 回滚到的版本（revision 号或镜像 tag），可空
+     * 不传镜像/revision 时的口径同 {@link #record(String, String, String)}。
      */
     public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo) {
+        return recordRollback(application, ticketPath, rolledBackTo, null, null);
+    }
+
+    /**
+     * @param ticketPath   回滚单路径，可空
+     * @param rolledBackTo 回滚到的版本（revision 号或镜像 tag），可空
+     * @param imageTag     回滚后实际运行的镜像，可空
+     * @param newRevision  回滚后的 deployment revision（不是 rolledBackTo：一个回答「现在是第几次」，
+     *                     一个回答「撤回到了哪一版」），可空
+     */
+    public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo, String imageTag,
+                                        String newRevision) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
-        String revision = optionalRevision(rolledBackTo);
+        String rolledBackToValue = optionalRevision(rolledBackTo);
+        String image = optionalImage(imageTag);
+        String rev = optionalRevisionField(newRevision);
         Instant finishedAt = Instant.now();
         JSONObject payload = new JSONObject();
         payload.put("kind", ReleaseRecord.KIND_ROLLBACK);
-        if (revision != null) {
-            payload.put("rolledBackTo", revision);
+        if (rolledBackToValue != null) {
+            payload.put("rolledBackTo", rolledBackToValue);
         }
         String body = payload.toJSONString();
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, body, finishedAt);
+                null, null, 0, 0, ticket, image, rev, body, finishedAt);
         repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, write.receivedAt());
+                null, null, 0, 0, ticket, image, rev, write.receivedAt());
         metrics.record(record);
         return record;
     }
@@ -370,6 +402,34 @@ public class ReleaseReportService {
             throw new ReleaseReportException("400", "ticketPath 不允许控制字符（换行、制表符等）");
         }
         return path;
+    }
+
+    private static String optionalImage(String image) {
+        String value = trim(image);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_IMAGE_LENGTH) {
+            throw new ReleaseReportException("400", "image 超过 " + MAX_IMAGE_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "image 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
+    private static String optionalRevisionField(String revision) {
+        String value = trim(revision);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_REVISION_LENGTH) {
+            throw new ReleaseReportException("400", "revision 超过 " + MAX_REVISION_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "revision 不允许控制字符（换行、制表符等）");
+        }
+        return value;
     }
 
     private static String optionalRevision(String rolledBackTo) {

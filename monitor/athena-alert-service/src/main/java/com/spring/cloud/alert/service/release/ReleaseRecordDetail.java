@@ -9,9 +9,12 @@ import java.time.Instant;
  * 而摘要只需要结论与断言计数。
  *
  * @param ticketPath 发布单路径（只存指针，正文不在这）
+ * @param imageTag   实际运行的镜像，可空
+ * @param revision   deployment revision，可空
  * @param reportJson 上传时的报告原文（整份 JSON）
  */
 public record ReleaseRecordDetail(String application, String kind, Instant startedAt, Instant finishedAt,
                                   boolean ok, String requestNo, String orderId, int passed, int failed,
-                                  String ticketPath, Instant receivedAt, String reportJson) {
+                                  String ticketPath, String imageTag, String revision, Instant receivedAt,
+                                  String reportJson) {
 }

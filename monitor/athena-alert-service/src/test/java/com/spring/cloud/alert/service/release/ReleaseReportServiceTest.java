@@ -124,7 +124,7 @@ class ReleaseReportServiceTest {
     @DisplayName("latest 不传 application 走全局最近一条")
     void latestWithoutApplication() {
         ReleaseRecordDetail record = new ReleaseRecordDetail("order-service", ReleaseRecord.KIND_RELEASE, null,
-                Instant.now(), true, "r", "1", 1, 0, null, Instant.now(), "{}");
+                Instant.now(), true, "r", "1", 1, 0, null, null, null, Instant.now(), "{}");
         when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
 
         assertEquals(record, service.latest(" "));
@@ -156,16 +156,59 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("image / revision：缺省为 null，合法值原样落库与回显")
+    void recordsImageAndRevision() {
+        ReleaseRecord without = service.record("order-service", null, null, null, report(true, 1, 0, "1"));
+        assertNull(without.imageTag());
+        assertNull(without.revision());
+
+        ReleaseRecord with = service.record("order-service", null,
+                " registry/athena/order:1.4.0 ", " 42 ", report(true, 1, 0, "1"));
+        assertEquals("registry/athena/order:1.4.0", with.imageTag());
+        assertEquals("42", with.revision());
+    }
+
+    @Test
+    @DisplayName("image / revision：超长与含控制字符 400，不落库")
+    void validatesImageAndRevision() {
+        assertCode("400", () -> service.record("order-service", null, "i".repeat(513), null,
+                report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("order-service", null, "a\nb:1.0", null,
+                report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("order-service", null, null, "4".repeat(65),
+                report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("order-service", null, null, "42\n43",
+                report(true, 1, 0, "1")));
+    }
+
+    @Test
+    @DisplayName("回滚记录也带 image / revision：一个回答「现在跑什么」，一个回答「第几次」")
+    void rollbackCarriesImageAndRevision() {
+        ReleaseRecord record = service.recordRollback("order-service", null, "41",
+                "registry/athena/order:1.3.9", "43");
+
+        assertEquals("registry/athena/order:1.3.9", record.imageTag());
+        assertEquals("43", record.revision());
+
+        ArgumentCaptor<ReleaseRecordWrite> captor = ArgumentCaptor.forClass(ReleaseRecordWrite.class);
+        verify(repository).insert(captor.capture());
+        ReleaseRecordWrite write = captor.getValue();
+        assertEquals("registry/athena/order:1.3.9", write.imageTag());
+        assertEquals("43", write.revision());
+        assertTrue(write.reportJson().contains("\"rolledBackTo\":\"41\""), write.reportJson());
+    }
+
+    @Test
     @DisplayName("统计：次数与「最后一条」按服务合并，成功率两位小数，回滚最后一条也算好")
     void mergesCountsWithLatest() {
         ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0.0d, null, true, null);
         when(repository.countByApplication(any(), any())).thenReturn(List.of(twiceOneFailed));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of(
                 new ReleaseRecord("order-service", ReleaseRecord.KIND_ROLLBACK, null,
-                        Instant.parse("2026-12-14T03:00:00Z"), true, null, null, 0, 0, null,
+                        Instant.parse("2026-12-14T03:00:00Z"), true, null, null, 0, 0, null, null, null,
                         Instant.parse("2026-12-14T03:00:01Z")),
                 new ReleaseRecord("order-service", ReleaseRecord.KIND_RELEASE, null,
-                        Instant.parse("2026-12-14T02:00:00Z"), false, null, null, 0, 8, null,
+                        Instant.parse("2026-12-14T02:00:00Z"), false, null, null, 0, 8, null, null, null,
                         Instant.parse("2026-12-14T02:00:01Z"))));
 
         List<ReleaseStatsItem> rows = service.stats("order-service", 7);
@@ -286,6 +329,7 @@ class ReleaseReportServiceTest {
                 new ReleaseRecordDetail("order-service", ReleaseRecord.KIND_RELEASE,
                         Instant.parse("2026-12-13T11:59:57Z"), Instant.parse("2026-12-13T12:00:00Z"),
                         true, "smoke-1", "1001", 11, 0, "logs/ticket.md",
+                        "registry/athena/order:1.4.0", "42",
                         Instant.parse("2026-12-13T12:00:01Z"), report(true, 11, 0, "1001"))));
 
         ReleaseRecordDetail detail = service.latest("order-service");

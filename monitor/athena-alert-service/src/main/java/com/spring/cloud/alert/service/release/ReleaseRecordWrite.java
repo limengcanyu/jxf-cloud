@@ -7,5 +7,6 @@ import java.time.Instant;
  */
 public record ReleaseRecordWrite(String application, String kind, Instant startedAt, Instant finishedAt,
                                  boolean ok, String requestNo, String orderId, int passed, int failed,
-                                 String ticketPath, String reportJson, Instant receivedAt) {
+                                 String ticketPath, String imageTag, String revision, String reportJson,
+                                 Instant receivedAt) {
 }
