@@ -502,9 +502,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `reportJson` 只有 `{"kind":"rollback","rolledBackTo":"41"}`。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
 `/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。
 `data.ok` 是结论，`data.passed` / `data.failed` 是断言计数，`/release/last` 的 `data.reportJson` 里能逐条看断言。
-`/release/stats` 按服务给出窗口内的 `releases` / `failed` / `rollbacks` / `successRate`
+`/release/stats` 按服务给出窗口内的 `releases` / `failed` / `rollbacks` / `reboots` / `successRate`
 （两位小数；一次没发时是 0 不是 1）与最后一条的 `lastKind` / `lastOk` / `lastFinishedAt`，
-复盘「这周谁最不稳」不用翻 history 自己数（见 [发布统计](design/release-stats.md)）。
+复盘「这周谁最不稳」不用翻 history 自己数（见 [发布统计](design/release-stats.md)）；
+`reboots` 是「相邻两次发布用的是同一个镜像」的次数——发版很勤但版本没动，这个数会顶上来
+（见 [同镜像重启计数](design/release-stats-reboots.md)）。
 `/release/retention` 是容量视图：`total` / `older` / `wouldDelete` / `pinned` 与每个服务一行，
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，

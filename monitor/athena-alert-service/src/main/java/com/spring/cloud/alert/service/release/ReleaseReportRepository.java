@@ -150,7 +150,37 @@ public class ReleaseReportRepository {
         sql.append(" GROUP BY application ORDER BY application");
         return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new ReleaseStatsItem(
                 rs.getString("application"), rs.getInt("releases"), rs.getInt("failed"),
-                rs.getInt("rollbacks"), 0.0d, null, true, null), args.toArray());
+                rs.getInt("rollbacks"), 0, 0.0d, null, true, null), args.toArray());
+    }
+
+    /**
+     * 窗口内每次发布用的镜像，按服务与时间正序——给服务层数「相邻两次是不是同一个镜像」。
+     * <p>
+     * 只取 {@code kind=release} 且 {@code image_tag} 非空的行：回滚的镜像是「撤回去的那版」，
+     * 两条都没记镜像也不代表同一个镜像。
+     *
+     * @param application 为空表示所有服务
+     * @param since       窗口起点（含），为空不限
+     */
+    public List<ReleaseImageRun> findImageRuns(String application, Instant since) {
+        List<String> conditions = new ArrayList<>(3);
+        List<Object> args = new ArrayList<>(3);
+        conditions.add("kind = ?");
+        args.add(ReleaseRecord.KIND_RELEASE);
+        conditions.add("image_tag IS NOT NULL");
+        if (since != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        String sql = "SELECT application, image_tag FROM release_record WHERE "
+                + String.join(" AND ", conditions)
+                + " ORDER BY application, finished_at, id";
+        return jdbcTemplate.query(sql, (rs, rowNum) -> new ReleaseImageRun(
+                rs.getString("application"), rs.getString("image_tag")), args.toArray());
     }
 
     /**

@@ -235,16 +235,44 @@ public class ReleaseReportService {
         for (ReleaseRecord record : repository.findLatestInWindow(app, since)) {
             latest.putIfAbsent(record.application(), record);
         }
+        Map<String, Integer> reboots = countReboots(repository.findImageRuns(app, since));
         List<ReleaseStatsItem> rows = new ArrayList<>(counts.size());
         for (ReleaseStatsItem count : counts) {
             ReleaseRecord last = latest.get(count.application());
             rows.add(new ReleaseStatsItem(count.application(), count.releases(), count.failed(),
-                    count.rollbacks(), successRate(count.releases(), count.failed()),
+                    count.rollbacks(), reboots.getOrDefault(count.application(), 0),
+                    successRate(count.releases(), count.failed()),
                     last == null ? null : last.finishedAt(),
                     last == null || last.ok(),
                     last == null ? null : last.kind()));
         }
         return rows;
+    }
+
+    /**
+     * 「同一镜像重复发布」的次数：正序扫一遍，同服务且镜像与上一条相同就记一次。
+     * <p>
+     * 不做成 SQL：数「相邻重复」要窗口函数或自连接，比这十几行难读，而记录量是「每次发布一行」。
+     * 明细里不会有空镜像（查询时就过滤了），但仍按「空不参与比较」写，免得哪天换了查询。
+     */
+    static Map<String, Integer> countReboots(List<ReleaseImageRun> runs) {
+        Map<String, Integer> counts = new HashMap<>();
+        String lastApplication = null;
+        String lastImage = null;
+        for (ReleaseImageRun run : runs) {
+            if (run.application() == null || run.imageTag() == null) {
+                // 镜像不明的一条把「相邻」打断：不知道中间那条是什么镜像，就不能说前后两次同一个
+                lastApplication = null;
+                lastImage = null;
+                continue;
+            }
+            if (run.application().equals(lastApplication) && run.imageTag().equals(lastImage)) {
+                counts.merge(run.application(), 1, Integer::sum);
+            }
+            lastApplication = run.application();
+            lastImage = run.imageTag();
+        }
+        return counts;
     }
 
     /**

@@ -20,7 +20,7 @@
 
 ```json
 {"code":"0","message":"ok","data":[
-  {"application":"order-service","releases":3,"failed":1,"rollbacks":1,
+  {"application":"order-service","releases":3,"failed":1,"rollbacks":1,"reboots":1,
    "successRate":0.67,"lastFinishedAt":"2026-12-15T09:12:00Z","lastOk":true,"lastKind":"rollback"}
 ]}
 ```
@@ -39,14 +39,19 @@ curl -s "$BASE/release/stats?application=order-service&days=30" | python3 -m jso
 - `failed` 是 `kind=release AND smoke_ok=0` 的次数。
 - `successRate = (releases - failed) / releases`，保留两位小数；**窗口内一次没发时是 0，不是 1**：
   「没发过」和「全都成功」在复盘里是两件完全不同的事。
+- `reboots`：窗口内**相邻两次发布用的是同一个镜像**的次数（`A A A` → 2、`A B A` → 0、
+  跨服务不串、`image_tag` 为空的那条把「相邻」打断）。它高说明「发版很勤但版本没动」，
+  口径与取舍见 [同镜像重启计数](release-stats-reboots.md)。
 - `lastOk`：最后一条是发布看冒烟结论，是回滚则恒为 `true`（回滚表示「已经撤了」，是好事）。
 - 一条记录都没有时 `data` 是空数组 + `code=0`，不是 404。
 
 ## 3. 实现要点
 
-- **两条语句，不在 SQL 里炫技**：`countByApplication` 用 `SUM(kind = ?)` 做条件计数、
+- **三条语句，不在 SQL 里炫技**：`countByApplication` 用 `SUM(kind = ?)` 做条件计数、
   `GROUP BY application`；`findLatestInWindow` 按 `finished_at DESC, id DESC` 取窗口内明细，
-  服务层 `putIfAbsent` 保留每个服务的第一条。合成一条要上窗口函数或相关子查询，读起来比两条语句贵。
+  服务层 `putIfAbsent` 保留每个服务的第一条；`findImageRuns` 取窗口内每条发布的镜像，
+  服务层顺序扫一遍数「相邻同镜像」（`reboots`，见 [同镜像重启计数](release-stats-reboots.md)）。
+  合成一条要上窗口函数或相关子查询，读起来比多条语句贵。
 - 两条语句都走 `idx_release_app_finished` / `idx_release_finished`：`finished_at >= ?` 是前缀条件，
   传了 `application` 时 `application = ?` 先过滤，分组只在窗口内的行上做。
 - 时间窗在服务层换算成 `Instant`（`Instant.now().minus(Duration.ofDays(...))`），

@@ -262,6 +262,27 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/stats 的 reboots：同一镜像连着发几次数得出来，别的服务不串")
+    void statsCountsReboots() {
+        postReport("order-service", null, "registry/athena/order:1.4.0", "40",
+                report(true, 5, 0, "1", "2026-12-13T12:00:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.4.0", "41",
+                report(true, 5, 0, "2", "2026-12-13T12:01:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.5.0", "42",
+                report(true, 5, 0, "3", "2026-12-13T12:02:00Z"));
+        postReport("point-service", null, "registry/athena/point:2.0.0", "7",
+                report(true, 5, 0, "4", "2026-12-13T12:03:00Z"));
+
+        String order = get("/release/stats?application=order-service&days=7");
+        assertTrue(order.contains("\"reboots\":1"), "同一镜像连发两次 = 1：" + order);
+        assertTrue(order.contains("\"releases\":3"), order);
+
+        String all = get("/release/stats?days=7");
+        assertTrue(all.contains("\"application\":\"order-service\""), all);
+        assertTrue(all.contains("\"reboots\":0"), "另一个服务只有一条，是 0：" + all);
+    }
+
+    @Test
     @DisplayName("/release/history 能按镜像筛：同一个 tag 发过几次一目了然，老记录与不存在的不报错")
     void historyFiltersByImage() {
         postReport("order-service", null, "registry/athena/order:1.3.9", "39",

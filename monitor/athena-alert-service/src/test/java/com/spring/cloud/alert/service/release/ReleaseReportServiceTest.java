@@ -201,7 +201,8 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("统计：次数与「最后一条」按服务合并，成功率两位小数，回滚最后一条也算好")
     void mergesCountsWithLatest() {
-        ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0.0d, null, true, null);
+        ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0, 0.0d, null, true,
+                null);
         when(repository.countByApplication(any(), any())).thenReturn(List.of(twiceOneFailed));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of(
                 new ReleaseRecord("order-service", ReleaseRecord.KIND_ROLLBACK, null,
@@ -219,6 +220,7 @@ class ReleaseReportServiceTest {
         assertEquals(1, row.failed());
         assertEquals(1, row.rollbacks());
         assertEquals(0.67d, row.successRate(), "3 次发布 1 次失败 = 0.67");
+        assertEquals(0, row.reboots(), "没有镜像明细时是 0，不是 null");
         assertEquals(ReleaseRecord.KIND_ROLLBACK, row.lastKind(), "最后一条是回滚");
         assertTrue(row.lastOk(), "回滚记录算「好」：它表示已经撤了");
         assertEquals(Instant.parse("2026-12-14T03:00:00Z"), row.lastFinishedAt());
@@ -228,7 +230,7 @@ class ReleaseReportServiceTest {
     @DisplayName("统计：没有明细时最后一条留空；没有发布时成功率是 0 不是 1")
     void handlesEmptyDetail() {
         when(repository.countByApplication(any(), any())).thenReturn(List.of(
-                new ReleaseStatsItem("point-service", 0, 0, 2, 0.0d, null, true, null)));
+                new ReleaseStatsItem("point-service", 0, 0, 2, 0, 0.0d, null, true, null)));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
 
         ReleaseStatsItem row = service.stats(null, 1).get(0);
@@ -237,6 +239,54 @@ class ReleaseReportServiceTest {
         assertNull(row.lastKind());
         assertNull(row.lastFinishedAt());
         assertTrue(row.lastOk());
+    }
+
+    @Test
+    @DisplayName("reboots：相邻两次同镜像才算（A A A→2、A B A→0），跨服务不串，空镜像跳过")
+    void countsReboots() {
+        assertEquals(2, ReleaseReportService.countReboots(List.of(
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("order-service", "A"))).get("order-service"));
+
+        assertNull(ReleaseReportService.countReboots(List.of(
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("order-service", "B"),
+                new ReleaseImageRun("order-service", "A"))).get("order-service"), "换过版本就不算");
+
+        // 跨服务不串：order 的最后一条与 point 的第一条哪怕同镜像也不相邻
+        assertEquals(1, ReleaseReportService.countReboots(List.of(
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("point-service", "A"),
+                new ReleaseImageRun("point-service", "A"))).get("point-service"));
+        assertNull(ReleaseReportService.countReboots(List.of(
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("point-service", "A"))).get("point-service"));
+
+        // 空镜像不参与比较：A、null、A 不是「相邻两次同镜像」
+        assertTrue(ReleaseReportService.countReboots(List.of(
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("order-service", null),
+                new ReleaseImageRun("order-service", "A"))).isEmpty());
+    }
+
+    @Test
+    @DisplayName("统计里带上 reboots：按服务取，没记录的服务是 0")
+    void statsCarriesReboots() {
+        when(repository.countByApplication(any(), any())).thenReturn(List.of(
+                new ReleaseStatsItem("order-service", 3, 0, 0, 0, 0.0d, null, true, null),
+                new ReleaseStatsItem("point-service", 1, 0, 0, 0, 0.0d, null, true, null)));
+        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
+        when(repository.findImageRuns(any(), any())).thenReturn(List.of(
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("order-service", "A"),
+                new ReleaseImageRun("point-service", "B")));
+
+        List<ReleaseStatsItem> rows = service.stats(null, 7);
+
+        assertEquals(2, rows.get(0).reboots(), "order 三次同镜像 = 2");
+        assertEquals(0, rows.get(1).reboots(), "point 只有一条 = 0");
     }
 
     @Test

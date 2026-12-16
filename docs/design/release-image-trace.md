@@ -35,7 +35,8 @@ curl -X POST 'http://127.0.0.1:8085/release/rollback?application=order-service&r
   一个回答「现在是第几次」，一个回答「撤回到了哪个版本」，不能混。
 
 `GET /release/last` 与 `/release/history` 的 `data` 各多两个字段 `imageTag`、`revision`；
-`/release/stats` 不动（它是计数，不是版本台账）。
+`/release/stats` 的形状不变（它是计数，不是版本台账），后来只加了「同镜像重启次数」，见
+[同镜像重启计数](release-stats-reboots.md)。
 
 ## 3. 表结构
 
