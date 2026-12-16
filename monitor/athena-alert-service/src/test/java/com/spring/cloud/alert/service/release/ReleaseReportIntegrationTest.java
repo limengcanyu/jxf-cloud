@@ -431,6 +431,25 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/record?requestNo=：只有请求号也能取，重发过取最近入库那份")
+    void recordByRequestNo() {
+        postReport("order-service", report(false, 9, 1, "1001", "2026-12-14T09:30:12Z"));
+        assertTrue(get("/release/record?requestNo=smoke-1").contains("\"failed\":1"),
+                "只有请求号也要能取到：" + get("/release/record?requestNo=smoke-1"));
+
+        // 补传（同一请求号再写一份，结论不同）：两份都留，查要取最近入库那份
+        postReport("order-service", report(false, 9, 4, "1001", "2026-12-14T09:30:12Z"));
+        assertTrue(get("/release/record?requestNo=smoke-1").contains("\"failed\":4"),
+                "同一 requestNo 取最近入库那份：" + get("/release/record?requestNo=smoke-1"));
+        assertEquals(2, count("SELECT COUNT(*) FROM release_record"), "补传是新增不是覆盖");
+
+        assertTrue(get("/release/record?requestNo=smoke-1&id=1").contains("\"code\":\"400\""),
+                "两个坐标只能给一个");
+        assertTrue(get("/release/record").contains("\"code\":\"400\""), "都不给也是 400");
+        assertTrue(get("/release/record?requestNo=no-such").contains("\"code\":\"404\""), "查不到 404");
+    }
+
+    @Test
     @DisplayName("POST 回执带自增主键：release.sh 一条命令就能点开「刚发的那份」")
     void reportResponseCarriesId() {
         String body = report(false, 3, 1, "1002", "2026-12-14T10:00:00Z");

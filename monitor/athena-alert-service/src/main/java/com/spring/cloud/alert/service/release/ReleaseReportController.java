@@ -81,11 +81,15 @@ public class ReleaseReportController {
         }
     }
 
-    /** 按 id 取单条：history 看到哪行红了，拿它的 id 来这儿取整份报告原文。 */
+    /**
+     * 取单条：history 看到哪行红了拿 id 来，或者手上只有冒烟输出的 requestNo——
+     * 两个坐标二选一，同时给是调用方写错（400），不是我们替它猜。
+     */
     @GetMapping(path = "/release/record")
-    public Result record(@RequestParam(value = "id", required = false) Long id) {
+    public Result record(@RequestParam(value = "id", required = false) Long id,
+                         @RequestParam(value = "requestNo", required = false) String requestNo) {
         try {
-            return success(service.detail(id));
+            return success(service.detail(id, requestNo));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

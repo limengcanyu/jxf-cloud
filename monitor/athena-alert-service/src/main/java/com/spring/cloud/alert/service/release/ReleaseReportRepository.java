@@ -115,6 +115,22 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 按请求号取最近一次（同一请求号可能重发、补传过多次）。
+     * <p>
+     * 回滚记录的 {@code request_no} 是 {@code NULL}，所以按它查不会命中回滚单——回滚本就不是冒烟。
+     * 排序用 {@code received_at}（入库时间）而不是 {@code finished_at}：报告体里的时间可以被补传，
+     * 「最近一次这个请求号」问的是最后写进来的那份。
+     *
+     * @param requestNo 冒烟报告里的请求号，调用方已确认非空
+     */
+    public Optional<ReleaseRecordDetail> findDetailByRequestNo(String requestNo) {
+        List<ReleaseRecordDetail> rows = jdbcTemplate.query(
+                "SELECT " + DETAIL_COLUMNS + " FROM release_record WHERE request_no = ? "
+                        + "ORDER BY received_at DESC, id DESC LIMIT 1", DETAIL_MAPPER, requestNo);
+        return rows.stream().findFirst();
+    }
+
+    /**
      * 历史摘要：倒序、最多 limit 条。finished_at 撞秒时用 id 兜底，顺序才稳定。
      * <p>
      * 三个条件都可空，只把用到的拼进 WHERE——避免「没传条件却多一个恒真且永不命中索引的 OR」。

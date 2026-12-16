@@ -516,6 +516,42 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("按 requestNo 取单条：值班手上只有冒烟输出的请求号，不用先翻 history")
+    void detailByRequestNo() {
+        String body = report(false, 9, 2, "1001");
+        when(repository.findDetailByRequestNo("smoke-1")).thenReturn(Optional.of(
+                new ReleaseRecordDetail(42L, "order-service", ReleaseRecord.KIND_RELEASE,
+                        Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
+                        false, "smoke-1", "1001", 9, 2, null, null, null,
+                        Instant.parse("2026-12-14T09:30:13Z"), body)));
+
+        ReleaseRecordDetail detail = service.detail(null, "  smoke-1  ");
+
+        assertEquals(42L, detail.id());
+        assertEquals(body, detail.reportJson());
+        assertEquals("smoke-1", detail.requestNo(), "两边空白要去掉再查");
+        verify(repository, times(1)).findDetailByRequestNo("smoke-1");
+        verify(repository, never()).findDetailById(anyLong());
+    }
+
+    @Test
+    @DisplayName("id 与 requestNo 二选一：同时给 / 都不给 / 只给空白都 400，且不碰仓储")
+    void detailRejectsAmbiguousCoordinates() {
+        assertCode("400", () -> service.detail(42L, "smoke-1"));
+        assertCode("400", () -> service.detail(null, null));
+        assertCode("400", () -> service.detail(null, "   "));
+        verify(repository, never()).findDetailById(anyLong());
+        verify(repository, never()).findDetailByRequestNo(any());
+
+        assertCode("400", () -> service.detail(null, "r".repeat(ReleaseReportService.MAX_REQUEST_NO_LENGTH + 1)));
+        assertCode("400", () -> service.detail(null, "smoke\n1"));
+        verify(repository, never()).findDetailByRequestNo(any());
+
+        when(repository.findDetailByRequestNo("no-such")).thenReturn(Optional.empty());
+        assertCode("404", () -> service.detail(null, "no-such"));
+    }
+
+    @Test
     @DisplayName("历史每行带 id：拿它才能再去取原文")
     void historyRowsCarryId() {
         when(repository.findHistory(any(), any(), any(), anyInt(), any())).thenReturn(List.of(

@@ -66,6 +66,9 @@ public class ReleaseReportService {
     /** deployment revision 就是个递增整数，64 字符只是防呆。 */
     static final int MAX_REVISION_LENGTH = 64;
 
+    /** 按 requestNo 查详情时允许的长度：报告里的请求号是脚本拼的，超过这个长度只能是写错了。 */
+    static final int MAX_REQUEST_NO_LENGTH = 128;
+
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
     /** 路径里出现换行/制表符只可能是拼错或注入，直接拒。 */
@@ -191,7 +194,31 @@ public class ReleaseReportService {
      * @param id 自增主键；{@code null} 或 {@code <=0} 直接拒
      */
     public ReleaseRecordDetail detail(Long id) {
-        if (id == null || id <= 0) {
+        return detail(id, null);
+    }
+
+    /**
+     * 按 id 或 requestNo 取一条完整记录，两者**二选一**。
+     * <p>
+     * 同时给等于让服务端猜（两个坐标可能命中不同的行）；都不给则是调用方漏了参数。
+     * 「你没给对参数」一律 400，「按给了的坐标查不到」才是 404。
+     *
+     * @param id        自增主键，可空
+     * @param requestNo 冒烟请求号，可空；空白当没给
+     */
+    public ReleaseRecordDetail detail(Long id, String requestNo) {
+        String no = optionalRequestNo(requestNo);
+        if (id != null && no != null) {
+            throw new ReleaseReportException("400", "id 与 requestNo 只能给一个");
+        }
+        if (id == null && no == null) {
+            throw new ReleaseReportException("400", "id 或 requestNo 至少给一个");
+        }
+        if (id == null) {
+            return repository.findDetailByRequestNo(no)
+                    .orElseThrow(() -> new ReleaseReportException("404", "没有这个 requestNo 的发布记录"));
+        }
+        if (id <= 0) {
             throw new ReleaseReportException("400", "id 必须是正整数");
         }
         return repository.findDetailById(id)
@@ -521,6 +548,21 @@ public class ReleaseReportService {
         }
         if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
             throw new ReleaseReportException("400", "image 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
+    /** 查询用的请求号：空白当没传（好让「两个都没给」那条 400 生效），其余只做长度与控制字符校验。 */
+    private static String optionalRequestNo(String requestNo) {
+        String value = trim(requestNo);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_REQUEST_NO_LENGTH) {
+            throw new ReleaseReportException("400", "requestNo 超过 " + MAX_REQUEST_NO_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "requestNo 不允许控制字符（换行、制表符等）");
         }
         return value;
     }
