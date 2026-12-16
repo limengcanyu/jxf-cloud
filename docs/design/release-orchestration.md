@@ -27,11 +27,12 @@
 ## 3. 自检（`--self-check`）
 
 三个假实现（kubectl 记录参数、silence 记录 start/stop/status、smoke 按环境变量决定成败），
-现在共十种剧本（全绿 / 冒烟失败 / `--dry-run` / 回滚 / 自查失败 / 回滚失败 / 手工静默残留 /
-在滚拒绝 / `--force` 放行 / 读不到版本），逐条断言见 `TESTING.md` 的 `[release]` 段。
+现在共十二种剧本（全绿 / 冒烟失败 / `--dry-run` / 回滚 / 自查失败 / 回滚失败 / 手工静默残留 /
+在滚拒绝 / `--force` 放行 / 读不到版本 / 换镜像 / 同镜像重启），逐条断言见 `TESTING.md` 的 `[release]` 段。
 
-滚动成功后会再读一次运行中的镜像与 revision 存进发布单（读不到只 `[warn]`、不阻断），
-见 [发布版本留痕](release-image-trace.md)。
+滚动前读一次镜像与 revision、滚动后再读一次：既存进发布单（读不到只 `[warn]`、不阻断，
+见 [发布版本留痕](release-image-trace.md)），也用来写清「这次到底换没换版本」
+（`rollout restart` 不改镜像，全绿不等于上了新版本，见 [版本对比](release-version-diff.md)）。
 
 最早那三种是骨架：
 

@@ -61,6 +61,8 @@ kubectl -n <ns> get deployment/<deploy> -o jsonpath='{.metadata.annotations.depl
 - 读不到（没权限 / deployment 刚被删）只是留空，不阻断发布：这一项是存档，不是门禁。
 - 值原样进发布单的一行「版本」：`registry/athena/order:1.4.0（revision 42）`，读不到就写「未知」。
 - 上报时拼成 `&image=<URL 编码>&revision=<URL 编码>`，空值不拼。
+- 滚动**前**还会再读一次，用来判断「这次到底换没换版本」（`rollout restart` 不改镜像），
+  见 [发布前后版本对比](release-version-diff.md)。
 - `--dry-run` 不读集群，只打印将要执行的 `kubectl get`。
 
 ## 5. 验收

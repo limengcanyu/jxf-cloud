@@ -71,7 +71,10 @@ SILENCED=0
 LEFTOVER_SILENCE=0
 FORCE=0
 DEPLOY_IMAGE=""
-DEPLOY_REVISION=
+DEPLOY_REVISION=""
+DEPLOY_IMAGE_BEFORE=""
+DEPLOY_REVISION_BEFORE=""
+VERSION_STATE="未比较"
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -165,6 +168,7 @@ write_ticket() {
     echo "- 结论：$verdict"
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 版本：$(version_line)"
+    echo "- 版本变化：${VERSION_STATE}"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
       echo "- 冒烟报告：${REPORT}${size}"
@@ -229,24 +233,77 @@ guard_concurrent_rollout() {
   return 0
 }
 
-# 读当前 deployment 跑的是哪个镜像、哪个 revision：只用来存档，读不到就留空，绝不阻断发布
+# 当前 deployment 跑的镜像 / revision：各一条命令，读不到就空，绝不阻断发布
+current_image() {
+  "$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" \
+    -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null | tr -d '\r\n' || true
+}
+
+current_revision() {
+  "$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" \
+    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null | tr -d '\r\n' || true
+}
+
+# 发布后（回滚后）读一次：存档用，读不到只留空
 read_deploy_version() {
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $KUBECTL -n $NAMESPACE get deployment/$DEPLOY -o jsonpath='{.spec.template.spec.containers[0].image}'"
     echo "   [dry-run] $KUBECTL -n $NAMESPACE get deployment/$DEPLOY -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}'"
     return 0
   fi
-  DEPLOY_IMAGE="$("$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" \
-    -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)"
-  DEPLOY_REVISION="$("$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" \
-    -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}' 2>/dev/null || true)"
-  DEPLOY_IMAGE="$(printf '%s' "$DEPLOY_IMAGE" | tr -d '\r\n')"
-  DEPLOY_REVISION="$(printf '%s' "$DEPLOY_REVISION" | tr -d '\r\n')"
+  DEPLOY_IMAGE="$(current_image)"
+  DEPLOY_REVISION="$(current_revision)"
   if [ -z "$DEPLOY_IMAGE" ] && [ -z "$DEPLOY_REVISION" ]; then
     echo "   [warn] 读不到 ${NAMESPACE}/${DEPLOY} 的镜像与 revision（没权限或对象不存在），发布单会写「未知」" >&2
     return 0
   fi
   echo "   版本：${DEPLOY_IMAGE:-未知}（revision ${DEPLOY_REVISION:-未知}）"
+}
+
+# 滚动之前读一次：只为了后面说清「这次到底换没换版本」。--skip-rollout / --dry-run 不读
+read_deploy_version_before() {
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] 不读发布前版本（没有真实滚动，前后无从比）"
+    return 0
+  fi
+  DEPLOY_IMAGE_BEFORE="$(current_image)"
+  DEPLOY_REVISION_BEFORE="$(current_revision)"
+}
+
+# 前后一比，出「版本变化」的文案。存档信息，不改结论、不改退出码
+compare_deploy_version() {
+  local verb
+  if [ "$1" = "回滚" ]; then verb="切回"; else verb="切换"; fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    VERSION_STATE="dry-run 未比较"
+    return 0
+  fi
+  if [ -z "$DEPLOY_IMAGE_BEFORE$DEPLOY_REVISION_BEFORE" ]; then
+    VERSION_STATE="发布前读不到版本，无法比较（之后：${DEPLOY_IMAGE:-未知}）"
+    return 0
+  fi
+  if [ -z "$DEPLOY_IMAGE$DEPLOY_REVISION" ]; then
+    VERSION_STATE="之后读不到版本，无法比较（之前：${DEPLOY_IMAGE_BEFORE}）"
+    return 0
+  fi
+  if [ "$DEPLOY_IMAGE" != "$DEPLOY_IMAGE_BEFORE" ]; then
+    VERSION_STATE="镜像已${verb}：${DEPLOY_IMAGE_BEFORE} → ${DEPLOY_IMAGE}"
+    VERSION_STATE="${VERSION_STATE}（revision ${DEPLOY_REVISION_BEFORE:-?} → ${DEPLOY_REVISION:-?}）"
+    echo "   版本变化：$VERSION_STATE"
+    return 0
+  fi
+  if [ "$DEPLOY_REVISION" != "$DEPLOY_REVISION_BEFORE" ]; then
+    if [ "$1" = "回滚" ]; then
+      VERSION_STATE="同一镜像回到上一版（image 未变，revision ${DEPLOY_REVISION_BEFORE:-?} → ${DEPLOY_REVISION:-?}）"
+    else
+      VERSION_STATE="同一镜像重启（image 未变，revision ${DEPLOY_REVISION_BEFORE:-?} → ${DEPLOY_REVISION:-?}）"
+    fi
+    echo "   版本变化：$VERSION_STATE"
+    echo "   [note] 镜像没变，这次只是重启了 Pod；要上新版本得先改 deployment 的镜像" >&2
+    return 0
+  fi
+  VERSION_STATE="镜像与 revision 都没变（${DEPLOY_IMAGE}，revision ${DEPLOY_REVISION}）"
+  echo "   [warn] 前后镜像与 revision 相同：这次没有换版本，deployment 也没被改过；要换版本得先用 CI 更新镜像" >&2
 }
 
 # 发布单里的「版本」一行：两个都可能为空，读不到就写未知，不编
@@ -410,8 +467,10 @@ run_release() {
   fi
 
   if [ "$SKIP_ROLLOUT" -eq 1 ]; then
-    echo "   [skip] 按 --skip-rollout 不动工作负载（只做静默与冒烟）"
+    echo "   [skip] 按 --skip-rollout 不动工作负载（只做静默与冒烟），不做版本前后对比"
+    VERSION_STATE="按 --skip-rollout 未滚动，不比较"
   else
+    read_deploy_version_before
     step "2/6 滚动重启 deployment/$DEPLOY"
     begin_step "2/6 滚动重启"
     if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout restart "deployment/${DEPLOY}"; then
@@ -441,6 +500,7 @@ run_release() {
   fi
 
   read_deploy_version
+  compare_deploy_version 发布
 
   step "4/6 冒烟"
   begin_step "4/6 冒烟"
@@ -560,6 +620,8 @@ run_rollback() {
     return 1
   fi
 
+  read_deploy_version_before
+
   begin_step "1/4 rollout undo"
   if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout undo "deployment/$DEPLOY"; then
     end_step "失败"
@@ -586,6 +648,7 @@ run_rollback() {
   end_step "成功"
 
   read_deploy_version
+  compare_deploy_version 回滚
 
   begin_step "3/4 回滚后自查"
   local check_state="跳过（没配 --order）" check_args=()
@@ -682,11 +745,24 @@ fi
 # -o jsonpath= 会被问三种：镜像、revision、并发检查的副本数，按字段分发。
 # 并发检查默认「空着」；想演「已经有滚动在跑」就设 FAKE_ROLLOUT_STATE="2 1 1 2 2"。
 # 想演「读不到版本」就显式给空的 FAKE_IMAGE="" FAKE_REVISION=""（:- 会把空当没设，所以用 -）。
+# 镜像与 revision 各被问两次（滚动前 / 滚动后）：第一次给 FAKE_*_BEFORE，第二次给 FAKE_*。
 case "$*" in
   *"-o jsonpath="*)
     case "$*" in
-      *'.spec.template.spec.containers[0].image'*) echo "${FAKE_IMAGE-registry/athena/order:1.4.0}" ;;
-      *'.metadata.annotations.deployment\.kubernetes\.io/revision'*) echo "${FAKE_REVISION-42}" ;;
+      *'.spec.template.spec.containers[0].image'*)
+        if [ -e "${FAKE_LOG}.seen-image" ]; then
+          echo "${FAKE_IMAGE-registry/athena/order:1.4.0}"
+        else
+          : > "${FAKE_LOG}.seen-image"
+          echo "${FAKE_IMAGE_BEFORE-registry/athena/order:1.3.9}"
+        fi ;;
+      *'.metadata.annotations.deployment\.kubernetes\.io/revision'*)
+        if [ -e "${FAKE_LOG}.seen-revision" ]; then
+          echo "${FAKE_REVISION-42}"
+        else
+          : > "${FAKE_LOG}.seen-revision"
+          echo "${FAKE_REVISION_BEFORE-41}"
+        fi ;;
       *) echo "${FAKE_ROLLOUT_STATE:-1 1 2 2 2}" ;;
     esac
     exit 0 ;;
@@ -737,7 +813,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/10：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/12：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -772,6 +848,8 @@ FAKE
   assert_contains "上传地址带 revision" "$log_a" "&revision=42"
   assert_contains "发布单里有版本行" "$tmp/ticket-a.md" \
     "- 版本：registry/athena/order:1.4.0（revision 42）"
+  assert_contains "发布单说了版本变化" "$tmp/ticket-a.md" \
+    "- 版本变化：镜像已切换：registry/athena/order:1.3.9 → registry/athena/order:1.4.0"
   local line_start line_restart line_smoke line_curl line_stop
   line_start="$(grep -n "silence start" "$log_a" | head -1 | cut -d: -f1)"
   line_restart="$(grep -n "rollout restart" "$log_a" | head -1 | cut -d: -f1)"
@@ -786,7 +864,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/10：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/12：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -806,7 +884,7 @@ FAKE
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
 
-  echo "== 自检 3/10：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/12：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -832,7 +910,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/10：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/12：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -874,7 +952,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/10：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/12：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -888,7 +966,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/10：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/12：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -901,7 +979,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/10：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/12：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -917,7 +995,7 @@ FAKE
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
-  echo "== 自检 8/10：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  echo "== 自检 8/12：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
   log_g="$tmp/g.log"
   : > "$log_g"
   code=0
@@ -933,7 +1011,7 @@ FAKE
   assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
   assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
 
-  echo "== 自检 9/10：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  echo "== 自检 9/12：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
   log_h="$tmp/h.log"
   : > "$log_h"
   code=0
@@ -960,7 +1038,7 @@ FAKE
     && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 10/10：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
+  echo "== 自检 10/12：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
   log_j="$tmp/j.log"
   : > "$log_j"
   code=0
@@ -975,6 +1053,39 @@ FAKE
   assert_eq "空值不拼 image" "$(grep -c '&image=' "$log_j")" "0"
   assert_eq "空值不拼 revision" "$(grep -c '&revision=' "$log_j")" "0"
   assert_contains "报告照样上报" "$log_j" "POST http://127.0.0.1:18085/release/report?application=order-service"
+  assert_contains "读不到也不编版本变化" "$tmp/ticket-j.md" "- 版本变化：之后读不到版本，无法比较"
+
+  echo "== 自检 11/12：发布前读到 version 也能比（写清换成哪一版）"
+  log_k="$tmp/k.log"
+  : > "$log_k"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_k" \
+    FAKE_IMAGE_BEFORE="registry/athena/order:1.2.0" FAKE_REVISION_BEFORE="39" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-k.md" \
+    >"$tmp/k.out" 2>&1 || code=$?
+  assert_eq "换了镜像照样发布成功" "$code" "0"
+  assert_contains "单子写清从哪一版到哪一版" "$tmp/ticket-k.md" \
+    "- 版本变化：镜像已切换：registry/athena/order:1.2.0 → registry/athena/order:1.4.0（revision 39 → 42）"
+  assert_eq "滚动前问过镜像" "$(grep -c 'containers\[0\].image' "$log_k")" "2"
+
+  echo "== 自检 12/12：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
+  log_l="$tmp/l.log"
+  : > "$log_l"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_l" \
+    FAKE_IMAGE_BEFORE="registry/athena/order:1.4.0" FAKE_REVISION_BEFORE="41" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-l.md" \
+    >"$tmp/l.out" 2>&1 || code=$?
+  assert_eq "同一镜像重启也退出 0" "$code" "0"
+  assert_contains "单子说同一镜像重启" "$tmp/ticket-l.md" \
+    "- 版本变化：同一镜像重启（image 未变，revision 41 → 42）"
+  grep -q "镜像没变，这次只是重启了 Pod" "$tmp/l.out" \
+    && { echo "   [ok] 提示了「只是重启」"; PASS=$((PASS + 1)); } \
+    || { echo "   [FAIL] 没说清只是重启"; FAIL=$((FAIL + 1)); }
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
