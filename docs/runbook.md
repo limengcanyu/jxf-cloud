@@ -520,6 +520,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 （上传时什么样就什么样，服务端不解析不改写）：`failed=2` 但想知道红的是哪两条，就用这个，
 不必去数据库里翻列（缺 `id` 或 `id<=0` 是 400，查不到 404——「你没给」和「这条没了」分开；
 见 [单条发布记录详情](design/release-record-detail.md)）。
+详情末尾还有一块 `rolledBackBy`：这条发布后来被哪张回滚单滚掉了——给回滚单的 `id` 与它记下的
+`rolledBackTo`（没被回滚就是 `null`）。中间又发过一版的那张回滚单不算在你头上：`rollout undo` 撤的是
+最后一次 rollout，只有最近那一版会被指向；回滚单自己永远是 `null`（见 [发布记录的回滚关联](design/release-record-rollback-link.md)）。
 `POST /release/report` 的回执里带 `id`（`data.id`，回滚回执同样带）：`release.sh` 上传成功后就用它拼
 `/release/record?id=` 打印出来、写进发布单，冒烟失败时那一行 `报告原文：<地址>` 直接点开就是这次的红在哪；
 回执没带 `id`（驱动不给主键）才退回 `/release/last`——两者的区别在补传：`last` 按 `finished_at` 排序，

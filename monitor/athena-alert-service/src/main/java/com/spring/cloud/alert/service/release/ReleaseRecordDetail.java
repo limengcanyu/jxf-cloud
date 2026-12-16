@@ -12,10 +12,22 @@ import java.time.Instant;
  * @param ticketPath 发布单路径（只存指针，正文不在这）
  * @param imageTag   实际运行的镜像，可空
  * @param revision   deployment revision，可空
+ * @param rolledBackBy 这条发布后来被哪张回滚单滚掉了；没被回滚、或中间又发过一版时为 null。
+ *                     回滚记录自己永远是 null（回滚不会「被回滚」）
  * @param reportJson 上传时的报告原文（整份 JSON）
  */
 public record ReleaseRecordDetail(long id, String application, String kind, Instant startedAt, Instant finishedAt,
                                   boolean ok, String requestNo, String orderId, int passed, int failed,
                                   String ticketPath, String imageTag, String revision, Instant receivedAt,
-                                  String reportJson) {
+                                  ReleaseRollbackRef rolledBackBy, String reportJson) {
+
+    /**
+     * 带上回滚关联的副本。十五个分量逐个重写太容易错位，收在类型自己身上，调用方只说「补上这个」。
+     *
+     * @param ref 回滚关联，可空（查不到就是空）
+     */
+    public ReleaseRecordDetail withRolledBackBy(ReleaseRollbackRef ref) {
+        return new ReleaseRecordDetail(id, application, kind, startedAt, finishedAt, ok, requestNo, orderId, passed,
+                failed, ticketPath, imageTag, revision, receivedAt, ref, reportJson);
+    }
 }

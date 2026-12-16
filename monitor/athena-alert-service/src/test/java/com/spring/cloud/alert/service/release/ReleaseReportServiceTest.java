@@ -12,6 +12,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -125,7 +126,7 @@ class ReleaseReportServiceTest {
     @DisplayName("latest 不传 application 走全局最近一条")
     void latestWithoutApplication() {
         ReleaseRecordDetail record = new ReleaseRecordDetail(7L, "order-service", ReleaseRecord.KIND_RELEASE, null,
-                Instant.now(), true, "r", "1", 1, 0, null, null, null, Instant.now(), "{}");
+                Instant.now(), true, "r", "1", 1, 0, null, null, null, Instant.now(), null, "{}");
         when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
 
         assertEquals(record, service.latest(" "));
@@ -379,6 +380,13 @@ class ReleaseReportServiceTest {
         assertEquals(expected, e.code(), e.getMessage());
     }
 
+    private static ReleaseRecordDetail release(long id, String application) {
+        return new ReleaseRecordDetail(id, application, ReleaseRecord.KIND_RELEASE,
+                Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
+                true, "smoke-1", "1001", 11, 0, "logs/ticket.md", "registry/athena/order:1.4.0", "43",
+                Instant.parse("2026-12-14T09:30:13Z"), null, "{}");
+    }
+
     private static String report(boolean ok, int passed, int failed, String orderId, String requestNo) {
         return """
                 {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"2026-12-13T12:00:00Z","requestNo":"%s",
@@ -437,7 +445,7 @@ class ReleaseReportServiceTest {
                         Instant.parse("2026-12-13T11:59:57Z"), Instant.parse("2026-12-13T12:00:00Z"),
                         true, "smoke-1", "1001", 11, 0, "logs/ticket.md",
                         "registry/athena/order:1.4.0", "42",
-                        Instant.parse("2026-12-13T12:00:01Z"), report(true, 11, 0, "1001"))));
+                        Instant.parse("2026-12-13T12:00:01Z"), null, report(true, 11, 0, "1001"))));
 
         ReleaseRecordDetail detail = service.latest("order-service");
 
@@ -501,7 +509,7 @@ class ReleaseReportServiceTest {
                         Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
                         false, "smoke-1", "1001", 9, 2, "logs/ticket.md",
                         "registry/athena/order:1.4.0", "43",
-                        Instant.parse("2026-12-14T09:30:13Z"), body)));
+                        Instant.parse("2026-12-14T09:30:13Z"), null, body)));
 
         ReleaseRecordDetail detail = service.detail(42L);
 
@@ -509,6 +517,63 @@ class ReleaseReportServiceTest {
         assertEquals(body, detail.reportJson());
         assertEquals("43", detail.revision());
         verify(repository, times(1)).findDetailById(42L);
+    }
+
+    @Test
+    @DisplayName("详情带「被哪张回滚单滚掉了」：发布记录后面有回滚就指向它")
+    void detailCarriesRollbackRef() {
+        when(repository.findDetailById(42L)).thenReturn(Optional.of(release(42L, "order-service")));
+        Instant rolledBackAt = Instant.parse("2026-12-14T10:02:00Z");
+        when(repository.findRollbackAfter("order-service", 42L))
+                .thenReturn(Optional.of(new ReleaseRollbackRef(99L, rolledBackAt, "registry/athena/order:1.3.0")));
+
+        ReleaseRecordDetail detail = service.detail(42L);
+
+        assertNotNull(detail.rolledBackBy(), "有回滚单就要给出来");
+        assertEquals(99L, detail.rolledBackBy().id());
+        assertEquals(rolledBackAt, detail.rolledBackBy().finishedAt());
+        assertEquals("registry/athena/order:1.3.0", detail.rolledBackBy().rolledBackTo());
+        verify(repository, times(1)).findRollbackAfter("order-service", 42L);
+    }
+
+    @Test
+    @DisplayName("回滚记录自己不查「被回滚」：多查一次只是白跑")
+    void rollbackRecordHasNoRollbackRef() {
+        when(repository.findDetailById(99L)).thenReturn(Optional.of(
+                new ReleaseRecordDetail(99L, "order-service", ReleaseRecord.KIND_ROLLBACK, null,
+                        Instant.parse("2026-12-14T10:02:00Z"), true, null, null, 0, 0, null, null, null,
+                        Instant.parse("2026-12-14T10:02:00Z"), null, "{\"kind\":\"rollback\"}")));
+
+        ReleaseRecordDetail detail = service.detail(99L);
+
+        assertNull(detail.rolledBackBy());
+        verify(repository, never()).findRollbackAfter(any(), anyLong());
+    }
+
+    @Test
+    @DisplayName("没有回滚单就是 null，不报错——「没被回滚」和「查不到回滚」不用分")
+    void detailWithoutRollbackRef() {
+        when(repository.findDetailById(42L)).thenReturn(Optional.of(release(42L, "order-service")));
+        when(repository.findRollbackAfter("order-service", 42L)).thenReturn(Optional.empty());
+
+        ReleaseRecordDetail detail = service.detail(42L);
+
+        assertNull(detail.rolledBackBy());
+        assertEquals(42L, detail.id(), "其余字段照旧");
+    }
+
+    @Test
+    @DisplayName("latest 也带这个字段；回滚单没写 rolledBackTo 时仍给 id，只是版本未知")
+    void latestCarriesRollbackRefWithoutTarget() {
+        when(repository.findLatestDetail("order-service")).thenReturn(Optional.of(release(9L, "order-service")));
+        when(repository.findRollbackAfter("order-service", 9L))
+                .thenReturn(Optional.of(new ReleaseRollbackRef(99L, Instant.parse("2026-12-14T10:02:00Z"), null)));
+
+        ReleaseRecordDetail detail = service.latest("order-service");
+
+        assertNotNull(detail.rolledBackBy());
+        assertEquals(99L, detail.rolledBackBy().id());
+        assertNull(detail.rolledBackBy().rolledBackTo(), "「被回滚过」与「滚回哪个版本不知道」是两件事");
     }
 
     @Test
@@ -558,7 +623,7 @@ class ReleaseReportServiceTest {
                 new ReleaseRecordDetail(42L, "order-service", ReleaseRecord.KIND_RELEASE,
                         Instant.parse("2026-12-14T09:29:00Z"), Instant.parse("2026-12-14T09:30:12Z"),
                         false, "smoke-1", "1001", 9, 2, null, null, null,
-                        Instant.parse("2026-12-14T09:30:13Z"), body)));
+                        Instant.parse("2026-12-14T09:30:13Z"), null, body)));
 
         ReleaseRecordDetail detail = service.detail(null, "  smoke-1  ");
 

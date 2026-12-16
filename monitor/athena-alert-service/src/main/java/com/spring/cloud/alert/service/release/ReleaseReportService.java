@@ -188,8 +188,8 @@ public class ReleaseReportService {
         if (app != null) {
             requireApplication(app);
         }
-        return repository.findLatestDetail(app)
-                .orElseThrow(() -> new ReleaseReportException("404", "还没有发布记录"));
+        return withRollbackRef(repository.findLatestDetail(app)
+                .orElseThrow(() -> new ReleaseReportException("404", "还没有发布记录")));
     }
 
     /**
@@ -222,14 +222,28 @@ public class ReleaseReportService {
             throw new ReleaseReportException("400", "id 或 requestNo 至少给一个");
         }
         if (id == null) {
-            return repository.findDetailByRequestNo(no)
-                    .orElseThrow(() -> new ReleaseReportException("404", "没有这个 requestNo 的发布记录"));
+            return withRollbackRef(repository.findDetailByRequestNo(no)
+                    .orElseThrow(() -> new ReleaseReportException("404", "没有这个 requestNo 的发布记录")));
         }
         if (id <= 0) {
             throw new ReleaseReportException("400", "id 必须是正整数");
         }
-        return repository.findDetailById(id)
-                .orElseThrow(() -> new ReleaseReportException("404", "没有这条发布记录"));
+        return withRollbackRef(repository.findDetailById(id)
+                .orElseThrow(() -> new ReleaseReportException("404", "没有这条发布记录")));
+    }
+
+    /**
+     * 给详情补上「这条发布后来被哪张回滚单滚掉了」。
+     * <p>
+     * 只给发布记录查：回滚记录自己不会「被回滚」，多查一次只是白跑。
+     * 查不到就是没被回滚过（或中间又发了一版），不报错也不填默认值。
+     */
+    private ReleaseRecordDetail withRollbackRef(ReleaseRecordDetail detail) {
+        if (!ReleaseRecord.KIND_RELEASE.equals(detail.kind())) {
+            return detail;
+        }
+        return detail.withRolledBackBy(
+                repository.findRollbackAfter(detail.application(), detail.id()).orElse(null));
     }
 
     /**

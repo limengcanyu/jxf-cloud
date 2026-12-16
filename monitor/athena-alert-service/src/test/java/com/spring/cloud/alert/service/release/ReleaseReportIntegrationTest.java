@@ -491,6 +491,37 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("发布被回滚后，详情上能直接看到是哪张回滚单、滚回哪个版本")
+    void detailCarriesRollbackRef() {
+        long releaseId = idOf(postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));
+        long rollbackId = idOf(postRollback("order-service", "logs/ticket-rollback.md",
+                "registry/athena/order:1.3.0"));
+
+        String detail = get("/release/record?id=" + releaseId);
+        assertTrue(detail.contains("\"rolledBackBy\":{\"id\":" + rollbackId), detail);
+        assertTrue(detail.contains("\"rolledBackTo\":\"registry/athena/order:1.3.0\""),
+                "滚回哪个版本要从回滚单的原文里捞出来：" + detail);
+
+        assertTrue(get("/release/record?id=" + rollbackId).contains("\"rolledBackBy\":null"),
+                "回滚单自己不会「被回滚」");
+        assertTrue(get("/release/last?application=order-service").contains("\"rolledBackBy\":null"),
+                "最近一条是那张回滚单，它的 rolledBackBy 也是 null");
+    }
+
+    @Test
+    @DisplayName("中间又发了一版时，回滚单只算在最近那一版头上")
+    void rollbackRefBelongsToLatestRelease() {
+        long first = idOf(postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));
+        long second = idOf(postReport("order-service", report(true, 12, 0, "1002", "2026-12-14T09:40:12Z")));
+        long rollbackId = idOf(postRollback("order-service", null, "registry/athena/order:1.2.0"));
+
+        assertTrue(get("/release/record?id=" + first).contains("\"rolledBackBy\":null"),
+                "被撤的是后一版，前一版不该认领这张回滚单：" + get("/release/record?id=" + first));
+        assertTrue(get("/release/record?id=" + second).contains("\"rolledBackBy\":{\"id\":" + rollbackId),
+                "最近那一版才是被撤的：" + get("/release/record?id=" + second));
+    }
+
+    @Test
     @DisplayName("回滚记录的参数校验：缺 application / 非法字符 400 且不落库")
     void rejectsBadRollbackInput() {
         assertTrue(postRollback("order service", null, null).contains("\"code\":\"400\""));
@@ -635,6 +666,12 @@ class ReleaseReportIntegrationTest {
                 .body(json)
                 .retrieve()
                 .body(String.class);
+    }
+
+    private static long idOf(String response) {
+        Matcher matcher = Pattern.compile("\"id\":(?<id>\\d+)").matcher(response);
+        assertTrue(matcher.find(), "回执要带自增主键：" + response);
+        return Long.parseLong(matcher.group("id"));
     }
 
     private static int occurrences(String text, String needle) {

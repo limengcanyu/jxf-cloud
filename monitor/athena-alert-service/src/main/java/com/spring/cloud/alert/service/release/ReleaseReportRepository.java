@@ -1,5 +1,7 @@
 package com.spring.cloud.alert.service.release;
 
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -41,6 +43,20 @@ public class ReleaseReportRepository {
     private static final RowMapper<ReleaseRecordDetail> DETAIL_MAPPER = ReleaseReportRepository::toDetail;
 
     private static final RowMapper<ReleaseHistoryItem> HISTORY_MAPPER = ReleaseReportRepository::toHistoryItem;
+
+    /**
+     * 一次发布之后、且中间没再发过别的那张回滚单。用 id 而不是 received_at 比先后：
+     * id 是自增主键、入库顺序就是 id 顺序，且走主键索引；received_at 撞毫秒时还得再拼一段 id 比较。
+     */
+    private static final String ROLLBACK_AFTER = """
+            SELECT r.id, r.finished_at, r.report_json FROM release_record r
+            WHERE r.application = ? AND r.kind = 'rollback' AND r.id > ?
+              AND NOT EXISTS (SELECT 1 FROM release_record x
+                              WHERE x.application = r.application AND x.kind = 'release'
+                                AND x.id > ? AND x.id < r.id)
+            ORDER BY r.id ASC
+            LIMIT 1
+            """;
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -128,6 +144,38 @@ public class ReleaseReportRepository {
                 "SELECT " + DETAIL_COLUMNS + " FROM release_record WHERE request_no = ? "
                         + "ORDER BY received_at DESC, id DESC LIMIT 1", DETAIL_MAPPER, requestNo);
         return rows.stream().findFirst();
+    }
+
+    /**
+     * 这条发布之后、同服务、且中间没夹新发布的那张回滚单。
+     * <p>
+     * 「中间夹了新发布就不算」是回滚的语义决定的：{@code rollout undo} 撤的是最后一次 rollout，
+     * 所以夹在中间的那次发布才是被撤的那一份，更早的那条不该认领这张回滚单。
+     *
+     * @param application 发布记录所属服务
+     * @param recordId    发布记录的 id，回滚单必须比它晚入库
+     */
+    public Optional<ReleaseRollbackRef> findRollbackAfter(String application, long recordId) {
+        List<ReleaseRollbackRef> rows = jdbcTemplate.query(ROLLBACK_AFTER,
+                (rs, rowNum) -> new ReleaseRollbackRef(rs.getLong("id"), instant(rs, "finished_at"),
+                        rolledBackTo(rs.getString("report_json"))),
+                application, recordId, recordId);
+        return rows.stream().findFirst();
+    }
+
+    /**
+     * 回滚目标版本只存在报告原文里，没有独立列：解析失败就当不知道（老记录、手工写坏的），
+     * 不能让一条详情因为一个可选字段 500。
+     */
+    private static String rolledBackTo(String reportJson) {
+        if (reportJson == null || reportJson.isBlank()) {
+            return null;
+        }
+        try {
+            return JSON.parseObject(reportJson).getString("rolledBackTo");
+        } catch (JSONException malformed) {
+            return null;
+        }
     }
 
     /**
@@ -360,11 +408,12 @@ public class ReleaseReportRepository {
     }
 
     private static ReleaseRecordDetail toDetail(ResultSet rs, int rowNum) throws SQLException {
+        // 回滚关联不在这里填：一条 SQL 填不出来，由服务层按需再查一次
         return new ReleaseRecordDetail(rs.getLong("id"), rs.getString("application"), rs.getString("kind"),
                 instant(rs, "started_at"), instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), rs.getString("image_tag"), rs.getString("revision"),
-                instant(rs, "received_at"), rs.getString("report_json"));
+                instant(rs, "received_at"), null, rs.getString("report_json"));
     }
 
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
