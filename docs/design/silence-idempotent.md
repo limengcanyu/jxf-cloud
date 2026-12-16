@@ -48,4 +48,4 @@
 
 - `scripts/tests/silence_selftest.py`：起一个假 Alertmanager（只实现 v2 silences 的 GET/POST/DELETE），跑 13 条断言——更短的重跑是复用、更长的重跑是更新且旧 id 消失、不同服务各建各的、手工静默被标 `[手工]` 且 `stop` 不碰它、撤完自己的 `status` 仍退出 1。
 - `verify.sh` 的 `[silence]` 段调上面这个自测，基线从「用法/护栏 5 条 + v2 API/标记 OK」变成再带「去重自测 13 条」。
-- `release.sh --self-check` 加第 7 个剧本：`FAKE_SILENCE_LEFTOVER=1` 时发布仍退出 0、输出含「还有生效中的静默」、假 `silence.sh` 收到 `status order-service`、全程没有 `stop --id`。自检从 50 条变 56 条。
+- `release.sh --self-check` 加第 7 个剧本：`FAKE_SILENCE_LEFTOVER=1` 时发布仍退出 0、输出含「还有生效中的静默」、假 `silence.sh` 收到 `status order-service`、全程没有 `stop --id`。自检从 50 条变 56 条（后来又加了两组并发发布互斥的剧本，见 [并发发布互斥](release-concurrency-guard.md)）。

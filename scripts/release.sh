@@ -9,12 +9,17 @@
 #       [--stock http://127.0.0.1:8031] [--prometheus http://127.0.0.1:9090] \
 #       [--gateway http://127.0.0.1:8091] [--report-dir logs] \
 #       [--alert-url http://127.0.0.1:8085] [--ticket logs/release-order-service.md] \
-#       [--skip-rollout] [--skip-silence] [--dry-run]
+#       [--skip-rollout] [--skip-silence] [--force] [--dry-run]
 #   ./scripts/release.sh --application order-service --rollback [--deploy athena-order] \
 #       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md] \
 #       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085] \
-#       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check]
-#   ./scripts/release.sh --self-check        # 用假实现把四种剧本跑一遍（不需要集群）
+#       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check] [--force]
+#   ./scripts/release.sh --self-check        # 用假实现把九种剧本跑一遍（不需要集群）
+#
+# 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
+#   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
+#   也避免后发的那个人看到别人那次滚动的完成状态就误判「发布成功」。--force 显式跳过。
+#   读不到状态（没权限 / 对象不存在）不阻断，只打 [warn]。
 #
 # 失败口径（写死，不靠人记）：
 #   静默建不上 / 滚动重启失败 → 先撤静默再退出 1（还没动或已回滚，不需要留静默）；
@@ -64,6 +69,7 @@ DRY_RUN=0
 SELF_CHECK=0
 SILENCED=0
 LEFTOVER_SILENCE=0
+FORCE=0
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -106,6 +112,7 @@ while [ $# -gt 0 ]; do
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-check) SKIP_CHECK=1; shift ;;
     --skip-silence) SKIP_SILENCE=1; shift ;;
+    --force) FORCE=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
     --self-check) SELF_CHECK=1; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -174,6 +181,49 @@ write_ticket() {
     echo "$next"
   } > "$TICKET"
   echo "   发布单：$TICKET"
+}
+
+# 同一个 deployment 上是不是已经有滚动在跑（别人在发，或上一次没滚完）。
+# 0 = 空着，1 = 在滚，2 = 看不出来（没权限 / 对象不存在 / 字段不全）。
+# 用 generation/observedGeneration 与副本数判定，比 Progressing 条件可靠：
+# 稳态下 Progressing=True(NewReplicaSetAvailable) 是常态，拿它判会一直误报。
+rollout_busy() {
+  local out gen obs updated total available
+  out="$("$KUBECTL" -n "$NAMESPACE" get "deployment/${DEPLOY}" -o jsonpath='\
+{.metadata.generation} {.status.observedGeneration} {.status.updatedReplicas} \
+{.status.replicas} {.status.availableReplicas}' 2>/dev/null)" || return 2
+  read -r gen obs updated total available <<<"$out"
+  case "${gen:-x}${obs:-x}${updated:-x}${total:-x}${available:-x}" in
+    *[!0-9]*) return 2 ;;
+  esac
+  if [ "$obs" -lt "$gen" ] || [ "$updated" -lt "$total" ] || [ "$total" -gt "$available" ]; then
+    return 1
+  fi
+  return 0
+}
+
+# 动手之前的一次性检查：拒绝发生在任何副作用之前（连静默都不建）
+guard_concurrent_rollout() {
+  if [ "$FORCE" -eq 1 ]; then
+    echo "   [force] 按 --force 跳过「有没有别的发布在滚」的检查"
+    return 0
+  fi
+  rollout_busy
+  case $? in
+    1)
+      echo "   这个 deployment 已经有一次滚动在跑（别人在发，或上一次没滚完）：${NAMESPACE}/${DEPLOY}" >&2
+      echo "   现在再发一次会互相踩：后发的那个人可能把前一次的结果当成自己的「发布成功」。" >&2
+      echo "   先看进度：$KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOY" >&2
+      echo "   确认要覆盖（比如上一次流水线已经死了）再加 --force。" >&2
+      return 1
+      ;;
+    2)
+      echo "   [warn] 看不出 ${NAMESPACE}/${DEPLOY} 有没有在滚（没权限或对象不存在），按「没有」继续" >&2
+      return 0
+      ;;
+  esac
+  echo "   没有别的发布在滚（generation 已 observed，副本都就绪）"
+  return 0
 }
 
 # dry-run 只打印，不执行
@@ -286,6 +336,22 @@ run_release() {
 
   step "发布 ${APPLICATION}（deploy=${DEPLOY}，ns=${NAMESPACE}，静默 ${DURATION}，超时 ${TIMEOUT}）"
   [ "$DRY_RUN" -eq 1 ] && echo "   [dry-run] 只打印将执行的命令，不动集群"
+
+  # 并发保护：别在别人（或上一次没滚完的那次）的滚动上再叠一次发布
+  if [ "$SKIP_ROLLOUT" -eq 0 ]; then
+    step "前置：确认 ${DEPLOY} 上没有别的发布在滚"
+    if [ "$DRY_RUN" -eq 1 ]; then
+      echo "   [dry-run] $KUBECTL -n $NAMESPACE get deployment/$DEPLOY -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.updatedReplicas} {.status.replicas} {.status.availableReplicas}'"
+    elif ! guard_concurrent_rollout; then
+      echo "   不动集群、也不建静默：这次发布没有开始。" >&2
+      write_ticket "拒绝发布：已有滚动在跑" "同一个 deployment 上已经有一次滚动没结束。先看进度：
+     $KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOY
+   等它滚完再发；上一次流水线已经死了、要强制覆盖就加 --force 重跑。"
+      return 1
+    fi
+  else
+    echo "   [skip] 按 --skip-rollout 不动工作负载，跳过「有没有别的发布在滚」的检查"
+  fi
 
   if [ "$SKIP_SILENCE" -eq 1 ]; then
     SILENCE_STATE="按 --skip-silence 未启用"
@@ -436,6 +502,18 @@ run_rollback() {
   step "回滚 ${APPLICATION}（deploy=${DEPLOY}，ns=${NAMESPACE}，超时 ${TIMEOUT}）"
   [ "$DRY_RUN" -eq 1 ] && echo "   [dry-run] 只打印将执行的命令，不动集群"
 
+  # 回滚同样要避开正在进行的滚动：undo 会把 ReplicaSet 换掉，正在滚的那次可能正是要撤的版本
+  step "前置：确认 ${DEPLOY} 上没有别的发布在滚"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $KUBECTL -n $NAMESPACE get deployment/$DEPLOY -o jsonpath='{.metadata.generation} {.status.observedGeneration} {.status.updatedReplicas} {.status.replicas} {.status.availableReplicas}'"
+  elif ! guard_concurrent_rollout; then
+    echo "   不动集群：这次回滚没有开始。" >&2
+    write_ticket "拒绝回滚：已有滚动在跑" "同一个 deployment 上已经有一次滚动没结束。先看进度：
+     $KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOY
+   等它结束再回滚；确认要覆盖就加 --force 重跑。"
+    return 1
+  fi
+
   begin_step "1/4 rollout undo"
   if ! do_cmd "$KUBECTL" -n "$NAMESPACE" rollout undo "deployment/$DEPLOY"; then
     end_step "失败"
@@ -553,6 +631,11 @@ if [ -n "${FAKE_KUBECTL_FAIL_MATCH:-}" ]; then
     *"$FAKE_KUBECTL_FAIL_MATCH"*) exit 1 ;;
   esac
 fi
+# 并发检查会问 generation / observedGeneration / updated / total / available：
+# 默认「空着」；想演「已经有滚动在跑」就设 FAKE_ROLLOUT_STATE="2 1 1 2 2"
+case "$*" in
+  *"-o jsonpath="*) echo "${FAKE_ROLLOUT_STATE:-1 1 2 2 2}"; exit 0 ;;
+esac
 exit 0
 FAKE
   cat > "$fakes/silence.sh" <<'FAKE'
@@ -599,7 +682,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/7：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/9：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -609,6 +692,7 @@ FAKE
     --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-a.md" \
     >"$tmp/a.out" 2>&1 || code=$?
   assert_eq "全绿退出码" "$code" "0"
+  assert_contains "空着就明说" "$tmp/a.out" "没有别的发布在滚"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
   assert_contains "等了 rollout status" "$log_a" "rollout status deployment/athena-order"
@@ -642,7 +726,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/7：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/9：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -662,7 +746,7 @@ FAKE
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
 
-  echo "== 自检 3/7：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/9：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -686,7 +770,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/7：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/9：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -725,7 +809,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/7：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/9：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -739,7 +823,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/7：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/9：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -752,7 +836,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/7：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/9：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -767,6 +851,49 @@ FAKE
   assert_contains "给出查看命令" "$tmp/f.out" "silence.sh status order-service"
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
+
+  echo "== 自检 8/9：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  log_g="$tmp/g.log"
+  : > "$log_g"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_g" FAKE_ROLLOUT_STATE="2 1 1 2 2" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --ticket "$tmp/ticket-g.md" \
+    >"$tmp/g.out" 2>&1 || code=$?
+  assert_eq "在滚时发布退出 1" "$code" "1"
+  assert_eq "在滚时一条静默都不建" "$(grep -c 'silence start' "$log_g")" "0"
+  assert_eq "在滚时不碰工作负载" "$(grep -c 'rollout restart' "$log_g")" "0"
+  assert_contains "说清为什么拒绝" "$tmp/g.out" "已经有一次滚动在跑"
+  assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
+  assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
+
+  echo "== 自检 9/9：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  log_h="$tmp/h.log"
+  : > "$log_h"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_h" FAKE_ROLLOUT_STATE="2 1 1 2 2" \
+    "$0" --application order-service --order http://127.0.0.1:1 --force \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-h.md" \
+    >"$tmp/h.out" 2>&1 || code=$?
+  assert_eq "--force 时发布照常成功" "$code" "0"
+  assert_contains "--force 说明了跳过检查" "$tmp/h.out" "[force] 按 --force 跳过"
+  assert_eq "--force 时才建静默" "$(grep -c 'silence start' "$log_h")" "1"
+
+  log_i="$tmp/i.log"
+  : > "$log_i"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" CURL="$fakes/curl" \
+    FAKE_LOG="$log_i" FAKE_ROLLOUT_STATE="2 1 1 2 2" \
+    "$0" --application order-service --rollback --ticket "$tmp/ticket-i.md" \
+    >"$tmp/i.out" 2>&1 || code=$?
+  assert_eq "在滚时回滚退出 1" "$code" "1"
+  assert_eq "在滚时不做 rollout undo" "$(grep -c 'rollout undo' "$log_i")" "0"
+  assert_contains "回滚单结论=拒绝回滚" "$tmp/ticket-i.md" "结论：拒绝回滚：已有滚动在跑"
+  grep -q "已经有一次滚动在跑" "$tmp/i.out" \
+    && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
+    || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

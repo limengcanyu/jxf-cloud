@@ -13,6 +13,7 @@
 
 | # | 步骤 | 失败时 |
 | --- | --- | --- |
+| 0 | 读 `deployment` 的 generation / 副本数，确认没有别的发布在滚（[并发发布互斥](release-concurrency-guard.md)） | 退出 1，**连静默都不建**：先 `rollout status` 看是谁在滚，确要覆盖加 `--force`；读不到状态只 `[warn]` 不阻断 |
 | 1 | `silence.sh start <application> --for <时长>` | 直接退出 1，**不动集群**：静默建不上说明 Alertmanager 地址不对，先修地址再发（或用 `--skip-silence` 明确表示这次不要静默） |
 | 2 | `kubectl -n <ns> rollout restart deployment/<deploy>` | 撤静默（还没动负载，不需要留）、退出 1 |
 | 3 | `kubectl -n <ns> rollout status deployment/<deploy> --timeout=<t>` | 同上：撤静默、退出 1，打印 `rollout undo` |
@@ -25,13 +26,18 @@
 
 ## 3. 自检（`--self-check`）
 
-三个假实现（kubectl 记录参数、silence 记录 start/stop、smoke 按环境变量决定成败），跑三种剧本：
+三个假实现（kubectl 记录参数、silence 记录 start/stop/status、smoke 按环境变量决定成败），
+现在共九种剧本（全绿 / 冒烟失败 / `--dry-run` / 回滚 / 自查失败 / 回滚失败 / 手工静默残留 /
+在滚拒绝 / `--force` 放行），逐条断言见 `TESTING.md` 的 `[release]` 段。
+
+最早那三种是骨架：
 
 1. **全绿**：退出 0，且调用顺序是 start → restart → status → smoke → stop；
 2. **冒烟失败**：退出 1，**stop 没被调用**，输出里有「先回滚」和 `rollout undo`；
 3. **`--dry-run`**：退出 0，一个外部命令都没执行，但把将要执行的命令打出来了。
 
-第三种尤其重要：`release.sh` 会真的重启生产负载，`--dry-run` 是唯一能先看一遍要干什么的方式。
+第三种尤其重要：`release.sh` 会真的重启生产负载，`--dry-run` 是唯一能先看一遍要干什么的方式
+（并发检查在 dry-run 下也只打印 `kubectl get`，不连集群）。
 
 ## 4. 约定
 
