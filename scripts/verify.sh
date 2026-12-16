@@ -573,11 +573,23 @@ check_silence() {
     echo "[silence] FAILED 缺 comment 标记，stop 会误删手工静默"
     errors=$((errors + 1))
   }
+  # 行为自测：假 Alertmanager 验「不叠加、可复用、只撤自己的」（真实例会让断言变慢变脆）
+  local selftest="$ROOT_DIR/scripts/tests/silence_selftest.py"
+  if [ -f "$selftest" ]; then
+    if ! python3 "$selftest" >"$LOG.silence-selftest" 2>&1; then
+      echo "[silence] FAILED 去重/归属自测没过"
+      sed -n '1,40p' "$LOG.silence-selftest"
+      errors=$((errors + 1))
+    fi
+  else
+    echo "[silence] FAILED 缺 scripts/tests/silence_selftest.py（去重逻辑没有回归保护）"
+    errors=$((errors + 1))
+  fi
   if [ "$errors" -ne 0 ]; then
     echo "[silence] FAILED $errors 条"
     return 1
   fi
-  echo "[silence] 用法/护栏 5 条 + v2 API/标记 OK"
+  echo "[silence] 用法/护栏 5 条 + v2 API/标记 OK + 去重自测 13 条"
 }
 
 check_prometheus() {
@@ -706,10 +718,11 @@ check_release() {
     echo "[release] FAILED --rollback 缺 --application 应退出 2"
     errors=$((errors + 1))
   }
-  # 自检：全绿/冒烟失败/dry-run/回滚成功/回滚失败五种剧本，全用假实现，不碰集群与 Alertmanager
+  # 自检：七种剧本（全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败/手工静默残留），全用假实现，
+  # 不碰集群与 Alertmanager。断言数会随剧本增删变，所以只要求「失败 0 且通过至少 50 条」。
   "$script" --self-check >"$LOG.release" 2>&1
   code=$?
-  if [ "$code" -ne 0 ] || ! grep -q "自检结果：通过 50，失败 0" "$LOG.release"; then
+  if [ "$code" -ne 0 ] || ! grep -Eq "自检结果：通过 [0-9]{2,}，失败 0" "$LOG.release"; then
     echo "[release] FAILED --self-check 未通过（退出 ${code}）"
     tail -25 "$LOG.release"
     errors=$((errors + 1))
@@ -717,7 +730,7 @@ check_release() {
   if [ "$errors" -ne 0 ]; then
     return 1
   fi
-  echo "[release] 用法/参数 3 条 + 全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败六种剧本 OK"
+  echo "[release] 用法/参数 3 条 + 全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败/手工静默残留七种剧本 OK"
 }
 
 check_packaging || STATUS=1

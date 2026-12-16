@@ -5,6 +5,7 @@
 # 用法：
 #   ./scripts/silence.sh start order-service --for 30m [--comment "发 1.4.0"]
 #   ./scripts/silence.sh list
+#   ./scripts/silence.sh status order-service      # 这个服务还有没有静默（0 没有 / 1 有）
 #   ./scripts/silence.sh stop order-service
 #   ./scripts/silence.sh stop --id 8f3c...
 #
@@ -16,6 +17,8 @@
 #   - 只按 application 匹配（不问告警名）：发布影响的是一个服务，不是某一条规则。
 #   - 建出来的静默 comment 以 [silence.sh] 开头，`stop` 只删自己建的，
 #     不会误删别人在 Alertmanager UI 上手工加的静默。
+#   - `start` 是幂等的：同一个服务已有本脚本建、且到期不早于这次的静默，就复用而不叠加；
+#     已有但更早到期，则建新的再删旧的（更新）。任何时刻都不该出现两条同服务的本脚本静默。
 #   - 默认 30 分钟，最长 4 小时；超过要显式 --force，否则直接拒绝（长期静默等于把告警关掉）。
 #
 # 退出码：0 成功，1 连不上/请求失败，2 用法错误或被护栏拦下。
@@ -32,7 +35,7 @@ usage() {
 
 die_usage() {
   echo "$*" >&2
-  echo "用法：$0 start <application> [--for 30m] [--comment \"…\"] | list | stop <application> | stop --id <id>" >&2
+  echo "用法：$0 start <application> [--for 30m] [--comment \"…\"] | list | status <application> | stop <application> | stop --id <id>" >&2
   exit 2
 }
 
@@ -92,6 +95,7 @@ case "$cmd" in
     ;;
   start) ;;
   list) ;;
+  status) ;;
   stop) ;;
   *) die_usage "未知命令：$cmd" ;;
 esac
@@ -155,7 +159,70 @@ print(
 PYBUILD
 )" || { echo "构造静默请求失败" >&2; exit 1; }
 
+  # 先查一遍：同一个服务已经有本脚本建的静默时，别叠加第二条。
+  # 叠加的坏处不是「多一条」，而是 stop 只删得到自己知道的那些，剩下那条会挂到自然到期，
+  # 期间所有真告警都被压着——这种「看不见的第二条静默」正是要堵的坑。
+  before="$(alertmanager_api GET "${ALERTMANAGER_URL}/api/v2/silences")" || exit 1
+  decision="$(python3 - "$before" "$payload" "$app" "$MARK" <<'PYDEDUPE'
+import datetime
+import json
+import sys
+
+items, payload, app, mark = (json.loads(sys.argv[1]), json.loads(sys.argv[2]), sys.argv[3],
+                             sys.argv[4])
+
+
+def parse(text):
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+new_end = parse(payload["endsAt"])
+own = []
+for item in items:
+    if item.get("status", {}).get("state") != "active":
+        continue
+    if not (item.get("comment") or "").startswith(mark):
+        continue
+    if not any(one.get("name") == "application" and one.get("value") == app
+               for one in item.get("matchers") or []):
+        continue
+    own.append(item)
+
+for item in own:
+    if parse(item["endsAt"]) >= new_end:
+        print("REUSE %s %s" % (item.get("id", ""), item.get("endsAt", "")))
+        sys.exit(0)
+
+# 更早到期的旧静默：这里先不动，等新静默建好再删（顺序反过来会出现「没有静默」的空档）
+print("REPLACE " + " ".join(item.get("id", "") for item in own))
+PYDEDUPE
+)" || exit 1
+
+  case "$decision" in
+    REUSE*)
+      reuse_id="$(echo "$decision" | cut -d' ' -f2)"
+      reuse_end="$(echo "$decision" | cut -d' ' -f3)"
+      echo "== 已有静默覆盖到这次要的时间，复用不叠加（${app}）"
+      echo "   id      : $reuse_id"
+      echo "   到期     : $reuse_end"
+      echo "   解除     : ./scripts/silence.sh stop $app"
+      exit 0
+      ;;
+  esac
+
   created="$(alertmanager_api POST "${ALERTMANAGER_URL}/api/v2/silences" "$payload")" || exit 1
+  case "$decision" in
+    REPLACE*)
+      for stale_id in $(echo "$decision" | cut -d' ' -f2-); do
+        [ -n "$stale_id" ] || continue
+        if alertmanager_api DELETE "${ALERTMANAGER_URL}/api/v2/silence/${stale_id}" >/dev/null; then
+          echo "   更新：撤掉更早到期的旧静默 ${stale_id}"
+        else
+          echo "   旧静默 ${stale_id} 撤不掉（不影响这次发布，最长 ${duration} 后自然到期）" >&2
+        fi
+      done
+      ;;
+  esac
   python3 - "$app" "$payload" "$created" <<'PYOUT'
 import datetime
 import json
@@ -176,7 +243,7 @@ fi
 
 if [ "$cmd" = "list" ]; then
   raw="$(alertmanager_api GET "${ALERTMANAGER_URL}/api/v2/silences")" || exit 1
-  python3 - "$raw" <<'PYLIST'
+  python3 - "$raw" "$MARK" <<'PYLIST'
 import json
 import sys
 
@@ -185,6 +252,8 @@ active = [item for item in items if item.get("status", {}).get("state") == "acti
 if not active:
     print("（当前没有生效中的静默）")
     sys.exit(0)
+mark = sys.argv[2] if len(sys.argv) > 2 else ""
+manual = []
 print("当前生效中的静默 %d 条：" % len(active))
 for item in sorted(active, key=lambda one: one.get("endsAt", "")):
     matchers = ", ".join(
@@ -192,9 +261,47 @@ for item in sorted(active, key=lambda one: one.get("endsAt", "")):
         for one in item.get("matchers") or []
     )
     comment = (item.get("comment") or "").replace("\n", " ")
-    print("  %s  %s  到 %s  %s" % (item.get("id", "")[:8], matchers, item.get("endsAt", ""), comment))
+    own = bool(mark) and comment.startswith(mark)
+    if not own:
+        manual.append(item.get("id", "")[:8])
+    print("  %s  %s  到 %s  %s%s" % (item.get("id", "")[:8], matchers, item.get("endsAt", ""),
+                                     "[本脚本] " if own else "[手工] ", comment))
+if manual:
+    print("其中 %d 条不是本脚本建的（%s）：`stop <application>` 不会撤它们，"
+          "要撤用 `stop --id <id>` 或去 Alertmanager UI。" % (len(manual), ", ".join(manual)))
 PYLIST
   exit 0
+fi
+
+if [ "$cmd" = "status" ]; then
+  app="${1:-}"
+  [ -n "$app" ] || die_usage "status 要指定 application"
+  [ $# -eq 1 ] || die_usage "status 只接受一个 application"
+  raw="$(alertmanager_api GET "${ALERTMANAGER_URL}/api/v2/silences")" || exit 1
+  python3 - "$raw" "$app" "$MARK" <<'PYSTATUS'
+import json
+import sys
+
+items, app, mark = json.loads(sys.argv[1]), sys.argv[2], sys.argv[3]
+hits = []
+for item in items:
+    if item.get("status", {}).get("state") != "active":
+        continue
+    if not any(one.get("name") == "application" and one.get("value") == app
+               for one in item.get("matchers") or []):
+        continue
+    own = (item.get("comment") or "").startswith(mark)
+    hits.append((item.get("id", "")[:8], item.get("endsAt", ""), own,
+                 (item.get("comment") or "").strip()))
+if not hits:
+    print("== %s 没有生效中的静默" % app)
+    sys.exit(0)
+print("== %s 还有 %d 条生效中的静默：" % (app, len(hits)))
+for one_id, ends, own, comment in hits:
+    print("   %s  %s  到 %s  %s" % (one_id, "[本脚本]" if own else "[手工]", ends, comment))
+sys.exit(1)
+PYSTATUS
+  exit $?
 fi
 
 # stop

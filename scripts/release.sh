@@ -63,6 +63,7 @@ SKIP_CHECK=0
 DRY_RUN=0
 SELF_CHECK=0
 SILENCED=0
+LEFTOVER_SILENCE=0
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -200,10 +201,24 @@ stop_silence() {
   [ "$SILENCED" -eq 1 ] || return 0
   if do_cmd "$SILENCE_CMD" stop "$APPLICATION"; then
     SILENCED=0
+    warn_leftover_silence
   else
     echo "   撤静默失败：手动执行 $SILENCE_CMD stop ${APPLICATION}（静默最长 $DURATION 后自动失效）" >&2
     return 1
   fi
+}
+
+# 撤完自己的静默后再查一次：服务上还挂着静默的话，基本只可能是别人手工加的，
+# 脚本不会替人撤（也不该），但必须说出来——不然「发布完了告警还是哑的」要等到出事才发现。
+warn_leftover_silence() {
+  [ "$DRY_RUN" -eq 1 ] && return 0
+  if "$SILENCE_CMD" status "$APPLICATION" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "   注意：$APPLICATION 还有生效中的静默（不是这次会话建的，脚本不替人撤）：" >&2
+  echo "     $SILENCE_CMD status $APPLICATION   # 看清是谁、几点到期" >&2
+  echo "     $SILENCE_CMD stop --id <id>        # 确认要撤再动手" >&2
+  LEFTOVER_SILENCE=1
 }
 
 smoke_args() {
@@ -488,11 +503,12 @@ run_rollback() {
   if ! do_cmd "$SILENCE_CMD" stop "$APPLICATION"; then
     end_step "失败"
     SILENCE_STATE="撤静默失败"
-    write_ticket "回滚完成但撤静默失败" "手动执行：$SILENCE_CMD stop $APPLICATION（静默最长 $DURATION 后也会自动失效）。"
+    write_ticket "回滚完成但撤静默失败" "手动执行：$SILENCE_CMD stop ${APPLICATION}（静默最长 ${DURATION} 后也会自动失效）。"
     return 1
   fi
   end_step "成功"
   SILENCE_STATE="已解除"
+  warn_leftover_silence
   upload_rollback
   if [ "$CHECK_FAILED" -eq 1 ]; then
     echo "== 回滚已执行：$DEPLOY 已回到上一个版本、静默已解除，但**回滚后自查未通过**"
@@ -545,6 +561,13 @@ echo "silence $*" >> "${FAKE_LOG:?}"
 case "$1" in
   start) echo "静默已生效" ;;
   stop) echo "已解除 1 条" ;;
+  status)
+    if [ "${FAKE_SILENCE_LEFTOVER:-0}" = "1" ]; then
+      echo "还挂着 1 条手工静默"
+      exit 1
+    fi
+    echo "没有静默"
+    ;;
 esac
 exit 0
 FAKE
@@ -576,7 +599,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/6：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/7：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -619,7 +642,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/6：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/7：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -639,7 +662,7 @@ FAKE
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
 
-  echo "== 自检 3/6：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/7：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -663,7 +686,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/6：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/7：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -699,10 +722,10 @@ FAKE
     && [ "$l_check" -lt "$l_stop" ] && [ "$l_stop" -lt "$l_curl2" ]; then
     echo "   [ok] 回滚顺序正确（undo→status→自查→撤静默→上报）"; PASS=$((PASS + 1))
   else
-    echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=$l_stop curl=$l_curl2）"; FAIL=$((FAIL + 1))
+    echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/6：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/7：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -716,7 +739,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/6：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/7：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -728,6 +751,22 @@ FAKE
   assert_eq "回滚失败不撤静默" "$(grep -c 'silence stop' "$log_e")" "0"
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
+
+  echo "== 自检 7/7：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  log_f="$tmp/f.log"
+  : > "$log_f"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_f" FAKE_SILENCE_LEFTOVER=1 \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-f.md" \
+    >"$tmp/f.out" 2>&1 || code=$?
+  assert_eq "有手工残留也算发布成功" "$code" "0"
+  assert_contains "撤完自己的会再查一次" "$log_f" "silence status order-service"
+  assert_contains "提示还有静默挂着" "$tmp/f.out" "还有生效中的静默"
+  assert_contains "给出查看命令" "$tmp/f.out" "silence.sh status order-service"
+  assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
+  assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
