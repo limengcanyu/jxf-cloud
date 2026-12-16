@@ -5,7 +5,7 @@ import java.time.Instant;
 /**
  * 一条发布记录：一次冒烟或一次回滚一行，只追加。
  *
- * @param application 服务名（同时是 metric 标签）
+ * @param id          自增主键；写入回执里带着它，调用方可以立刻拼出 {@code /release/record?id=}
  * @param kind        记录类型：{@link #KIND_RELEASE} 发布冒烟 / {@link #KIND_ROLLBACK} 回滚收尾
  * @param startedAt   冒烟开始时间，可空
  * @param finishedAt  冒烟结束时间
@@ -19,7 +19,8 @@ import java.time.Instant;
  * @param revision    发布出去（回滚记录里是回滚后）的 deployment revision，可空
  * @param receivedAt  入库时间
  */
-public record ReleaseRecord(String application, String kind, Instant startedAt, Instant finishedAt, boolean ok,
+public record ReleaseRecord(long id, String application, String kind, Instant startedAt, Instant finishedAt,
+                            boolean ok,
                             String requestNo, String orderId, int passed, int failed,
                             String ticketPath, String imageTag, String revision, Instant receivedAt) {
 

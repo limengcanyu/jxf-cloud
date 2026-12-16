@@ -206,10 +206,10 @@ class ReleaseReportServiceTest {
                 null);
         when(repository.countByApplication(any(), any())).thenReturn(List.of(twiceOneFailed));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of(
-                new ReleaseRecord("order-service", ReleaseRecord.KIND_ROLLBACK, null,
+                new ReleaseRecord(2L, "order-service", ReleaseRecord.KIND_ROLLBACK, null,
                         Instant.parse("2026-12-14T03:00:00Z"), true, null, null, 0, 0, null, null, null,
                         Instant.parse("2026-12-14T03:00:01Z")),
-                new ReleaseRecord("order-service", ReleaseRecord.KIND_RELEASE, null,
+                new ReleaseRecord(1L, "order-service", ReleaseRecord.KIND_RELEASE, null,
                         Instant.parse("2026-12-14T02:00:00Z"), false, null, null, 0, 8, null, null, null,
                         Instant.parse("2026-12-14T02:00:01Z"))));
 
@@ -469,6 +469,19 @@ class ReleaseReportServiceTest {
 
         assertCode("400", () -> service.history("order-service", 5, "deploy", null));
         verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt(), any());
+    }
+
+    @Test
+    @DisplayName("写入回执带自增主键：release.sh 拿它直接拼详情地址，不用再猜最近一条")
+    void recordReturnsGeneratedId() {
+        when(repository.insert(any())).thenReturn(42L);
+
+        ReleaseRecord release = service.record("order-service", null, report(true, 11, 0, "1001"));
+        assertEquals(42L, release.id(), "回执里的 id 就是刚写进去那一行");
+
+        when(repository.insert(any())).thenReturn(43L);
+        ReleaseRecord rollback = service.recordRollback("order-service", null, "41");
+        assertEquals(43L, rollback.id());
     }
 
     @Test

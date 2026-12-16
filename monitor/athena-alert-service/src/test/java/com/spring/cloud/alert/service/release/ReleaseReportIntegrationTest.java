@@ -431,6 +431,26 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("POST 回执带自增主键：release.sh 一条命令就能点开「刚发的那份」")
+    void reportResponseCarriesId() {
+        String body = report(false, 3, 1, "1002", "2026-12-14T10:00:00Z");
+        String response = postReport("order-service", body);
+        assertTrue(response.contains("\"code\":\"0\""), response);
+        Matcher matcher = Pattern.compile("\"id\":(?<id>\\d+)").matcher(response);
+        assertTrue(matcher.find(), "回执要带自增主键，否则调用方只能再猜最近一条：" + response);
+        long id = Long.parseLong(matcher.group("id"));
+
+        Long stored = jdbcTemplate.queryForObject("SELECT id FROM release_record WHERE id = ?", Long.class, id);
+        assertEquals(id, stored.longValue(), "回执里的 id 必须就是刚落库那一行");
+
+        String detail = get("/release/record?id=" + id);
+        assertTrue(detail.contains("\"failed\":1"), "拿回执里的 id 要能直接取到这份报告：" + detail);
+
+        String rollback = postRollback("order-service", null, "41");
+        assertTrue(Pattern.compile("\"id\":\\d+").matcher(rollback).find(), "回滚回执同样带 id：" + rollback);
+    }
+
+    @Test
     @DisplayName("回滚记录的参数校验：缺 application / 非法字符 400 且不落库")
     void rejectsBadRollbackInput() {
         assertTrue(postRollback("order service", null, null).contains("\"code\":\"400\""));

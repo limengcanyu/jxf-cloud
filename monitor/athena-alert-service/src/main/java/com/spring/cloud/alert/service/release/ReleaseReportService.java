@@ -119,8 +119,8 @@ public class ReleaseReportService {
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
                 report.ok(), trim(report.requestNo()), trim(report.orderId()), passed, failed, ticket, image, rev,
                 body, Instant.now());
-        repository.insert(write);
-        ReleaseRecord record = new ReleaseRecord(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
+        long id = repository.insert(write);
+        ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
                 report.ok(), write.requestNo(), write.orderId(), passed, failed, ticket, image, rev,
                 write.receivedAt());
         metrics.record(record);
@@ -163,8 +163,8 @@ public class ReleaseReportService {
         String body = payload.toJSONString();
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
                 null, null, 0, 0, ticket, image, rev, body, finishedAt);
-        repository.insert(write);
-        ReleaseRecord record = new ReleaseRecord(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
+        long id = repository.insert(write);
+        ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
                 null, null, 0, 0, ticket, image, rev, write.receivedAt());
         metrics.record(record);
         return record;

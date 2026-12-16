@@ -718,7 +718,7 @@ check_release() {
     echo "[release] FAILED --rollback 缺 --application 应退出 2"
     errors=$((errors + 1))
   }
-  # 自检：十二种剧本（全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败/手工静默残留/在滚拒绝/--force 放行/读不到版本/换镜像/同镜像重启），
+  # 自检：十三种剧本（全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败/手工静默残留/在滚拒绝/--force 放行/读不到版本/换镜像/同镜像重启/回执没带主键），
   # 全用假实现，
   # 不碰集群与 Alertmanager。断言数会随剧本增删变，所以只要求「失败 0 且通过至少 50 条」。
   "$script" --self-check >"$LOG.release" 2>&1
@@ -731,7 +731,7 @@ check_release() {
   if [ "$errors" -ne 0 ]; then
     return 1
   fi
-  echo "[release] 用法/参数 3 条 + 全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败/手工静默残留/在滚拒绝/--force 放行/读不到版本/换镜像/同镜像重启十二种剧本 OK"
+  echo "[release] 用法/参数 3 条 + 全绿/冒烟失败/dry-run/回滚/自查失败/回滚失败/手工静默残留/在滚拒绝/--force 放行/读不到版本/换镜像/同镜像重启/回执没带主键十三种剧本 OK"
 }
 
 check_packaging || STATUS=1

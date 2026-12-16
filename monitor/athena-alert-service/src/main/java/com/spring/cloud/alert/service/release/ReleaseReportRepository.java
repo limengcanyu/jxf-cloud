@@ -2,10 +2,14 @@ package com.spring.cloud.alert.service.release;
 
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.springframework.jdbc.support.KeyHolder;
 import org.springframework.stereotype.Repository;
 
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -24,13 +28,13 @@ public class ReleaseReportRepository {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
-    private static final String COLUMNS = "application, kind, started_at, finished_at, smoke_ok, request_no, "
+    /**
+     * 第一列就是 id：报表/历史/详情都要能被单独点名，不加 id 就只能靠 application + 时间碰运气。
+     */
+    private static final String COLUMNS = "id, application, kind, started_at, finished_at, smoke_ok, request_no, "
             + "order_id, passed, failed, ticket_path, image_tag, revision, received_at";
 
-    /** 带 id：详情与历史都要能被单独点名，不加 id 就只能靠 application + 时间碰运气。 */
-    private static final String HISTORY_COLUMNS = "id, " + COLUMNS;
-
-    private static final String DETAIL_COLUMNS = "id, " + COLUMNS + ", report_json";
+    private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
 
     private static final RowMapper<ReleaseRecord> ROW_MAPPER = ReleaseReportRepository::toRecord;
 
@@ -44,11 +48,33 @@ public class ReleaseReportRepository {
         this.jdbcTemplate = jdbcTemplate;
     }
 
-    public void insert(ReleaseRecordWrite write) {
-        jdbcTemplate.update(INSERT, write.application(), write.kind(), timestamp(write.startedAt()),
-                timestamp(write.finishedAt()), write.ok(), write.requestNo(), write.orderId(),
-                write.passed(), write.failed(), write.ticketPath(), write.imageTag(), write.revision(),
-                write.reportJson(), timestamp(write.receivedAt()));
+    /**
+     * 落一行，返回自增主键——上传回执里带上它，调用方就能直接拼出 {@code /release/record?id=}。
+     *
+     * @return 自增主键；驱动不给（极少见）时返回 0，调用方据此退回「查最近一条」
+     */
+    public long insert(ReleaseRecordWrite write) {
+        KeyHolder keyHolder = new GeneratedKeyHolder();
+        jdbcTemplate.update(connection -> {
+            PreparedStatement statement = connection.prepareStatement(INSERT, Statement.RETURN_GENERATED_KEYS);
+            statement.setString(1, write.application());
+            statement.setString(2, write.kind());
+            statement.setTimestamp(3, timestamp(write.startedAt()));
+            statement.setTimestamp(4, timestamp(write.finishedAt()));
+            statement.setBoolean(5, write.ok());
+            statement.setString(6, write.requestNo());
+            statement.setString(7, write.orderId());
+            statement.setInt(8, write.passed());
+            statement.setInt(9, write.failed());
+            statement.setString(10, write.ticketPath());
+            statement.setString(11, write.imageTag());
+            statement.setString(12, write.revision());
+            statement.setString(13, write.reportJson());
+            statement.setTimestamp(14, timestamp(write.receivedAt()));
+            return statement;
+        }, keyHolder);
+        Number key = keyHolder.getKey();
+        return key == null ? 0L : key.longValue();
     }
 
     /**
@@ -126,7 +152,7 @@ public class ReleaseReportRepository {
             conditions.add("image_tag = ?");
             args.add(image);
         }
-        StringBuilder sql = new StringBuilder("SELECT ").append(HISTORY_COLUMNS).append(" FROM release_record");
+        StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
         if (!conditions.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", conditions));
         }
@@ -309,7 +335,8 @@ public class ReleaseReportRepository {
     }
 
     private static ReleaseRecord toRecord(ResultSet rs, int rowNum) throws SQLException {
-        return new ReleaseRecord(rs.getString("application"), rs.getString("kind"), instant(rs, "started_at"),
+        return new ReleaseRecord(rs.getLong("id"), rs.getString("application"), rs.getString("kind"),
+                instant(rs, "started_at"),
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), rs.getString("image_tag"), rs.getString("revision"),

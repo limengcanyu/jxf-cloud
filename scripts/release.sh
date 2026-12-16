@@ -37,6 +37,8 @@
 #          ALERTMANAGER_URL 透传给 silence.sh；ALERT_SERVICE_URL 等同于 --alert-url。
 # 报告上传：配了 --alert-url 就把冒烟报告 POST 给 alert-service（成功失败都传）；
 #          上传失败只在输出里标 [warn]，**不改变发布结论**（结论由冒烟定）。
+#          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
+#          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
 # 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 版本 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
 #        失败也写，--dry-run 不写（没发生的事写成记录会误导）；路径同时以 ticketPath 上报，
 #        存进 release_record.ticket_path，换台机器也能从 GET /release/last 找到它。
@@ -82,6 +84,8 @@ TICKET_TITLE="发布单"
 SILENCE_STATE="未启用"
 CHECK_FAILED=0
 UPLOAD_STATE="没配 --alert-url（报告只在本地）"
+# 报告的线上地址：进了监控才有值；失败分支与发布单都要用它，所以提到全局
+REPORT_LINK=""
 STEP_NAMES=()
 STEP_SECS=()
 STEP_RESULTS=()
@@ -411,8 +415,19 @@ upload_report() {
   fi
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*)
-      UPLOAD_STATE="已进监控（${ALERT_URL}/release/last?application=${APPLICATION}）"
-      echo "   [ok] 报告已进监控：$ALERT_URL/release/last?application=$APPLICATION" ;;
+      # 回执里 data.id 排在第一个（ReleaseRecord 的首字段）：有它就拼精确地址，
+      # 没有就退回「最近一条」——两种都能点开，区别只在「一定是这一份」还是「大概率是」。
+      local id
+      id="$(printf '%s' "$out" | sed -n 's/.*"data":{"id":\([0-9][0-9]*\).*/\1/p' | head -1)"
+      if [ -n "$id" ]; then
+        REPORT_LINK="$ALERT_URL/release/record?id=$id"
+        UPLOAD_STATE="已进监控（id=${id}）"
+        echo "   [ok] 报告已进监控（id=${id}）：$REPORT_LINK"
+      else
+        REPORT_LINK="$ALERT_URL/release/last?application=$APPLICATION"
+        UPLOAD_STATE="已进监控（回执没带 id，退回最近一条）"
+        echo "   [ok] 报告已进监控：$REPORT_LINK"
+      fi ;;
     *)
       UPLOAD_STATE="alert-service 拒收，没进监控"
       echo "   [warn] 报告没进监控（alert-service 返回）：$out" >&2 ;;
@@ -520,12 +535,16 @@ run_release() {
       echo
       echo "   冒烟没过：**静默先留着**，按上面的下一步提示定位。" >&2
       echo "   冒烟报告：${REPORT}（和回滚记录放一起）" >&2
+      if [ -n "$REPORT_LINK" ]; then
+        echo "   报告原文：$REPORT_LINK" >&2
+      fi
       rollback_hint
       write_ticket "冒烟没过（静默保留中）" "冒烟红了，静默先留着：
      $KUBECTL -n $NAMESPACE rollout undo deployment/$DEPLOY
      $KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOY --timeout=$TIMEOUT
    回滚完再撤静默：$SILENCE_CMD stop $APPLICATION
-   冒烟报告：${REPORT}（和回滚记录放一起）"
+   冒烟报告：${REPORT}（和回滚记录放一起）
+   报告原文：${REPORT_LINK:-没进监控，只看本地文件}"
       return 1
     fi
     end_step "成功"
@@ -553,7 +572,10 @@ run_release() {
   SILENCE_STATE="已解除"
   echo "== 发布完成：$APPLICATION 已重启、冒烟通过、静默已解除"
   echo "   冒烟报告：$REPORT"
-  write_ticket "成功" "发布完成。把这份发布单与冒烟报告路径（${REPORT}）贴进发布单/群里。"
+  if [ -n "$REPORT_LINK" ]; then
+    echo "   报告原文：$REPORT_LINK"
+  fi
+  write_ticket "成功" "发布完成。把这份发布单与冒烟报告（本地 ${REPORT}｜线上 ${REPORT_LINK:-没进监控}）贴进发布单/群里。"
 }
 
 # 回滚记录上报：只影响「有没有人管」这条告警，失败不改变回滚结论
@@ -728,7 +750,7 @@ assert_contains() {
 }
 
 self_check() {
-  local tmp fakes log_a log_b log_c log_d log_e code rdir
+  local tmp fakes log_a log_b log_c log_d log_e log_m code rdir
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-selfcheck.XXXXXX")"
   fakes="$tmp/bin"
   rdir="$tmp/reports"
@@ -805,7 +827,13 @@ FAKE
   cat > "$fakes/curl" <<'FAKE'
 #!/usr/bin/env bash
 echo "curl $*" >> "${FAKE_LOG:?}"
-echo '{"code":"0","message":"ok","data":{}}'
+# 真实 alert-service 的回执带自增主键（data.id 是第一个字段）；
+# FAKE_REPORT_ID="" 用来演「驱动不给主键」，此时不该硬拼 record?id=。
+if [ -n "${FAKE_REPORT_ID-42}" ]; then
+  echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"id\":${FAKE_REPORT_ID-42}}}"
+else
+  echo '{"code":"0","message":"ok","data":{}}'
+fi
 exit "${FAKE_CURL_EXIT:-0}"
 FAKE
   chmod +x "$fakes"/*
@@ -813,7 +841,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/12：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/13：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -833,7 +861,9 @@ FAKE
   assert_contains "报告 POST 到 alert-service" "$log_a" \
     "curl -sS --max-time 5 -X POST http://127.0.0.1:18085/release/report?application=order-service"
   assert_contains "上传用的是刚写的报告文件" "$log_a" "--data-binary @$rdir/release-order-service-"
-  assert_contains "上传结果有回执" "$tmp/a.out" "[ok] 报告已进监控"
+  assert_contains "上传结果有回执" "$tmp/a.out" \
+    "[ok] 报告已进监控（id=42）：http://127.0.0.1:18085/release/record?id=42"
+  assert_contains "刚发的那份能点开" "$tmp/a.out" "   报告原文：http://127.0.0.1:18085/release/record?id=42"
   if [ -s "$tmp/ticket-a.md" ]; then
     echo "   [ok] 成功剧本写了发布单"; PASS=$((PASS + 1))
   else
@@ -841,6 +871,8 @@ FAKE
   fi
   assert_contains "发布单结论是成功" "$tmp/ticket-a.md" "结论：成功"
   assert_contains "发布单带冒烟报告路径" "$tmp/ticket-a.md" "$rdir/release-order-service-"
+  assert_contains "发布单带线上原文地址" "$tmp/ticket-a.md" \
+    "线上 http://127.0.0.1:18085/release/record?id=42"
   assert_contains "发布单记了步骤耗时" "$tmp/ticket-a.md" "| 4/6 冒烟 |"
   assert_contains "上传地址带 ticketPath（发布单路径进监控）" "$log_a" "ticketPath="
   assert_contains "读了 deployment 的镜像" "$log_a" "get deployment/athena-order -o jsonpath="
@@ -864,7 +896,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/12：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/13：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -883,8 +915,12 @@ FAKE
   assert_contains "给了 rollout undo" "$tmp/b.out" "rollout undo deployment/athena-order"
   assert_contains "冒烟失败也把报告传了上去" "$log_b" "/release/report?application=order-service"
   assert_contains "失败剧本的发布单结论是失败" "$tmp/ticket-b.md" "结论：冒烟没过"
+  assert_contains "失败时打印原文地址" "$tmp/b.out" \
+    "报告原文：http://127.0.0.1:18085/release/record?id=42"
+  assert_contains "失败剧本的发布单也记线上地址" "$tmp/ticket-b.md" \
+    "报告原文：http://127.0.0.1:18085/release/record?id=42"
 
-  echo "== 自检 3/12：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/13：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -910,7 +946,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/12：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/13：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -952,7 +988,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/12：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/13：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -966,7 +1002,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/12：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/13：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -979,7 +1015,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/12：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/13：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -995,7 +1031,7 @@ FAKE
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
-  echo "== 自检 8/12：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  echo "== 自检 8/13：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
   log_g="$tmp/g.log"
   : > "$log_g"
   code=0
@@ -1011,7 +1047,7 @@ FAKE
   assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
   assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
 
-  echo "== 自检 9/12：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  echo "== 自检 9/13：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
   log_h="$tmp/h.log"
   : > "$log_h"
   code=0
@@ -1038,7 +1074,7 @@ FAKE
     && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 10/12：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
+  echo "== 自检 10/13：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
   log_j="$tmp/j.log"
   : > "$log_j"
   code=0
@@ -1055,7 +1091,7 @@ FAKE
   assert_contains "报告照样上报" "$log_j" "POST http://127.0.0.1:18085/release/report?application=order-service"
   assert_contains "读不到也不编版本变化" "$tmp/ticket-j.md" "- 版本变化：之后读不到版本，无法比较"
 
-  echo "== 自检 11/12：发布前读到 version 也能比（写清换成哪一版）"
+  echo "== 自检 11/13：发布前读到 version 也能比（写清换成哪一版）"
   log_k="$tmp/k.log"
   : > "$log_k"
   code=0
@@ -1070,7 +1106,7 @@ FAKE
     "- 版本变化：镜像已切换：registry/athena/order:1.2.0 → registry/athena/order:1.4.0（revision 39 → 42）"
   assert_eq "滚动前问过镜像" "$(grep -c 'containers\[0\].image' "$log_k")" "2"
 
-  echo "== 自检 12/12：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
+  echo "== 自检 12/13：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
   log_l="$tmp/l.log"
   : > "$log_l"
   code=0
@@ -1086,6 +1122,25 @@ FAKE
   grep -q "镜像没变，这次只是重启了 Pod" "$tmp/l.out" \
     && { echo "   [ok] 提示了「只是重启」"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 没说清只是重启"; FAIL=$((FAIL + 1)); }
+
+  echo "== 自检 13/13：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
+  log_m="$tmp/m.log"
+  : > "$log_m"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_m" FAKE_REPORT_ID="" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-m.md" \
+    >"$tmp/m.out" 2>&1 || code=$?
+  assert_eq "没带 id 也退出 0" "$code" "0"
+  assert_contains "退回最近一条" "$tmp/m.out" \
+    "[ok] 报告已进监控：http://127.0.0.1:18085/release/last?application=order-service"
+  assert_contains "单子里说清是退回" "$tmp/ticket-m.md" "报告上传：已进监控（回执没带 id，退回最近一条）"
+  if grep -q "/release/record?id=" "$tmp/m.out" "$tmp/ticket-m.md"; then
+    echo "   [FAIL] 没带 id 却硬拼了详情地址"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 没带 id 就不硬拼详情地址（单子写「没进监控」也不写假链接）"; PASS=$((PASS + 1))
+  fi
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

@@ -515,6 +515,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 （上传时什么样就什么样，服务端不解析不改写）：`failed=2` 但想知道红的是哪两条，就用这个，
 不必去数据库里翻列（缺 `id` 或 `id<=0` 是 400，查不到 404——「你没给」和「这条没了」分开；
 见 [单条发布记录详情](design/release-record-detail.md)）。
+`POST /release/report` 的回执里带 `id`（`data.id`，回滚回执同样带）：`release.sh` 上传成功后就用它拼
+`/release/record?id=` 打印出来、写进发布单，冒烟失败时那一行 `报告原文：<地址>` 直接点开就是这次的红在哪；
+回执没带 `id`（驱动不给主键）才退回 `/release/last`——两者的区别在补传：`last` 按 `finished_at` 排序，
+补一份时间早的报告时它指向的是别人（见 [报告原文的地址](design/release-report-pointer.md)）。
 `/release/retention` 是容量视图：`total` / `older` / `wouldDelete` / `pinned` 与每个服务一行，
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，
