@@ -42,6 +42,11 @@
 #   收尾时查一次 GET /release/stats?application=..&days=7，若近 7 天有过「撤掉的那版活不到 30 分钟」，
 #   就在输出里提醒一句「先看发布检查项」；查询失败只 [warn]、什么都不打也算正常，**不改发布结论**。
 #   阈值 30 分钟与 alert-service 的 ReleaseReportMetrics.FAST_ROLLBACK 必须一致，改一处要改两处。
+#
+# 回滚单记「这版活了多久」（measure_survival，见 docs/design/release-survival-time.md）：
+#   回滚时查最近一条 kind=release 的 finishedAt，与当前被撤镜像比对同一个 tag 才算，
+#   写进回滚单「存活时长」一行；不到 30 分钟额外 [warn]（同一条事故线 AthenaReleaseRolledBackFast）。
+#   配不上就写「算不出（原因）」，不拿别人的发布时间凑数；失败只 [warn]，不改回滚结论。
 #          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
 #          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
 # 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 版本 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
@@ -74,6 +79,8 @@ SKIP_SILENCE=0
 SKIP_CHECK=0
 DRY_RUN=0
 SELF_CHECK=0
+# 回滚单专用：被撤那版从发布收尾到本次回滚活了多久（算不出时写原因），发布流程不用
+SURVIVAL_STATE=""
 SILENCED=0
 LEFTOVER_SILENCE=0
 FORCE=0
@@ -178,6 +185,7 @@ write_ticket() {
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 版本：$(version_line)"
     echo "- 版本变化：${VERSION_STATE}"
+    [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
       echo "- 冒烟报告：${REPORT}${size}"
@@ -437,6 +445,90 @@ upload_report() {
       UPLOAD_STATE="alert-service 拒收，没进监控"
       echo "   [warn] 报告没进监控（alert-service 返回）：$out" >&2 ;;
   esac
+}
+
+# ISO-8601（带不带 Z、带不带小数秒都吃）→ epoch 秒。必须按 UTC 解释：
+# 后端给的是 Instant，裸时间串按本地时区解会整体偏掉一个时区（本机 UTC+8 就差 8 小时）。
+iso_to_epoch() {
+  local ts="$1" base="${1%%.*}"
+  base="${base%Z}"
+  TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$base" +%s 2>/dev/null && return 0
+  TZ=UTC date -d "${base}" +%s 2>/dev/null
+}
+
+# 「这版活了多久」：最近一条发布记录 vs 当前被撤的那一版。旁路，算不出就写原因。
+measure_survival() {
+  SURVIVAL_STATE="算不出（没配 --alert-url）"
+  [ -n "$ALERT_URL" ] || return 0
+  local url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $CURL -sS --max-time 5 $url"
+    SURVIVAL_STATE="算不出（dry-run 没查）"
+    return 0
+  fi
+  local out finished image epoch now secs mins human
+  if ! out="$("$CURL" -sS --max-time 5 "$url" 2>&1)"; then
+    SURVIVAL_STATE="算不出（读不到 /release/history）"
+    echo "   [warn] 存活时长算不出（读不到 /release/history），不影响回滚结论：${out:-无输出}" >&2
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *)
+      SURVIVAL_STATE="算不出（alert-service 返回异常）"
+      echo "   [warn] 存活时长算不出（alert-service 返回）：$out" >&2
+      return 0 ;;
+  esac
+  finished="$(printf '%s' "$out" | sed -n 's/.*"finishedAt":"\([^"]*\)".*/\1/p' | head -1)"
+  image="$(printf '%s' "$out" | sed -n 's/.*"imageTag":"\([^"]*\)".*/\1/p' | head -1)"
+  if [ -z "$finished" ]; then
+    SURVIVAL_STATE="算不出（监控里没有发布记录）"
+    echo "   [warn] 存活时长算不出：监控里没有 ${APPLICATION} 的发布记录（第一次用这套脚本发的？）" >&2
+    return 0
+  fi
+  if [ -z "$image" ]; then
+    SURVIVAL_STATE="算不出（最近一次发布没记镜像）"
+    echo "   [warn] 存活时长算不出：最近一次发布没记镜像，分不清撤的是不是它" >&2
+    return 0
+  fi
+  # 拿别人的发布时间算这一版是错的——宁可写「算不出」，也不要一个看着合理的错数字
+  if [ -z "$DEPLOY_IMAGE" ]; then
+    SURVIVAL_STATE="算不出（读不到当前镜像）"
+    echo "   [warn] 存活时长算不出：读不到 deployment 当前镜像，分不清撤的是不是最近发布的那版" >&2
+    return 0
+  fi
+  if [ "$image" != "$DEPLOY_IMAGE" ]; then
+    SURVIVAL_STATE="算不出（最近一次发布是 ${image}，不是这一版）"
+    echo "   [warn] 存活时长算不出：最近一次发布是 ${image}，被撤的是 ${DEPLOY_IMAGE}" >&2
+    return 0
+  fi
+  epoch="$(iso_to_epoch "$finished")"
+  if [ -z "$epoch" ]; then
+    SURVIVAL_STATE="算不出（认不出时间格式 ${finished}）"
+    echo "   [warn] 存活时长算不出：认不出 ${finished} 这个时间格式" >&2
+    return 0
+  fi
+  now="$(date -u +%s)"
+  secs=$((now - epoch))
+  [ "$secs" -lt 0 ] && secs=0
+  mins=$((secs / 60))
+  if [ "$mins" -lt 60 ]; then
+    human="${mins} 分钟"
+  elif [ "$mins" -lt 1440 ]; then
+    human="$((mins / 60)) 小时 $((mins % 60)) 分钟"
+  else
+    human="$((mins / 1440)) 天 $(((mins % 1440) / 60)) 小时"
+  fi
+  SURVIVAL_STATE="${human}（发布收尾 ${finished} → 本次回滚）"
+  if [ "$secs" -lt 1800 ]; then
+    SURVIVAL_STATE="${SURVIVAL_STATE}，属于「快速回滚」"
+    echo "   [warn] 这版从发布收尾到回滚只过了 ${human}：属于「快速回滚」（AthenaReleaseRolledBackFast）" >&2
+    echo "   冒烟是过的，说明发布检查漏了东西：配置项 / 依赖版本 / 数据迁移 / 灰度比例。" >&2
+    echo "   同一条线在监控里叫 AthenaReleaseRolledBackFast（见 docs/runbook.md）。" >&2
+  else
+    echo "   这版活了 ${human}（发布收尾 ${finished}）"
+  fi
+  return 0
 }
 
 # 发布后体检：近 7 天有没有「发出去不到 30 分钟就被撤」的版本。
@@ -711,6 +803,7 @@ run_rollback() {
 
   read_deploy_version
   compare_deploy_version 回滚
+  measure_survival
 
   begin_step "3/4 回滚后自查"
   local check_state="跳过（没配 --order）" check_args=()
@@ -790,7 +883,7 @@ assert_contains() {
 }
 
 self_check() {
-  local tmp fakes log_a log_b log_c log_d log_e log_m log_n log_o log_p code rdir
+  local tmp fakes log_a log_b log_c log_d log_e log_m log_n log_o log_p log_q log_r log_s code rdir
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-selfcheck.XXXXXX")"
   fakes="$tmp/bin"
   rdir="$tmp/reports"
@@ -871,6 +964,11 @@ echo "curl $*" >> "${FAKE_LOG:?}"
 # FAKE_STATS_MAX=12.5 演「近 7 天有快速回滚」；FAKE_STATS_MAX=null 演「有回滚但都活得够久」。
 # FAKE_STATS_CURL_EXIT=1 演「alert-service 读不到」。
 case "$*" in
+  *"/release/history"*)
+    # 回滚单的「存活时长」：最近一条发布记录。默认给「5 分钟前、同镜像」以外的中性值——
+    # 用 FAKE_RELEASE_FINISHED 直接给 ISO 时间，FAKE_RELEASE_IMAGE 给镜像 tag。
+    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${FAKE_RELEASE_FINISHED-}\",\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\"}]}"
+    exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
     echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
     exit "${FAKE_STATS_CURL_EXIT:-0}" ;;
@@ -889,7 +987,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/16：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/19：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -950,7 +1048,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/16：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/19：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -974,7 +1072,7 @@ FAKE
   assert_contains "失败剧本的发布单也记线上地址" "$tmp/ticket-b.md" \
     "报告原文：http://127.0.0.1:18085/release/record?id=42"
 
-  echo "== 自检 3/16：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/19：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -1000,7 +1098,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/16：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/19：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -1033,7 +1131,15 @@ FAKE
   l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
   l_check="$(grep -n "^smoke --rollback-check" "$log_d" | head -1 | cut -d: -f1)"
   l_stop="$(grep -n "silence stop" "$log_d" | head -1 | cut -d: -f1)"
-  l_curl2="$(grep -n "^curl " "$log_d" | head -1 | cut -d: -f1)"
+  # 上报回滚记录那次 POST；不能取「第一条 curl」——查存活时长（/release/history）在撤静默之前
+  l_curl2="$(grep -n "^curl .*-X POST .*/release/rollback" "$log_d" | head -1 | cut -d: -f1)"
+  local l_hist
+  l_hist="$(grep -n "^curl .*/release/history" "$log_d" | head -1 | cut -d: -f1)"
+  if [ -n "$l_hist" ] && [ -n "$l_check" ] && [ "$l_hist" -lt "$l_check" ]; then
+    echo "   [ok] 存活时长在自查之前查（人在等自查时就能看到结论）"; PASS=$((PASS + 1))
+  else
+    echo "   [FAIL] 存活时长没排在自查之前（hist=${l_hist} check=${l_check}）"; FAIL=$((FAIL + 1))
+  fi
   if [ -n "$l_undo" ] && [ -n "$l_status" ] && [ -n "$l_check" ] && [ -n "$l_stop" ] && [ -n "$l_curl2" ] \
     && [ "$l_undo" -lt "$l_status" ] && [ "$l_status" -lt "$l_check" ] \
     && [ "$l_check" -lt "$l_stop" ] && [ "$l_stop" -lt "$l_curl2" ]; then
@@ -1042,7 +1148,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/16：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/19：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -1056,7 +1162,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/16：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/19：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -1069,7 +1175,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/16：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/19：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -1085,7 +1191,7 @@ FAKE
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
-  echo "== 自检 8/16：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  echo "== 自检 8/19：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
   log_g="$tmp/g.log"
   : > "$log_g"
   code=0
@@ -1101,7 +1207,7 @@ FAKE
   assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
   assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
 
-  echo "== 自检 9/16：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  echo "== 自检 9/19：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
   log_h="$tmp/h.log"
   : > "$log_h"
   code=0
@@ -1128,7 +1234,7 @@ FAKE
     && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 10/16：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
+  echo "== 自检 10/19：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
   log_j="$tmp/j.log"
   : > "$log_j"
   code=0
@@ -1145,7 +1251,7 @@ FAKE
   assert_contains "报告照样上报" "$log_j" "POST http://127.0.0.1:18085/release/report?application=order-service"
   assert_contains "读不到也不编版本变化" "$tmp/ticket-j.md" "- 版本变化：之后读不到版本，无法比较"
 
-  echo "== 自检 11/16：发布前读到 version 也能比（写清换成哪一版）"
+  echo "== 自检 11/19：发布前读到 version 也能比（写清换成哪一版）"
   log_k="$tmp/k.log"
   : > "$log_k"
   code=0
@@ -1160,7 +1266,7 @@ FAKE
     "- 版本变化：镜像已切换：registry/athena/order:1.2.0 → registry/athena/order:1.4.0（revision 39 → 42）"
   assert_eq "滚动前问过镜像" "$(grep -c 'containers\[0\].image' "$log_k")" "2"
 
-  echo "== 自检 12/16：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
+  echo "== 自检 12/19：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
   log_l="$tmp/l.log"
   : > "$log_l"
   code=0
@@ -1177,7 +1283,7 @@ FAKE
     && { echo "   [ok] 提示了「只是重启」"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 没说清只是重启"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 13/16：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
+  echo "== 自检 13/19：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
   log_m="$tmp/m.log"
   : > "$log_m"
   code=0
@@ -1196,7 +1302,7 @@ FAKE
     echo "   [ok] 没带 id 就不硬拼详情地址（单子写「没进监控」也不写假链接）"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 14/16：近 7 天有过快速回滚（max=12.5）→ 当场提醒，结论仍是成功"
+  echo "== 自检 14/19：近 7 天有过快速回滚（max=12.5）→ 当场提醒，结论仍是成功"
   log_n="$tmp/n.log"
   : > "$log_n"
   code=0
@@ -1213,7 +1319,7 @@ FAKE
     "http://127.0.0.1:18085/release/history?application=order-service&kind=rollback&limit=5"
   assert_contains "单子结论仍是成功" "$tmp/ticket-n.md" "结论：成功"
 
-  echo "== 自检 15/16：近 7 天也回滚过、但最久那次活了 180 分钟 → 不打扰"
+  echo "== 自检 15/19：近 7 天也回滚过、但最久那次活了 180 分钟 → 不打扰"
   log_o="$tmp/o.log"
   : > "$log_o"
   code=0
@@ -1228,7 +1334,7 @@ FAKE
     echo "   [ok] 活得够久的回滚不提醒（正常发版输出不多一行噪音）"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 16/16：体检接口读不到 → 只 warn，发布结论与退出码都不变"
+  echo "== 自检 16/19：体检接口读不到 → 只 warn，发布结论与退出码都不变"
   log_p="$tmp/p.log"
   : > "$log_p"
   code=0
@@ -1240,6 +1346,64 @@ FAKE
   assert_contains "明说没查成" "$tmp/p.out" "近 7 天的回滚体检没查成"
   assert_contains "明说不影响结论" "$tmp/p.out" "不影响发布结论"
   assert_contains "单子结论仍是成功" "$tmp/ticket-p.md" "结论：成功"
+
+  # 回滚单的「存活时长」：go 脚本不依赖真实时钟，时间点由 ISO 串直接给。
+  # macOS 的 date 用 -v，GNU 用 -d；两种都写，谁在跑都行。
+  iso_ago() {
+    TZ=UTC date -u -v-"$1"M +%Y-%m-%dT%H:%M:%SZ 2>/dev/null && return 0
+    TZ=UTC date -u -d "$1 minutes ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
+  }
+
+  echo "== 自检 17/19：回滚时算出「这版只活了 5 分钟」→ 单子标快速回滚、输出 [warn]"
+  log_q="$tmp/q.log"
+  : > "$log_q"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q" FAKE_RELEASE_FINISHED="$(iso_ago 5)" \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-q.md" \
+    >"$tmp/q.out" 2>&1 || code=$?
+  assert_eq "算出存活时长也退出 0" "$code" "0"
+  assert_contains "查的是最近一条发布" "$log_q" "/release/history?application=order-service&kind=release&limit=1"
+  assert_contains "单子记了「活了 5 分钟」" "$tmp/ticket-q.md" "- 存活时长：5 分钟（发布收尾"
+  assert_contains "单子标了快速回滚" "$tmp/ticket-q.md" "属于「快速回滚」"
+  assert_contains "输出里也提醒" "$tmp/q.out" "这版从发布收尾到回滚只过了 5 分钟"
+
+  echo "== 自检 18/19：活了 3 天才撤（正常运维）→ 只记数字、不打 [warn]"
+  log_r="$tmp/r.log"
+  : > "$log_r"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_r" FAKE_RELEASE_FINISHED="$(iso_ago 4320)" \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-r.md" \
+    >"$tmp/r.out" 2>&1 || code=$?
+  assert_eq "活的够久也退出 0" "$code" "0"
+  assert_contains "单子记了「3 天」" "$tmp/ticket-r.md" "- 存活时长：3 天 0 小时（发布收尾"
+  if grep -q "属于「快速回滚」" "$tmp/r.out" "$tmp/ticket-r.md"; then
+    echo "   [FAIL] 活了三天才撤不该被当成快速回滚"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 活了三天只记数字，不标快速回滚"; PASS=$((PASS + 1))
+  fi
+
+  echo "== 自检 19/19：最近一次发布是别的镜像 → 写「算不出」，不拿别人的时间凑数"
+  log_s="$tmp/s.log"
+  : > "$log_s"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_s" FAKE_RELEASE_FINISHED="$(iso_ago 5)" \
+    FAKE_RELEASE_IMAGE=registry/athena/other:9.9.9 \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-s.md" \
+    >"$tmp/s.out" 2>&1 || code=$?
+  assert_eq "镜像对不上也退出 0（只是算不出）" "$code" "0"
+  assert_contains "单子写清算不出的原因" "$tmp/ticket-s.md" \
+    "- 存活时长：算不出（最近一次发布是 registry/athena/other:9.9.9，不是这一版）"
+  if grep -q "属于「快速回滚」" "$tmp/ticket-s.md"; then
+    echo "   [FAIL] 镜像对不上却算出了存活时长（拿别人的发布时间凑数）"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 对不上就不算，不制造假数字"; PASS=$((PASS + 1))
+  fi
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
