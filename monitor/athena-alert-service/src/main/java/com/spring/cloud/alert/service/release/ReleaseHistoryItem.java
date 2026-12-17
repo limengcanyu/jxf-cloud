@@ -13,8 +13,10 @@ import java.time.Instant;
  * @param ticketPath 发布单路径，可空；一次看全「最近几次各自的发布单在哪」
  * @param imageTag   这次上的（回滚记录里是回滚后的）镜像，可空
  * @param revision   deployment revision，可空
+ * @param operator   发版/回滚的人，可空；一次看全「最近几次各自是谁发的」
  */
 public record ReleaseHistoryItem(long id, String application, String kind, Instant finishedAt, boolean ok,
                                  String requestNo, String orderId, int passed, int failed,
-                                 String ticketPath, String imageTag, String revision, Instant receivedAt) {
+                                 String ticketPath, String imageTag, String revision, String operator,
+                                 Instant receivedAt) {
 }

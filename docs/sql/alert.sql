@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS release_record (
   ticket_path VARCHAR(512) NULL COMMENT '发布单路径（release.sh --ticket），只存指针不存正文',
   image_tag VARCHAR(512) NULL COMMENT '发布出去/回滚后实际运行的镜像（containers[0].image 原样）',
   revision VARCHAR(64) NULL COMMENT 'deployment revision（回滚记录里是回滚后的）',
+  operator VARCHAR(128) NULL COMMENT '发版/回滚的人（release.sh 解析后的名字），可空',
   received_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间',
   KEY idx_release_app_finished (application, finished_at DESC),
   KEY idx_release_finished (finished_at DESC)

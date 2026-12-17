@@ -34,6 +34,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -102,6 +103,39 @@ class ReleaseReportIntegrationTest {
         String metrics = get("/actuator/prometheus");
         assertTrue(metrics.lines().anyMatch(line -> line.startsWith("athena_release_smoke_ok{")
                 && line.contains("service=\"order-service\"") && line.endsWith(" 0.0")), "Gauge 应为 0");
+    }
+
+    @Test
+    @DisplayName("operator 落库贯通：history 与 record 都看得到是谁发的，不传就是 null")
+    void operatorRoundTrip() {
+        String with = postReport("order-service", "logs/ticket.md", "registry/athena/order:1.4.0", "42",
+                " zhang.san ", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        assertEquals("zhang.san",
+                jdbcTemplate.queryForObject("SELECT operator FROM release_record", String.class), with);
+
+        assertTrue(get("/release/history?application=order-service").contains("\"operator\":\"zhang.san\""),
+                "history 要能直接看到是谁发的，不然只能翻单子");
+        long id = idOf(with);
+        assertTrue(get("/release/record?id=" + id).contains("\"operator\":\"zhang.san\""));
+
+        // 老调用方：不传这一项，读口是 null，而不是空串或「未知」
+        postReport("point-service", report(true, 4, 0, "", "2026-12-13T12:10:00Z"));
+        assertTrue(get("/release/last?application=point-service").contains("\"operator\":null"),
+                "不传就留空，不能编一个名字出来");
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT operator FROM release_record WHERE application = 'point-service'", String.class));
+    }
+
+    @Test
+    @DisplayName("operator 超长与换行 400：别让它变成 Data too long 的 500")
+    void rejectsBadOperator() {
+        String longOne = postReport("order-service", null, null, null, "o".repeat(129),
+                report(true, 1, 0, "", "2026-12-13T12:00:00Z"));
+        assertTrue(longOne.contains("\"code\":\"400\""), longOne);
+        String newline = postReport("order-service", null, null, null, "zhang\nsan",
+                report(true, 1, 0, "", "2026-12-13T12:00:00Z"));
+        assertTrue(newline.contains("\"code\":\"400\""), newline);
+        assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM release_record", Integer.class));
     }
 
     @Test
@@ -721,6 +755,11 @@ class ReleaseReportIntegrationTest {
     }
 
     private String postReport(String application, String ticketPath, String image, String revision, String json) {
+        return postReport(application, ticketPath, image, revision, null, json);
+    }
+
+    private String postReport(String application, String ticketPath, String image, String revision, String operator,
+                              String json) {
         // 用 URI 对象而不是字符串：RestClient 对字符串会再编码一次，%2F 会变成 %252F
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + "/release/report")
@@ -733,6 +772,9 @@ class ReleaseReportIntegrationTest {
         }
         if (revision != null) {
             builder.queryParam("revision", revision);
+        }
+        if (operator != null) {
+            builder.queryParam("operator", operator);
         }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())
@@ -770,6 +812,11 @@ class ReleaseReportIntegrationTest {
 
     private String postRollback(String application, String ticketPath, String rolledBackTo, String image,
                                 String revision) {
+        return postRollback(application, ticketPath, rolledBackTo, image, revision, null);
+    }
+
+    private String postRollback(String application, String ticketPath, String rolledBackTo, String image,
+                                String revision, String operator) {
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + "/release/rollback")
                 .queryParam("application", application);
@@ -784,6 +831,9 @@ class ReleaseReportIntegrationTest {
         }
         if (revision != null) {
             builder.queryParam("revision", revision);
+        }
+        if (operator != null) {
+            builder.queryParam("operator", operator);
         }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())

@@ -26,9 +26,10 @@ public class ReleaseReportController {
                          @RequestParam(value = "ticketPath", required = false) String ticketPath,
                          @RequestParam(value = "image", required = false) String image,
                          @RequestParam(value = "revision", required = false) String revision,
+                         @RequestParam(value = "operator", required = false) String operator,
                          @RequestBody(required = false) String body) {
         try {
-            return success(service.record(application, ticketPath, image, revision, body));
+            return success(service.record(application, ticketPath, image, revision, operator, body));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
@@ -39,9 +40,10 @@ public class ReleaseReportController {
                            @RequestParam(value = "ticketPath", required = false) String ticketPath,
                            @RequestParam(value = "rolledBackTo", required = false) String rolledBackTo,
                            @RequestParam(value = "image", required = false) String image,
-                           @RequestParam(value = "revision", required = false) String revision) {
+                           @RequestParam(value = "revision", required = false) String revision,
+                           @RequestParam(value = "operator", required = false) String operator) {
         try {
-            return success(service.recordRollback(application, ticketPath, rolledBackTo, image, revision));
+            return success(service.recordRollback(application, ticketPath, rolledBackTo, image, revision, operator));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

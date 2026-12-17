@@ -80,4 +80,4 @@
 - `release.sh --self-check` 从 5 个剧本变 6 个：新增「自查失败仍撤静默、退出 1、单子写自查未通过」；
   回滚剧本补「调 `smoke.sh --rollback-check --order … --prometheus …`」与顺序断言
   （undo → status → 自查 → 撤静默 → 上报），断言 42 → **50** 条。
-- `verify.sh` 的 `[smoke]` / `[release]` 段基线与提示文案同步（7 / 100，十三种剧本；到[谁发的](release-operator.md)时已是二十一种、135 条）。
+- `verify.sh` 的 `[smoke]` / `[release]` 段基线与提示文案同步（7 / 100，十三种剧本；到[记录里带人](release-operator-record.md)时已是二十一种、137 条）。

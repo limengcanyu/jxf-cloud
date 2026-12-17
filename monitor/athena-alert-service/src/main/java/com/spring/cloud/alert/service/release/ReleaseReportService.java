@@ -66,6 +66,9 @@ public class ReleaseReportService {
     /** deployment revision 就是个递增整数，64 字符只是防呆。 */
     static final int MAX_REVISION_LENGTH = 64;
 
+    /** 操作人上限：等于 {@code operator VARCHAR(128)} 的列宽，超了就是 Data too long。 */
+    static final int MAX_OPERATOR_LENGTH = 128;
+
     /** 请求号上限：等于 {@code request_no VARCHAR(128)} 的列宽，写入与查询共用这一档。 */
     static final int MAX_REQUEST_NO_LENGTH = 128;
 
@@ -90,20 +93,30 @@ public class ReleaseReportService {
      * 不传镜像/revision 时的口径：两列落 {@code null}，和加这两个字段之前完全一样（老调用方不受影响）。
      */
     public ReleaseRecord record(String application, String ticketPath, String body) {
-        return record(application, ticketPath, null, null, body);
+        return record(application, ticketPath, null, null, null, body);
+    }
+
+    /**
+     * 带了镜像/revision、没带操作人：老调用方（以及只关心镜像的调用方）走这里。
+     */
+    public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
+                                String body) {
+        return record(application, ticketPath, imageTag, revision, null, body);
     }
 
     /**
      * @param ticketPath 发布单路径，可空；alert-service 与构建机不同机，所以不校验文件是否存在
      * @param imageTag   这次发布实际运行的镜像，可空（老调用方不知道这一项，不因此拒收）
      * @param revision   这次发布的 deployment revision，可空
+     * @param operator   发版的人，可空；release.sh 解析不出名字时不传，留空比存「未知」诚实
      */
     public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
-                                String body) {
+                                String operator, String body) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
         String image = optionalImage(imageTag);
         String rev = optionalRevisionField(revision);
+        String op = optionalOperator(operator);
         if (body == null || body.isBlank()) {
             throw new ReleaseReportException("400", "请求体不能为空：应为 smoke.sh --report 输出的 JSON");
         }
@@ -127,11 +140,11 @@ public class ReleaseReportService {
         String requestNo = optionalRequestNo(report.requestNo());
         String orderId = optionalOrderId(report.orderId());
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op,
                 body, Instant.now());
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op,
                 write.receivedAt());
         metrics.record(record);
         return record;
@@ -147,7 +160,7 @@ public class ReleaseReportService {
      * 不传镜像/revision 时的口径同 {@link #record(String, String, String)}。
      */
     public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo) {
-        return recordRollback(application, ticketPath, rolledBackTo, null, null);
+        return recordRollback(application, ticketPath, rolledBackTo, null, null, null);
     }
 
     /**
@@ -159,11 +172,20 @@ public class ReleaseReportService {
      */
     public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo, String imageTag,
                                         String newRevision) {
+        return recordRollback(application, ticketPath, rolledBackTo, imageTag, newRevision, null);
+    }
+
+    /**
+     * @param operator 回滚的人，可空；口径同 {@link #record(String, String, String, String, String, String)}
+     */
+    public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo, String imageTag,
+                                        String newRevision, String operator) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
         String rolledBackToValue = optionalRevision(rolledBackTo);
         String image = optionalImage(imageTag);
         String rev = optionalRevisionField(newRevision);
+        String op = optionalOperator(operator);
         Instant finishedAt = Instant.now();
         JSONObject payload = new JSONObject();
         payload.put("kind", ReleaseRecord.KIND_ROLLBACK);
@@ -172,10 +194,10 @@ public class ReleaseReportService {
         }
         String body = payload.toJSONString();
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, image, rev, body, finishedAt);
+                null, null, 0, 0, ticket, image, rev, op, body, finishedAt);
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, image, rev, write.receivedAt());
+                null, null, 0, 0, ticket, image, rev, op, write.receivedAt());
         metrics.record(record);
         // 「发出去多久就被撤」是回滚单才有的信息：它撤掉的那版发布，与详情、统计用同一个口径
         metrics.recordFastRollback(record, repository.findReleaseBefore(app, id)
@@ -658,6 +680,24 @@ public class ReleaseReportService {
         }
         if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
             throw new ReleaseReportException("400", "orderId 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
+    /**
+     * 操作人：可空、与 ticketPath/revision 同一套校验——超标会让 MySQL 报 Data too long，
+     * 那在调用方看来只是「上传失败」，错因得留在入口。
+     */
+    private static String optionalOperator(String operator) {
+        String value = trim(operator);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_OPERATOR_LENGTH) {
+            throw new ReleaseReportException("400", "operator 超过 " + MAX_OPERATOR_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "operator 不允许控制字符（换行、制表符等）");
         }
         return value;
     }

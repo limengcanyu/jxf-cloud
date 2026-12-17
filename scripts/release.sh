@@ -52,7 +52,8 @@
 # 操作人留痕（见 docs/design/release-operator.md）：
 #   单子上记「谁发的」，名字按 --operator > ATHENA_RELEASE_OPERATOR > git config user.name > whoami 取，
 #   并把来源一起写上——前两个是人自己声明的，后两个只是「这台机器上是谁」，可信度不同不能混。
-#   读不到名字就写「未知」，绝不让它影响发布结论。
+#   读不到名字就写「未知」，绝不让它影响发布结论；名字同时随上报带上（operator=），
+#   否则 /release/history 与 /release/record 看不到人，只有本地那份单子知道。
 # 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 版本 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
 #        失败也写，--dry-run 不写（没发生的事写成记录会误导）；路径同时以 ticketPath 上报，
 #        存进 release_record.ticket_path，换台机器也能从 GET /release/last 找到它。
@@ -467,6 +468,11 @@ upload_report() {
   if [ -n "$DEPLOY_REVISION" ]; then
     url="$url&revision=$(url_encode "$DEPLOY_REVISION")"
   fi
+  # 名字解析不出（未知）就不传：库里留 null 比存一个「未知」诚实，四种情况不会糊成一格
+  resolve_operator
+  if [ -n "$OPERATOR_NAME" ] && [ "$OPERATOR_NAME" != "未知" ]; then
+    url="$url&operator=$(url_encode "$OPERATOR_NAME")"
+  fi
   # dry-run 排在文件检查之前：这时冒烟只是被打印，报告文件本来就不存在
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 -X POST $url --data-binary @$REPORT"
@@ -786,6 +792,10 @@ upload_rollback() {
   fi
   if [ -n "$DEPLOY_REVISION" ]; then
     url="$url&revision=$(url_encode "$DEPLOY_REVISION")"
+  fi
+  resolve_operator
+  if [ -n "$OPERATOR_NAME" ] && [ "$OPERATOR_NAME" != "未知" ]; then
+    url="$url&operator=$(url_encode "$OPERATOR_NAME")"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 -X POST $url"
@@ -1512,6 +1522,8 @@ FAKE
   assert_eq "只有环境变量也退出 0" "$code" "0"
   assert_contains "环境变量也能当操作人（来源写清楚）" "$tmp/ticket-v.md" \
     "- 操作人：ci.bot（环境变量 ATHENA_RELEASE_OPERATOR）"
+  assert_contains "上报也带上了人（不是只有单子有）" "$log_u" "&operator=zhang.san"
+  assert_contains "只给环境变量时上报带的是它" "$log_v" "&operator=ci.bot"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

@@ -498,6 +498,7 @@ curl -s -X POST -H 'Content-Type: application/json' \
 
 请求可带 `&ticketPath=<发布单路径>`，落进 `release_record.ticket_path`，`/release/last` 与 `/release/history` 的摘要都会回显（`release.sh --ticket` 会自动带）。
 还能带 `&image=<containers[0].image 原样>&revision=<deployment revision>` 记下「这版跑的是哪个镜像」（`image` ≤512、`revision` ≤64，都拒控制字符），`release.sh` 在滚动成功后自己读、读不到就留空；回滚记录里的 `revision` 是**回滚后**的。存量库要先补两列：`ALTER TABLE release_record ADD COLUMN image_tag VARCHAR(512) NULL AFTER ticket_path, ADD COLUMN revision VARCHAR(64) NULL AFTER image_tag;`（建表语句见 `docs/sql/alert.sql`）。
+还能带 `&operator=<名字>` 记下「谁发的」（≤128、拒控制字符，`release.sh` 把解析好的名字自动带上，解析不出就不传、库里留 `NULL` 而不是「未知」）；存量库补一列：`ALTER TABLE release_record ADD COLUMN operator VARCHAR(128) NULL AFTER revision;`。
 每条记录带 `kind`：`release` 是发布冒烟、`rollback` 是回滚收尾；回滚记录没有断言（`passed`/`failed` 都是 0），
 `reportJson` 只有 `{"kind":"rollback","rolledBackTo":"41"}`。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
 `/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。
