@@ -583,6 +583,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
   `rolledBackTo` 是滚回哪版；再 `GET /release/stats?application=<service>&days=7` 看
   `rollbackSamples` / `avgRollbackAfterMinutes` / `maxRollbackAfterMinutes` 是偶发还是常态。
   面板「最近发布」那一行的「最近一次快速回滚」显示这次距今多久。
+  另外 `release.sh` 每次发版收尾都会自己查一遍这 7 天（`hint_fast_rollback`）：再发一版时就地能看到
+  `[warn] 近 7 天有 N 次回滚，撤掉的那版活不到 30 分钟`，不必等告警。
 - **处置**：不需要立刻动手（版本已经撤了），要的是**查漏**：对着被撤那版的发布单逐项看
   ——配置项有没有漏改、依赖版本有没有跟着升、有没有数据迁移没跑、灰度比例是不是一上就 100%。
   一天里出现两次，就先停发版，把 `release.sh` 的检查项补上（例如把冒烟断言加严、把「上线后再跑一轮

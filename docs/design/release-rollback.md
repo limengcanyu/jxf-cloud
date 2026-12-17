@@ -71,7 +71,7 @@ kubectl -n athena rollout status deployment/athena-order --timeout=300s
 
 ## 5. 验收
 
-`./scripts/release.sh --self-check` 已是十三种剧本（回滚相关四组 + 手工静默残留一组 + 发布侧并发保护一组 + 版本留痕/对比三组 + 报告地址一组）：
+`./scripts/release.sh --self-check` 已是十六种剧本（回滚相关四组 + 手工静默残留一组 + 发布侧并发保护一组 + 版本留痕/对比三组 + 报告地址一组 + 发布后体检三组）：
 
 - **回滚全绿**：退出码 0；调用顺序 `rollout undo` → `rollout status` → `smoke --rollback-check` → `silence stop` → 上报；**全程没有 `silence start`**（回滚不该新建静默）；回滚单结论 `回滚完成` 且记「回滚后自查：通过」。
 - **回滚自查失败**：假冒烟退出 1，断言退出码 1、**仍然撤了静默**、回滚单结论 `回滚完成但自查未通过`、单子里给了重跑自查的命令。
