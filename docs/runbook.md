@@ -527,6 +527,7 @@ curl -s -X POST -H 'Content-Type: application/json' \
 详情末尾还有一块 `rolledBackBy`：这条发布后来被哪张回滚单滚掉了——给回滚单的 `id` 与它记下的
 `rolledBackTo`（没被回滚就是 `null`）。中间又发过一版的那张回滚单不算在你头上：`rollout undo` 撤的是
 最后一次 rollout，只有最近那一版会被指向；回滚单自己永远是 `null`（见 [发布记录的回滚关联](design/release-record-rollback-link.md)）。
+发布单写不进磁盘（目录不可写、磁盘满）时脚本不会假装写好：打一行 `[warn] 发布单写不进去：<路径>` 并把整份内容打到标准错误，退出码不变（见 [单子写不进去](design/release-ticket-write-fallback.md)）。
 回滚真的发生后，`athena_release_rollback_fast_timestamp` 会记下「发出去不到 30 分钟就被撤」的那一次：
 它一亮就说明冒烟过了但线上不对，`AthenaReleaseRolledBackFast` 会在一小时内持续提醒
 （见 [快速回滚告警](design/release-fast-rollback-alert.md)）。
