@@ -527,6 +527,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 详情末尾还有一块 `rolledBackBy`：这条发布后来被哪张回滚单滚掉了——给回滚单的 `id` 与它记下的
 `rolledBackTo`（没被回滚就是 `null`）。中间又发过一版的那张回滚单不算在你头上：`rollout undo` 撤的是
 最后一次 rollout，只有最近那一版会被指向；回滚单自己永远是 `null`（见 [发布记录的回滚关联](design/release-record-rollback-link.md)）。
+回滚真的发生后，`athena_release_rollback_fast_timestamp` 会记下「发出去不到 30 分钟就被撤」的那一次：
+它一亮就说明冒烟过了但线上不对，`AthenaReleaseRolledBackFast` 会在一小时内持续提醒
+（见 [快速回滚告警](design/release-fast-rollback-alert.md)）。
 反过来，打开一张**回滚单**的详情能看到 `rolledBackFrom`：`{id, imageTag, revision, finishedAt}`，
 就是它撤掉的那一版——「从 1.4.0 撤到 1.3.0」两个方向在同一张回滚单上读全，不用再翻 history 对时间
 （之前一版都没发过时是 `null`；见 [回滚单的版本来源](design/release-rollback-source.md)）。
@@ -568,6 +571,24 @@ curl -s -X POST -H 'Content-Type: application/json' \
 - **报告没进监控时**：面板上这个服务一直没有值（不是 0），说明 `release.sh` 的上传段失败——
   输出里会有 `[warn] 报告没进监控`。先 `curl $BASE/actuator/health` 看 alert-service 与库，
   再确认 `release.sh` 的 `--alert-url` 指向的是这个栈。
+
+### AthenaReleaseRolledBackFast（一小时内出现过「发出去不到 30 分钟就被回滚」） <a id="alert-athenareleaserolledbackfast"></a>
+
+- **含义**：`athena_release_rollback_fast_timestamp{service}` 显示最近一次「快速回滚」在过去一小时内。
+  「快速回滚」= 这张回滚单撤掉的那版发布，从发布结束到回滚结束不足 30 分钟（判定在 alert-service 里，
+  与详情 `rolledBackFrom`、统计 `rollbackSamples` 同一个「前一版」口径）。
+  它和 `AthenaReleaseSmokeFailed` 是**互补**的：那条盯「冒烟没过」，这条盯「冒烟过了但上线就不对」。
+- **第一眼看**：`GET /release/history?application=<service>&kind=rollback&limit=5` 找那张回滚单，
+  用它的 `id` 取 `GET /release/record?id=`，`rolledBackFrom` 是被撤那版（`imageTag`/`revision`），
+  `rolledBackTo` 是滚回哪版；再 `GET /release/stats?application=<service>&days=7` 看
+  `rollbackSamples` / `avgRollbackAfterMinutes` / `maxRollbackAfterMinutes` 是偶发还是常态。
+  面板「最近发布」那一行的「最近一次快速回滚」显示这次距今多久。
+- **处置**：不需要立刻动手（版本已经撤了），要的是**查漏**：对着被撤那版的发布单逐项看
+  ——配置项有没有漏改、依赖版本有没有跟着升、有没有数据迁移没跑、灰度比例是不是一上就 100%。
+  一天里出现两次，就先停发版，把 `release.sh` 的检查项补上（例如把冒烟断言加严、把「上线后再跑一轮
+  只读校验」加进流程），再继续。指标在最后一次快速回滚一小时后自然变假，不需要手工确认。
+- **常见的误判**：刚发完就发现冒烟报告本身写错了、手工补一条回滚记录——这也会点亮本告警。
+  看一眼 `rolledBackFrom` 的 `revision` 就知道是不是同一版，是的话按上面的流程补检查项即可，不用回滚。
 
 ### AthenaReleaseRollbackOverdue（冒烟失败已超 30 分钟，没有新发布也没有回滚记录） <a id="alert-athenareleaserollbackoverdue"></a>
 

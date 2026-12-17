@@ -5,13 +5,16 @@ import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Component;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
- * 发布记录指标：每个 application 三条 Gauge（冒烟结论、冒烟结束时间、最近一次回滚时间）。
+ * 发布记录指标：每个 application 四条 Gauge（冒烟结论、冒烟结束时间、最近一次回滚时间、
+ * 最近一次「快速回滚」时间）。
  * <p>
  * 启动时按 application 回填最近一条（发布与回滚分别回填），进程重启后面板不会突然「没有值」；
  * 回填失败只打 warn——表还没建好时服务照样要能起来，冒烟报告本身仍会落库。
@@ -19,6 +22,9 @@ import java.util.concurrent.atomic.AtomicReference;
  * 「回滚时间」单独一条而不是复用「冒烟结束时间」：冒烟结论讲的是「这个版本好不好」，
  * 回滚记录讲的是「有人把坏版本撤了」。混用会让回滚把 {@code smoke_ok} 抬回 1，
  * 等于宣称一个没过冒烟的版本没问题。
+ * <p>
+ * 「快速回滚」是第四条：撤掉的那版活了不到 {@link #FAST_ROLLBACK}。它与「冒烟没过」是两类事——
+ * 快速回滚恰恰是冒烟**通过**了的那些，红线该由这条规则来拉。
  */
 @Slf4j
 @Component
@@ -26,13 +32,24 @@ public class ReleaseReportMetrics {
 
     private final MeterRegistry registry;
 
+    /** 回填与「快速回滚」判定都要查「回滚单撤的是哪一版」，所以留住它。 */
+    private final ReleaseReportRepository repository;
+
+    /** 「发出去没多久就被撤」的判定线；放这里而不是散在服务、规则、面板三处。 */
+    static final Duration FAST_ROLLBACK = Duration.ofMinutes(30);
+
     private final Map<String, Values> values = new ConcurrentHashMap<>();
 
     public ReleaseReportMetrics(MeterRegistry registry, ReleaseReportRepository repository) {
         this.registry = registry;
+        this.repository = repository;
         try {
             repository.findLatestPerApplication(ReleaseRecord.KIND_RELEASE).forEach(this::record);
-            repository.findLatestPerApplication(ReleaseRecord.KIND_ROLLBACK).forEach(this::record);
+            for (ReleaseRecord rollback : repository.findLatestPerApplication(ReleaseRecord.KIND_ROLLBACK)) {
+                record(rollback);
+                // 重启后不补这一条，规则会因为「内存里没值」而失明到下一次回滚
+                recordFastRollback(rollback, releasedAt(rollback));
+            }
         } catch (RuntimeException e) {
             log.warn("发布记录指标回填失败（表不存在或库不可用），等第一条记录进来再建 series：{}", e.getMessage());
         }
@@ -48,10 +65,44 @@ public class ReleaseReportMetrics {
         refs.finished().set(record.finishedAt().toEpochMilli() / 1000.0);
     }
 
+    /**
+     * 记一次「快速回滚」的时间戳。慢回滚不刷新它——这条指标的语义是「最近一次快速回滚」，
+     * 被一次正常的回滚刷成新值，就等于每次回滚都报一次警。
+     *
+     * @param rollback   刚落库（或启动回填时读到）的回滚记录
+     * @param releasedAt 它撤掉的那版发布的结束时间；配不上（这版之前没发过东西）时传 {@code null}
+     */
+    public void recordFastRollback(ReleaseRecord rollback, Instant releasedAt) {
+        if (releasedAt == null || rollback.finishedAt() == null) {
+            return;
+        }
+        if (Duration.between(releasedAt, rollback.finishedAt()).compareTo(FAST_ROLLBACK) >= 0) {
+            return;
+        }
+        Values refs = values.computeIfAbsent(rollback.application(), this::register);
+        refs.fastRollback().set(rollback.finishedAt().toEpochMilli() / 1000.0);
+    }
+
+    /**
+     * 启动回填用：查这条回滚单撤的是哪一版。查库失败按「配不上」处理——服务要能起来，
+     * 下一次回滚照样会记。
+     */
+    private Instant releasedAt(ReleaseRecord rollback) {
+        try {
+            return repository.findReleaseBefore(rollback.application(), rollback.id())
+                    .map(ReleaseRollbackSource::finishedAt)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("回填「快速回滚」时查不到 {} 的前一版：{}", rollback.application(), e.getMessage());
+            return null;
+        }
+    }
+
     private Values register(String application) {
         AtomicReference<Double> ok = new AtomicReference<>(Double.NaN);
         AtomicReference<Double> finished = new AtomicReference<>(Double.NaN);
         AtomicReference<Double> rolledBack = new AtomicReference<>(Double.NaN);
+        AtomicReference<Double> fastRollback = new AtomicReference<>(Double.NaN);
         Gauge.builder("athena.release.smoke.ok", ok, AtomicReference::get)
                 .description("最近一次发布冒烟的结论：1 通过 / 0 失败")
                 .tags("service", application)
@@ -67,10 +118,15 @@ public class ReleaseReportMetrics {
                 .tags("service", application)
                 .strongReference(true)
                 .register(registry);
-        return new Values(ok, finished, rolledBack);
+        Gauge.builder("athena.release.rollback.fast.timestamp", fastRollback, AtomicReference::get)
+                .description("最近一次「快速回滚」的收尾时间（epoch 秒）：撤掉的那版活了不到 30 分钟")
+                .tags("service", application)
+                .strongReference(true)
+                .register(registry);
+        return new Values(ok, finished, rolledBack, fastRollback);
     }
 
     private record Values(AtomicReference<Double> ok, AtomicReference<Double> finished,
-                          AtomicReference<Double> rolledBack) {
+                          AtomicReference<Double> rolledBack, AtomicReference<Double> fastRollback) {
     }
 }

@@ -177,6 +177,10 @@ public class ReleaseReportService {
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
                 null, null, 0, 0, ticket, image, rev, write.receivedAt());
         metrics.record(record);
+        // 「发出去多久就被撤」是回滚单才有的信息：它撤掉的那版发布，与详情、统计用同一个口径
+        metrics.recordFastRollback(record, repository.findReleaseBefore(app, id)
+                .map(ReleaseRollbackSource::finishedAt)
+                .orElse(null));
         return record;
     }
 

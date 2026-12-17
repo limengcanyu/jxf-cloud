@@ -2,6 +2,7 @@
 #   athena_release_smoke_ok{service}              （Gauge，1 通过 / 0 失败）
 #   athena_release_finished_timestamp{service}    （Gauge，最近一次冒烟结束时间，epoch 秒）
 #   athena_release_rollback_timestamp{service}    （Gauge，最近一次回滚收尾时间，epoch 秒）
+#   athena_release_rollback_fast_timestamp{service}（Gauge，最近一次「快速回滚」收尾时间，epoch 秒）
 # 名字里没有 _seconds 后缀：Micrometer 只给 Timer/Summary 加单位后缀，Gauge 不加。
 # release.sh 在冒烟结束后会把报告 POST 到 alert-service，回滚成功后 POST 到 /release/rollback，
 # 所以这里看到的是「最近一次发布 / 最近一次回滚」，历史在 release_record 表里（GET /release/history）。
@@ -38,3 +39,17 @@ groups:
           summary: "{{ $labels.service }} 上次发布冒烟失败已超过 30 分钟，没有新发布也没有回滚记录"
           description: "静默认的 30 分钟已经到期，坏版本可能还在跑。先 GET /release/last?application={{ $labels.service }} 取 failed / reportJson / ticketPath（发布单路径），确认后回滚：./scripts/release.sh --application {{ $labels.service }} --rollback（rollout undo → 等就绪 → 撤静默，并写一条回滚记录），再发一版成功的把 AthenaReleaseSmokeFailed 消掉"
           runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserollbackoverdue"
+
+      # 「发出去不到半小时就被撤」：与上面两条是不同的事故类型——它的冒烟是**过了**的，
+      # 说明发布流程漏了检查（配置、依赖版本、数据迁移），红线得由这条自己拉。
+      # for: 0m 是因为没有「等它自己好」的可能；一小时后表达式自然变假，
+      # 它回答的是「这小时内有没有出现过」，不是「历史上有没有过」。
+      - alert: AthenaReleaseRolledBackFast
+        expr: time() - max by (service) (athena_release_rollback_fast_timestamp) < 3600
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} 在过去一小时内出现过「发出去不到 30 分钟就被回滚」的版本"
+          description: "冒烟通过、上线不久就撤，通常不是代码写错而是发布检查漏了（配置项、依赖版本、数据迁移、灰度没开）。先 GET /release/record?id=<那张回滚单的 id> 看 rolledBackFrom 撤的是哪一版、rolledBackTo 滚回哪版，再 GET /release/stats?application={{ $labels.service }}&days=7 看 rollbackSamples/avgRollbackAfterMinutes 是不是常态；一天内出现两次就该停下来复盘发布检查项，而不是继续发"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserolledbackfast"

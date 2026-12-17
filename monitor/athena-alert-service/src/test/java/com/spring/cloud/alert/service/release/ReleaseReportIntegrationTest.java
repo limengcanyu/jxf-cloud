@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -17,6 +19,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import java.io.IOException;
 import java.time.Duration;
+import java.time.format.DateTimeFormatter;
 import java.time.Instant;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -30,6 +33,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -54,6 +58,9 @@ class ReleaseReportIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
 
     @DynamicPropertySource
     static void overrides(DynamicPropertyRegistry registry) {
@@ -506,6 +513,29 @@ class ReleaseReportIntegrationTest {
                 "回滚单自己不会「被回滚」");
         assertTrue(get("/release/last?application=order-service").contains("\"rolledBackBy\":null"),
                 "最近一条是那张回滚单，它的 rolledBackBy 也是 null");
+    }
+
+    @Test
+    @DisplayName("快速回滚指标：发出去五分钟就撤就有值，活够三天才撤的服务不建这条 series")
+    void marksFastRollback() {
+        String fiveMinutesAgo = DateTimeFormatter.ISO_INSTANT.format(Instant.now().minusSeconds(300));
+        postReport("fast-service", report(true, 11, 0, "1001", fiveMinutesAgo));
+        postRollback("fast-service", null, "registry/athena/fast:0.9.0");
+
+        Gauge fast = meterRegistry.find("athena.release.rollback.fast.timestamp")
+                .tag("service", "fast-service").gauge();
+        assertNotNull(fast, "五分钟就被撤了，应该有这条 series");
+        assertTrue(fast.value() > 0, "值是回滚的 epoch 秒：" + fast.value());
+
+        // 同一张表里再造一个「活了三天才撤」的服务：次数照旧算，但指标不该被它点亮
+        postReport("slow-service", report(true, 11, 0, "2001", "2026-12-14T09:00:00Z"));
+        postRollback("slow-service", null, "registry/athena/slow:0.8.0");
+        // 发布记录进来时这条 series 就被注册了（四条 Gauge 一起建），所以这里不是「没有 series」而是「没有值」：
+        // NaN 在 Prometheus 侧不产生有效样本，time() - NaN 恒 false，告警不会误响；写成 0 则会恒真。
+        Gauge slow = meterRegistry.find("athena.release.rollback.fast.timestamp")
+                .tag("service", "slow-service").gauge();
+        assertNotNull(slow, "发过一版就会注册这条 series");
+        assertTrue(Double.isNaN(slow.value()), "活够了才撤不该加值：" + slow.value());
     }
 
     @Test

@@ -2136,6 +2136,80 @@
           "refId": "B"
         }
       ]
+    },
+    {
+      "id": 29,
+      "type": "stat",
+      "title": "最近一次快速回滚",
+      "description": "撤掉的那版活了不到 30 分钟就算「快速回滚」（athena_release_rollback_fast_timestamp）。这里显示的是那次回滚距今多久：一小时内亮着说明刚发生过一次「冒烟过了、线上不对」，一天里两次就该停下来复盘发布检查项。没发生过快速回滚时这里没有数据。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 84,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3600
+              },
+              {
+                "color": "red",
+                "value": 86400
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "time() - max by (service) (athena_release_rollback_fast_timestamp{job=~\"$job\"})",
+          "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
     }
   ]
 }
