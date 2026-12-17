@@ -509,6 +509,29 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
+    void statsCarriesRollbackGaps() {
+        postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));
+        postRollback("order-service", null, "registry/athena/order:1.3.0");
+
+        String stats = get("/release/stats?application=order-service&days=7");
+        assertTrue(stats.contains("\"rollbacks\":1") && stats.contains("\"rollbackSamples\":1"),
+                "一版 + 一次回滚，正好一个样本：" + stats);
+        double avg = minutes(stats, "avgRollbackAfterMinutes");
+        double max = minutes(stats, "maxRollbackAfterMinutes");
+        assertTrue(avg > 0, "从 2026-12-14 到现在，活了好几千分钟：" + stats);
+        assertEquals(avg, max, 0.001, "只有一个样本时平均与最久相同");
+
+        // point-service 先回滚一版都没发过的服务：次数算它，样本不算它
+        postRollback("point-service", null, "registry/athena/point:0.9.0");
+        String lonely = get("/release/stats?application=point-service&days=7");
+        assertTrue(lonely.contains("\"rollbacks\":1"), lonely);
+        assertTrue(lonely.contains("\"rollbackSamples\":0"), lonely);
+        assertTrue(lonely.contains("\"avgRollbackAfterMinutes\":null"),
+                "没样本是 null 而不是 0——0 会被读成「一发布就被撤」：" + lonely);
+    }
+
+    @Test
     @DisplayName("回滚单上能直接读出「撤的是哪一版」：镜像与 revision 就是被撤那次发布的")
     void rollbackDetailCarriesSource() {
         long releaseId = idOf(postReport("order-service", "logs/ticket.md",
@@ -687,6 +710,12 @@ class ReleaseReportIntegrationTest {
                 .body(json)
                 .retrieve()
                 .body(String.class);
+    }
+
+    private static double minutes(String json, String field) {
+        Matcher matcher = Pattern.compile("\"" + field + "\":(?<v>[0-9.]+)").matcher(json);
+        assertTrue(matcher.find(), "统计里要有 " + field + "：" + json);
+        return Double.parseDouble(matcher.group("v"));
     }
 
     private static long idOf(String response) {

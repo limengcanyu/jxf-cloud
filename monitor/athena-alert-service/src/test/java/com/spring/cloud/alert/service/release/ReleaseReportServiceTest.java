@@ -8,6 +8,7 @@ import org.mockito.ArgumentCaptor;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -203,8 +204,8 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("统计：次数与「最后一条」按服务合并，成功率两位小数，回滚最后一条也算好")
     void mergesCountsWithLatest() {
-        ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0, 0.0d, null, true,
-                null);
+        ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0, 0, null, null, 0.0d,
+                null, true, null);
         when(repository.countByApplication(any(), any())).thenReturn(List.of(twiceOneFailed));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of(
                 new ReleaseRecord(2L, "order-service", ReleaseRecord.KIND_ROLLBACK, null,
@@ -232,7 +233,7 @@ class ReleaseReportServiceTest {
     @DisplayName("统计：没有明细时最后一条留空；没有发布时成功率是 0 不是 1")
     void handlesEmptyDetail() {
         when(repository.countByApplication(any(), any())).thenReturn(List.of(
-                new ReleaseStatsItem("point-service", 0, 0, 2, 0, 0.0d, null, true, null)));
+                new ReleaseStatsItem("point-service", 0, 0, 2, 0, 0, null, null, 0.0d, null, true, null)));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
 
         ReleaseStatsItem row = service.stats(null, 1).get(0);
@@ -276,8 +277,8 @@ class ReleaseReportServiceTest {
     @DisplayName("统计里带上 reboots：按服务取，没记录的服务是 0")
     void statsCarriesReboots() {
         when(repository.countByApplication(any(), any())).thenReturn(List.of(
-                new ReleaseStatsItem("order-service", 3, 0, 0, 0, 0.0d, null, true, null),
-                new ReleaseStatsItem("point-service", 1, 0, 0, 0, 0.0d, null, true, null)));
+                new ReleaseStatsItem("order-service", 3, 0, 0, 0, 0, null, null, 0.0d, null, true, null),
+                new ReleaseStatsItem("point-service", 1, 0, 0, 0, 0, null, null, 0.0d, null, true, null)));
         when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
         when(repository.findImageRuns(any(), any())).thenReturn(List.of(
                 new ReleaseImageRun("order-service", "A"),
@@ -289,6 +290,64 @@ class ReleaseReportServiceTest {
 
         assertEquals(2, rows.get(0).reboots(), "order 三次同镜像 = 2");
         assertEquals(0, rows.get(1).reboots(), "point 只有一条 = 0");
+    }
+
+    @Test
+    @DisplayName("回滚存活：取平均与最久，跨服务不串，配不上前一版与负间隔都跳过")
+    void countsRollbackGaps() {
+        Map<String, ReleaseReportService.RollbackGaps> gaps = ReleaseReportService.countRollbackGaps(List.of(
+                // order：活了 10 分钟与 30 分钟
+                new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T02:10:00Z"),
+                        Instant.parse("2026-12-14T02:00:00Z")),
+                new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T03:30:00Z"),
+                        Instant.parse("2026-12-14T03:00:00Z")),
+                // point：活了 1440 分钟（一天）
+                new ReleaseRollbackRun("point-service", Instant.parse("2026-12-14T00:00:00Z"),
+                        Instant.parse("2026-12-13T00:00:00Z"))));
+
+        assertEquals(2, gaps.get("order-service").samples());
+        assertEquals(20.0d, gaps.get("order-service").avgMinutes(), "10 与 30 平均 20");
+        assertEquals(30.0d, gaps.get("order-service").maxMinutes(), "最久的是 30 分钟");
+        assertEquals(1, gaps.get("point-service").samples(), "跨服务不串");
+        assertEquals(1440.0d, gaps.get("point-service").avgMinutes());
+    }
+
+    @Test
+    @DisplayName("回滚存活：配不上前一版、或时间被补传弄反了，都不进样本；一个样本都没有时是 null 不是 0")
+    void skipsUnusableRollbackGaps() {
+        assertTrue(ReleaseReportService.countRollbackGaps(List.of(
+                new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T02:10:00Z"), null),
+                new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T02:00:00Z"),
+                        Instant.parse("2026-12-14T03:00:00Z")))).isEmpty(),
+                "配不上的是「这版之前没发过」，倒过来的是坏时间，都不能算成 0 分钟");
+
+        assertNull(ReleaseReportService.RollbackGaps.EMPTY.avgMinutes(), "没样本就是 null");
+        assertNull(ReleaseReportService.RollbackGaps.EMPTY.maxMinutes());
+        assertEquals(0, ReleaseReportService.RollbackGaps.EMPTY.samples());
+    }
+
+    @Test
+    @DisplayName("统计里带上回滚存活：按服务取，没有样本的服务是 0 与 null")
+    void statsCarriesRollbackGaps() {
+        when(repository.countByApplication(any(), any())).thenReturn(List.of(
+                new ReleaseStatsItem("order-service", 3, 0, 2, 0, 0, null, null, 0.0d, null, true, null),
+                new ReleaseStatsItem("point-service", 1, 0, 1, 0, 0, null, null, 0.0d, null, true, null)));
+        when(repository.findRollbackRuns(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T02:10:00Z"),
+                        Instant.parse("2026-12-14T02:00:00Z")),
+                new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T03:30:00Z"),
+                        Instant.parse("2026-12-14T03:00:00Z")),
+                // point 这张回滚单之前一版都没发过：进 rollbacks，不进样本
+                new ReleaseRollbackRun("point-service", Instant.parse("2026-12-14T00:00:00Z"), null)));
+
+        List<ReleaseStatsItem> rows = service.stats(null, 7);
+
+        assertEquals(2, rows.get(0).rollbackSamples());
+        assertEquals(20.0d, rows.get(0).avgRollbackAfterMinutes());
+        assertEquals(30.0d, rows.get(0).maxRollbackAfterMinutes());
+        assertEquals(0, rows.get(1).rollbackSamples());
+        assertNull(rows.get(1).avgRollbackAfterMinutes(), "没样本是 null，不是 0");
+        assertEquals(1, rows.get(1).rollbacks(), "次数照旧算它一次");
     }
 
     @Test

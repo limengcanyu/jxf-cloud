@@ -305,17 +305,65 @@ public class ReleaseReportService {
             latest.putIfAbsent(record.application(), record);
         }
         Map<String, Integer> reboots = countReboots(repository.findImageRuns(app, since));
+        Map<String, RollbackGaps> gaps = countRollbackGaps(repository.findRollbackRuns(app, since));
         List<ReleaseStatsItem> rows = new ArrayList<>(counts.size());
         for (ReleaseStatsItem count : counts) {
             ReleaseRecord last = latest.get(count.application());
+            RollbackGaps gap = gaps.getOrDefault(count.application(), RollbackGaps.EMPTY);
             rows.add(new ReleaseStatsItem(count.application(), count.releases(), count.failed(),
                     count.rollbacks(), reboots.getOrDefault(count.application(), 0),
+                    gap.samples(), gap.avgMinutes(), gap.maxMinutes(),
                     successRate(count.releases(), count.failed()),
                     last == null ? null : last.finishedAt(),
                     last == null || last.ok(),
                     last == null ? null : last.kind()));
         }
         return rows;
+    }
+
+    /**
+     * 「那版活了多久」：每张回滚单与它撤掉的那版发布的时间差，按服务汇总成样本数 / 平均 / 最久。
+     * <p>
+     * 跨窗口的配对由仓储负责（被撤的那版可能早于窗口），这里只管算。配不上「前一版」的回滚不进样本
+     * （仍进 {@code rollbacks} 计数）；负间隔跳过——报告体被补传时 {@code finished_at} 可能早于那次发布，
+     * 让一个坏时间把平均值带偏不值得。
+     */
+    static Map<String, RollbackGaps> countRollbackGaps(List<ReleaseRollbackRun> runs) {
+        Map<String, long[]> acc = new HashMap<>();
+        for (ReleaseRollbackRun run : runs) {
+            if (run.application() == null || run.releasedAt() == null || run.rolledBackAt() == null) {
+                continue;
+            }
+            long minutes = Duration.between(run.releasedAt(), run.rolledBackAt()).toMillis();
+            if (minutes < 0) {
+                continue;
+            }
+            long[] slot = acc.computeIfAbsent(run.application(), key -> new long[3]);
+            slot[0]++;                 // 样本数
+            slot[1] += minutes;        // 总和（毫秒）
+            slot[2] = Math.max(slot[2], minutes);   // 最久（毫秒）
+        }
+        Map<String, RollbackGaps> gaps = new HashMap<>(acc.size() * 2);
+        for (Map.Entry<String, long[]> entry : acc.entrySet()) {
+            long[] slot = entry.getValue();
+            gaps.put(entry.getKey(), new RollbackGaps((int) slot[0], minutes(slot[1] / (double) slot[0]),
+                    minutes(slot[2])));
+        }
+        return gaps;
+    }
+
+    /** 毫秒换成分钟、保留一位小数：值班看的是「十分钟还是两周」，多给几位只是噪声。 */
+    private static double minutes(double millis) {
+        return Math.round(millis / 600.0) / 100.0;
+    }
+
+    /**
+     * 一个服务的回滚存活统计。{@code EMPTY} 表示「这次窗口内没有可算的样本」，
+     * 此时平均值与最大值必须是 {@code null}：写成 0 会被读成「一发布就被撤」，意思正好相反。
+     */
+    record RollbackGaps(int samples, Double avgMinutes, Double maxMinutes) {
+
+        static final RollbackGaps EMPTY = new RollbackGaps(0, null, null);
     }
 
     /**

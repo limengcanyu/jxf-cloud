@@ -507,6 +507,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 复盘「这周谁最不稳」不用翻 history 自己数（见 [发布统计](design/release-stats.md)）；
 `reboots` 是「相邻两次发布用的是同一个镜像」的次数——发版很勤但版本没动，这个数会顶上来
 （见 [同镜像重启计数](design/release-stats-reboots.md)）。
+`rollbackSamples` / `avgRollbackAfterMinutes` / `maxRollbackAfterMinutes` 回答的是「撤掉的那版活了多久」：
+「十分钟就被撤」是发布流程漏了检查，「跑了两周才撤」是另一种病，同一个回滚次数分得开（一位小数、
+含回滚自身耗时；配不上前一版的回滚只进 `rollbacks` 不进样本，没有样本时是 `null` 不是 `0`——
+见 [回滚存活统计](design/release-rollback-age-stats.md)）。
 `/release/versions?application=&days=` 是版本台账：按镜像聚合，每个 tag 一行给 `releases` / `failed`
 与首末次发布时间的 `firstFinishedAt` / `lastFinishedAt`、最近一次的 `lastOk` / `lastRevision`
 （revision 可直接喂 `--rolled-back-to`），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，

@@ -310,9 +310,42 @@ public class ReleaseReportRepository {
             sql.append(" WHERE ").append(String.join(" AND ", conditions));
         }
         sql.append(" GROUP BY application ORDER BY application");
+        // 回滚存活、reboots、成功率、最后一条都不在这条聚合里：那几项各自有各自的查询
         return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new ReleaseStatsItem(
                 rs.getString("application"), rs.getInt("releases"), rs.getInt("failed"),
-                rs.getInt("rollbacks"), 0, 0.0d, null, true, null), args.toArray());
+                rs.getInt("rollbacks"), 0, 0, null, null, 0.0d, null, true, null), args.toArray());
+    }
+
+    /**
+     * 窗口内每张回滚单，配上它撤掉的那条发布的时间点——给服务层算「那版活了多久」。
+     * <p>
+     * 配对用相关子查询一次做完，不在服务里扫窗口明细：「跑了 30 天才撤、窗口只有 7 天」的样本，
+     * 恰恰是最值得看的那一个，扫窗口内明细会把它漏掉。条件与详情的 {@code rolledBackFrom} 同一口径
+     * （同服务、id 更小的最近一条发布）；配不上时 {@code released_at} 为 {@code NULL}。
+     *
+     * @param application 为空表示所有服务
+     * @param since       窗口起点（含），只过滤回滚单本身，配出来的发布不受限，为空不限
+     */
+    public List<ReleaseRollbackRun> findRollbackRuns(String application, Instant since) {
+        List<String> conditions = new ArrayList<>(2);
+        List<Object> args = new ArrayList<>(2);
+        conditions.add("r.kind = ?");
+        args.add(ReleaseRecord.KIND_ROLLBACK);
+        if (since != null) {
+            conditions.add("r.finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("r.application = ?");
+            args.add(application);
+        }
+        String sql = "SELECT r.application, r.finished_at, p.finished_at AS released_at FROM release_record r"
+                + " LEFT JOIN release_record p ON p.id = (SELECT MAX(x.id) FROM release_record x"
+                + " WHERE x.application = r.application AND x.kind = 'release' AND x.id < r.id)"
+                + " WHERE " + String.join(" AND ", conditions)
+                + " ORDER BY r.application, r.id";
+        return jdbcTemplate.query(sql, (rs, rowNum) -> new ReleaseRollbackRun(rs.getString("application"),
+                instant(rs, "finished_at"), instant(rs, "released_at")), args.toArray());
     }
 
     /**
