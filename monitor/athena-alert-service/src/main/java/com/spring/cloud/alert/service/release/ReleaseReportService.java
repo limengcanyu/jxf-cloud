@@ -301,12 +301,25 @@ public class ReleaseReportService {
      */
     public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours,
                                            String image) {
+        return history(application, limit, kind, sinceHours, image, null);
+    }
+
+    /**
+     * 历史摘要，倒序（可按镜像、再按操作人各筛一层）。
+     *
+     * @param operator 只看这个人发的记录，可空；精确匹配、大小写敏感，校验口径与上报的 {@code operator} 相同
+     *                 （≤{@value #MAX_OPERATOR_LENGTH}、拒控制字符）。加这一列之前的老记录是 {@code NULL}，
+     *                 任何操作人条件都匹配不到它们
+     * @see #history(String, Integer, String, Integer, String)
+     */
+    public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours,
+                                           String image, String operator) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
         return repository.findHistory(app, optionalKind(kind), cutoff(sinceHours), clamp(limit),
-                optionalImage(image));
+                optionalImage(image), optionalOperator(operator));
     }
 
     /**

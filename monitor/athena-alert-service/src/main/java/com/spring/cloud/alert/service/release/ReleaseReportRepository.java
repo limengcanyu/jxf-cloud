@@ -227,8 +227,19 @@ public class ReleaseReportRepository {
      */
     public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
                                                 String image) {
-        List<String> conditions = new ArrayList<>(4);
-        List<Object> args = new ArrayList<>(5);
+        return findHistory(application, kind, finishedSince, limit, image, null);
+    }
+
+    /**
+     * 同上，再多一个操作人条件：精确匹配 {@code operator}。加这一列之前的老记录该列为 {@code NULL}，
+     * 所以任何 operator 条件都匹配不到它们——「不知道是谁发的」不该被算进某个人的账上。
+     *
+     * @param operator 为空表示不限操作人
+     */
+    public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
+                                                String image, String operator) {
+        List<String> conditions = new ArrayList<>(5);
+        List<Object> args = new ArrayList<>(6);
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
@@ -244,6 +255,10 @@ public class ReleaseReportRepository {
         if (image != null) {
             conditions.add("image_tag = ?");
             args.add(image);
+        }
+        if (operator != null) {
+            conditions.add("operator = ?");
+            args.add(operator);
         }
         StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
         if (!conditions.isEmpty()) {

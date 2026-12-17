@@ -481,6 +481,9 @@ curl -s "$BASE/release/history?application=order-service&limit=5" | python3 -m j
 # 只要回滚单 / 只看最近 24 小时（kind=release|rollback，sinceHours 上限 720）
 curl -s "$BASE/release/history?application=order-service&kind=rollback&sinceHours=24" | python3 -m json.tool
 
+# 只看某个人发的（operator 精确匹配、大小写敏感；不传人的老记录不会被算进来，见 design/release-history-operator-filter.md）
+curl -s "$BASE/release/history?application=order-service&operator=zhang.san" | python3 -m json.tool
+
 # 这周每个服务发版顺不顺（次数 / 失败 / 回滚 / 成功率 / 最后一条性质；days 默认 7、上限 30）
 curl -s "$BASE/release/stats?days=7" | python3 -m json.tool
 
@@ -498,7 +501,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 
 请求可带 `&ticketPath=<发布单路径>`，落进 `release_record.ticket_path`，`/release/last` 与 `/release/history` 的摘要都会回显（`release.sh --ticket` 会自动带）。
 还能带 `&image=<containers[0].image 原样>&revision=<deployment revision>` 记下「这版跑的是哪个镜像」（`image` ≤512、`revision` ≤64，都拒控制字符），`release.sh` 在滚动成功后自己读、读不到就留空；回滚记录里的 `revision` 是**回滚后**的。存量库要先补两列：`ALTER TABLE release_record ADD COLUMN image_tag VARCHAR(512) NULL AFTER ticket_path, ADD COLUMN revision VARCHAR(64) NULL AFTER image_tag;`（建表语句见 `docs/sql/alert.sql`）。
-还能带 `&operator=<名字>` 记下「谁发的」（≤128、拒控制字符，`release.sh` 把解析好的名字自动带上，解析不出就不传、库里留 `NULL` 而不是「未知」）；存量库补一列：`ALTER TABLE release_record ADD COLUMN operator VARCHAR(128) NULL AFTER revision;`。
+还能带 `&operator=<名字>` 记下「谁发的」（≤128、拒控制字符，`release.sh` 把解析好的名字自动带上，解析不出就不传、库里留 `NULL` 而不是「未知」），
+`/release/history` 也认这个参数、精确匹配（加这一列之前的老记录是 `NULL`，任何 `operator=` 都查不到它们——「不知道是谁发的」不该算进某人账上）；存量库补一列：`ALTER TABLE release_record ADD COLUMN operator VARCHAR(128) NULL AFTER revision;`。
 每条记录带 `kind`：`release` 是发布冒烟、`rollback` 是回滚收尾；回滚记录没有断言（`passed`/`failed` 都是 0），
 `reportJson` 只有 `{"kind":"rollback","rolledBackTo":"41"}`。返回 `Result`：`/release/last` 有记录 `code=0`、没有 `404`（没配 `--alert-url`，或报告上传失败）；
 `/release/history` 一条都没有时是 `code=0` + 空数组——「历史上有没有」的答案是空列表，不是 404。

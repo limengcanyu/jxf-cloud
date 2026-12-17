@@ -139,6 +139,49 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/history?operator=：只回这个人发的；没传人的记录不算进任何人的账")
+    void historyFiltersByOperator() {
+        postReport("order-service", null, "registry/athena/order:1.4.0", "42", "zhang.san",
+                report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        postReport("order-service", null, "registry/athena/order:1.4.1", "43", "ci.bot",
+                report(true, 11, 0, "1002", "2026-12-13T12:05:00Z"));
+        // 老调用方：没有 operator 这一项
+        postReport("order-service", report(true, 11, 0, "1003", "2026-12-13T12:10:00Z"));
+
+        String mine = get("/release/history?application=order-service&operator=zhang.san");
+        assertEquals(1, occurrences(mine, "\"application\":\"order-service\""),
+                "按人筛只该剩一条：" + mine);
+        assertTrue(!mine.contains("ci.bot"), "不能把别人的记录带出来：" + mine);
+        assertTrue(!mine.contains("\"operator\":null"),
+                "没传人的记录不该被算进某个人账上（NULL 匹配不到任何 operator 条件）：" + mine);
+
+        String bot = get("/release/history?application=order-service&operator=ci.bot");
+        assertEquals(1, occurrences(bot, "\"operator\":\"ci.bot\""), bot);
+
+        // 空值 / 全空白当没传：三条都回来
+        assertEquals(3, occurrences(get("/release/history?application=order-service&operator="),
+                "\"application\":\"order-service\""), "空 operator 就是不过滤");
+        // 全空白（trim 后为空）走的是 Service 层的归一化，单测里已按 times(2) 覆盖；
+        // 这里不拼 %20 —— get() 传字符串会被 RestClient 再编码成 %2520，测的就不是这件事了
+
+        // 和镜像一起用：两个条件都要在，缺一个就会多出别人的记录
+        String both = get("/release/history?application=order-service&operator=zhang.san"
+                + "&image=registry/athena/order:1.4.1");
+        assertEquals(0, occurrences(both, "\"application\":\"order-service\""),
+                "人不对、镜像也不对，就不该有任何一条：" + both);
+
+        // 脏值走和上报同一套校验：换行 400，不是 500 也不是静默忽略。
+        // 必须用 URI 对象拼：get() 传字符串会把 %0A 再编码成 %250A，服务端看到的是字面量，测不到校验
+        String bad = RestClient.create()
+                .get().uri(UriComponentsBuilder
+                        .fromUriString("http://127.0.0.1:" + port + "/release/history")
+                        .queryParam("operator", "zhang\nsan")
+                        .encode().build().toUri())
+                .retrieve().body(String.class);
+        assertTrue(bad.contains("\"code\":\"400\""), "控制字符要在入口挡住：" + bad);
+    }
+
+    @Test
     @DisplayName("两个服务的记录：/release/last 不带参数取全局最新，带参数各取各的")
     void latestIsPerApplicationAndGlobal() {
         postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
