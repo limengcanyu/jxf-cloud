@@ -9,12 +9,12 @@
 #       [--stock http://127.0.0.1:8031] [--prometheus http://127.0.0.1:9090] \
 #       [--gateway http://127.0.0.1:8091] [--report-dir logs] \
 #       [--alert-url http://127.0.0.1:8085] [--ticket logs/release-order-service.md] \
-#       [--skip-rollout] [--skip-silence] [--force] [--dry-run]
+#       [--operator zhang.san] [--skip-rollout] [--skip-silence] [--force] [--dry-run]
 #   ./scripts/release.sh --application order-service --rollback [--deploy athena-order] \
 #       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md] \
-#       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085] \
+#       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085] [--operator zhang.san] \
 #       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check] [--force]
-#   ./scripts/release.sh --self-check        # 用假实现把九种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --self-check        # 用假实现把二十一种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -49,6 +49,10 @@
 #   配不上就写「算不出（原因）」，不拿别人的发布时间凑数；失败只 [warn]，不改回滚结论。
 #          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
 #          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
+# 操作人留痕（见 docs/design/release-operator.md）：
+#   单子上记「谁发的」，名字按 --operator > ATHENA_RELEASE_OPERATOR > git config user.name > whoami 取，
+#   并把来源一起写上——前两个是人自己声明的，后两个只是「这台机器上是谁」，可信度不同不能混。
+#   读不到名字就写「未知」，绝不让它影响发布结论。
 # 发布单：配了 --ticket 就在结束时写一份 Markdown（结论 / 版本 / 每步耗时 / 报告路径 / 上传回执 / 下一步），
 #        失败也写，--dry-run 不写（没发生的事写成记录会误导）；路径同时以 ticketPath 上报，
 #        存进 release_record.ticket_path，换台机器也能从 GET /release/last 找到它。
@@ -83,6 +87,10 @@ SELF_CHECK=0
 TICKET_STATE=""
 # 回滚单专用：被撤那版从发布收尾到本次回滚活了多久（算不出时写原因），发布流程不用
 SURVIVAL_STATE=""
+# 谁发的：OPERATOR 是命令行给的原文，后两个是解析后的名字与来源（见 resolve_operator）
+OPERATOR=""
+OPERATOR_NAME=""
+OPERATOR_SOURCE=""
 SILENCED=0
 LEFTOVER_SILENCE=0
 FORCE=0
@@ -130,6 +138,7 @@ while [ $# -gt 0 ]; do
     --report-dir) REPORT_DIR="${2:?--report-dir 需要一个目录}"; shift 2 ;;
     --alert-url) ALERT_URL="${2:?--alert-url 需要一个地址}"; shift 2 ;;
     --ticket) TICKET="${2:?--ticket 需要一个路径}"; shift 2 ;;
+    --operator) OPERATOR="${2:?--operator 需要一个名字}"; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
     --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
@@ -161,6 +170,38 @@ end_step() {
   CUR_STEP=""
 }
 
+# 谁发的：显式 --operator > 环境变量 > git config user.name > whoami，并把来源记下来。
+# 名字是「谁发的」还是「这台机器上是谁」，看来源才知道；光写名字等于让人把猜测当事实。
+# 读不到就叫「未知」，不让它影响任何结论。
+resolve_operator() {
+  [ -n "$OPERATOR_NAME" ] && return 0
+  if [ -n "$OPERATOR" ]; then
+    OPERATOR_NAME="$OPERATOR"
+    OPERATOR_SOURCE="--operator"
+    return 0
+  fi
+  if [ -n "${ATHENA_RELEASE_OPERATOR:-}" ]; then
+    OPERATOR_NAME="$ATHENA_RELEASE_OPERATOR"
+    OPERATOR_SOURCE="环境变量 ATHENA_RELEASE_OPERATOR"
+    return 0
+  fi
+  local guess
+  guess="$(git -C "$ROOT_DIR" config user.name 2>/dev/null || true)"
+  if [ -n "$guess" ]; then
+    OPERATOR_NAME="$guess"
+    OPERATOR_SOURCE="git config user.name（没显式给，可能是这台机器的默认身份）"
+    return 0
+  fi
+  guess="$(whoami 2>/dev/null || true)"
+  if [ -n "$guess" ]; then
+    OPERATOR_NAME="$guess"
+    OPERATOR_SOURCE="whoami（没显式给，只是登录名）"
+    return 0
+  fi
+  OPERATOR_NAME="未知"
+  OPERATOR_SOURCE="读不到用户名"
+}
+
 # 发布单：只写事实（结论 / 耗时 / 报告路径 / 上传回执 / 下一步），判断留给看的人
 write_ticket() {
   local verdict="$1" next="$2" size="" rows="" i=0 dir
@@ -177,6 +218,7 @@ write_ticket() {
   done
   [ -n "$rows" ] || rows="| （还没走到任何步骤） | 0s | — |
 "
+  resolve_operator
   dir="$(dirname "$TICKET")"
   mkdir -p "$dir" 2>/dev/null || true
   # 先在内存里渲染完整一份：直写重定向失败会在磁盘满时留下半份单子，比没有更糟
@@ -189,6 +231,7 @@ write_ticket() {
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 版本：$(version_line)"
     echo "- 版本变化：${VERSION_STATE}"
+    echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
@@ -898,7 +941,7 @@ assert_contains() {
 }
 
 self_check() {
-  local tmp fakes log_a log_b log_c log_d log_e log_m log_n log_o log_p log_q log_r log_s code rdir
+  local tmp fakes log_a log_b log_c log_d log_e log_m log_n log_o log_p log_q log_r log_s log_u log_v code rdir
   tmp="$(mktemp -d "${TMPDIR:-/tmp}/release-selfcheck.XXXXXX")"
   fakes="$tmp/bin"
   rdir="$tmp/reports"
@@ -1002,7 +1045,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/20：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/21：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -1063,7 +1106,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/20：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/21：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -1087,7 +1130,7 @@ FAKE
   assert_contains "失败剧本的发布单也记线上地址" "$tmp/ticket-b.md" \
     "报告原文：http://127.0.0.1:18085/release/record?id=42"
 
-  echo "== 自检 3/20：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/21：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -1113,7 +1156,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/20：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/21：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -1163,7 +1206,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/20：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/21：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -1177,7 +1220,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/20：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/21：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -1190,7 +1233,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/20：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/21：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -1206,7 +1249,7 @@ FAKE
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
-  echo "== 自检 8/20：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  echo "== 自检 8/21：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
   log_g="$tmp/g.log"
   : > "$log_g"
   code=0
@@ -1222,7 +1265,7 @@ FAKE
   assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
   assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
 
-  echo "== 自检 9/20：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  echo "== 自检 9/21：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
   log_h="$tmp/h.log"
   : > "$log_h"
   code=0
@@ -1249,7 +1292,7 @@ FAKE
     && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 10/20：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
+  echo "== 自检 10/21：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
   log_j="$tmp/j.log"
   : > "$log_j"
   code=0
@@ -1266,7 +1309,7 @@ FAKE
   assert_contains "报告照样上报" "$log_j" "POST http://127.0.0.1:18085/release/report?application=order-service"
   assert_contains "读不到也不编版本变化" "$tmp/ticket-j.md" "- 版本变化：之后读不到版本，无法比较"
 
-  echo "== 自检 11/20：发布前读到 version 也能比（写清换成哪一版）"
+  echo "== 自检 11/21：发布前读到 version 也能比（写清换成哪一版）"
   log_k="$tmp/k.log"
   : > "$log_k"
   code=0
@@ -1281,7 +1324,7 @@ FAKE
     "- 版本变化：镜像已切换：registry/athena/order:1.2.0 → registry/athena/order:1.4.0（revision 39 → 42）"
   assert_eq "滚动前问过镜像" "$(grep -c 'containers\[0\].image' "$log_k")" "2"
 
-  echo "== 自检 12/20：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
+  echo "== 自检 12/21：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
   log_l="$tmp/l.log"
   : > "$log_l"
   code=0
@@ -1298,7 +1341,7 @@ FAKE
     && { echo "   [ok] 提示了「只是重启」"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 没说清只是重启"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 13/20：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
+  echo "== 自检 13/21：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
   log_m="$tmp/m.log"
   : > "$log_m"
   code=0
@@ -1317,7 +1360,7 @@ FAKE
     echo "   [ok] 没带 id 就不硬拼详情地址（单子写「没进监控」也不写假链接）"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 14/20：近 7 天有过快速回滚（max=12.5）→ 当场提醒，结论仍是成功"
+  echo "== 自检 14/21：近 7 天有过快速回滚（max=12.5）→ 当场提醒，结论仍是成功"
   log_n="$tmp/n.log"
   : > "$log_n"
   code=0
@@ -1334,7 +1377,7 @@ FAKE
     "http://127.0.0.1:18085/release/history?application=order-service&kind=rollback&limit=5"
   assert_contains "单子结论仍是成功" "$tmp/ticket-n.md" "结论：成功"
 
-  echo "== 自检 15/20：近 7 天也回滚过、但最久那次活了 180 分钟 → 不打扰"
+  echo "== 自检 15/21：近 7 天也回滚过、但最久那次活了 180 分钟 → 不打扰"
   log_o="$tmp/o.log"
   : > "$log_o"
   code=0
@@ -1349,7 +1392,7 @@ FAKE
     echo "   [ok] 活得够久的回滚不提醒（正常发版输出不多一行噪音）"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 16/20：体检接口读不到 → 只 warn，发布结论与退出码都不变"
+  echo "== 自检 16/21：体检接口读不到 → 只 warn，发布结论与退出码都不变"
   log_p="$tmp/p.log"
   : > "$log_p"
   code=0
@@ -1369,7 +1412,7 @@ FAKE
     TZ=UTC date -u -d "$1 minutes ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
   }
 
-  echo "== 自检 17/20：回滚时算出「这版只活了 5 分钟」→ 单子标快速回滚、输出 [warn]"
+  echo "== 自检 17/21：回滚时算出「这版只活了 5 分钟」→ 单子标快速回滚、输出 [warn]"
   log_q="$tmp/q.log"
   : > "$log_q"
   code=0
@@ -1384,7 +1427,7 @@ FAKE
   assert_contains "单子标了快速回滚" "$tmp/ticket-q.md" "属于「快速回滚」"
   assert_contains "输出里也提醒" "$tmp/q.out" "这版从发布收尾到回滚只过了 5 分钟"
 
-  echo "== 自检 18/20：活了 3 天才撤（正常运维）→ 只记数字、不打 [warn]"
+  echo "== 自检 18/21：活了 3 天才撤（正常运维）→ 只记数字、不打 [warn]"
   log_r="$tmp/r.log"
   : > "$log_r"
   code=0
@@ -1401,7 +1444,7 @@ FAKE
     echo "   [ok] 活了三天只记数字，不标快速回滚"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 19/20：最近一次发布是别的镜像 → 写「算不出」，不拿别人的时间凑数"
+  echo "== 自检 19/21：最近一次发布是别的镜像 → 写「算不出」，不拿别人的时间凑数"
   log_s="$tmp/s.log"
   : > "$log_s"
   code=0
@@ -1420,7 +1463,7 @@ FAKE
     echo "   [ok] 对不上就不算，不制造假数字"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 20/20：发布单写不进去 → 退出码不变、正文打到输出、不许说写好了"
+  echo "== 自检 20/21：发布单写不进去 → 退出码不变、正文打到输出、不许说写好了"
   log_t="$tmp/t.log"
   : > "$log_t"
   code=0
@@ -1438,6 +1481,37 @@ FAKE
   else
     echo "   [ok] 没写成就不报路径，只说降级到标准错误"; PASS=$((PASS + 1))
   fi
+
+  echo "== 自检 21/21：单子上记清谁发的（--operator 优先，其次环境变量）"
+  log_u="$tmp/u.log"
+  : > "$log_u"
+  code=0
+  ATHENA_RELEASE_OPERATOR=ci.bot \
+    KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_u" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --operator zhang.san \
+    --ticket "$tmp/ticket-u.md" >"$tmp/u.out" 2>&1 || code=$?
+  assert_eq "给了 --operator 也退出 0" "$code" "0"
+  assert_contains "单子记了 --operator 的名字" "$tmp/ticket-u.md" "- 操作人：zhang.san（--operator）"
+  if grep -q "ci.bot" "$tmp/ticket-u.md"; then
+    echo "   [FAIL] 环境变量盖掉了 --operator（我以为我签了名，其实没签）"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 显式声明优先，环境变量不抢"; PASS=$((PASS + 1))
+  fi
+  # 只给环境变量：CI 里就是这么用的，命令行上没有 --operator
+  log_v="$tmp/v.log"
+  : > "$log_v"
+  code=0
+  ATHENA_RELEASE_OPERATOR=ci.bot \
+    KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_v" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-v.md" >"$tmp/v.out" 2>&1 || code=$?
+  assert_eq "只有环境变量也退出 0" "$code" "0"
+  assert_contains "环境变量也能当操作人（来源写清楚）" "$tmp/ticket-v.md" \
+    "- 操作人：ci.bot（环境变量 ATHENA_RELEASE_OPERATOR）"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
