@@ -236,6 +236,17 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("回滚单落库后把目标版本交给指标层核对：没给版本时传 null（不查）")
+    void rollbackTargetIsChecked() {
+        service.recordRollback("order-service", null, "41");
+        verify(metrics).checkRollbackTarget(any(ReleaseRecord.class), eq("41"));
+
+        clearInvocations(metrics);
+        service.recordRollback("order-service", null, "  ");
+        verify(metrics).checkRollbackTarget(any(ReleaseRecord.class), isNull());
+    }
+
+    @Test
     @DisplayName("统计：次数与「最后一条」按服务合并，成功率两位小数，回滚最后一条也算好")
     void mergesCountsWithLatest() {
         ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0, 0, null, null, 0.0d,

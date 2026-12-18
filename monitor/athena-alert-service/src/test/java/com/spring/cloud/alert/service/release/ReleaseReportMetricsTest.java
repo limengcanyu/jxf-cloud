@@ -17,6 +17,7 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -100,6 +101,81 @@ class ReleaseReportMetricsTest {
 
         assertEquals(0, registry.getMeters().size(), "什么都没有建，但不该抛出去");
         verify(repository, never()).findReleaseBefore(anyString(), anyLong());
+    }
+
+    @Test
+    @DisplayName("回滚目标是台账里没发过的版本：记下这次回滚时间，值就是回滚收尾的 epoch 秒")
+    void marksUnknownRollbackTarget() {
+        when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(false);
+
+        new ReleaseReportMetrics(registry, repository).checkRollbackTarget(
+                rollback(7L, Instant.parse("2026-12-14T10:10:00Z")), "41");
+
+        double value = registry.get("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "order-service").gauge().value();
+        assertEquals(Instant.parse("2026-12-14T10:10:00Z").getEpochSecond(), value, 0.001);
+    }
+
+    @Test
+    @DisplayName("回滚目标在台账里查得到、或根本没给 rolledBackTo：都不亮灯，也不建这条 series")
+    void skipsKnownOrAbsentRollbackTarget() {
+        ReleaseReportMetrics metrics = new ReleaseReportMetrics(registry, repository);
+        when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(true);
+
+        metrics.checkRollbackTarget(rollback(7L, Instant.parse("2026-12-14T10:10:00Z")), "41");
+        metrics.checkRollbackTarget(rollback(7L, Instant.parse("2026-12-14T10:10:00Z")), null);
+
+        assertNull(registry.find("athena.release.rollback.unknown.version.timestamp")
+                        .tag("service", "order-service").gauge(),
+                "发过的版本或没给版本都不该报警：查得着就安静，没给就无从核对");
+        verify(repository, times(1)).hasReleaseWithVersion("order-service", "41");
+    }
+
+    @Test
+    @DisplayName("核对台账时查库失败：只 warn、不点亮（台账临时查不了不是「滚了未知版本」）")
+    void checkRollbackTargetSurvivesQueryFailure() {
+        when(repository.hasReleaseWithVersion(anyString(), anyString())).thenThrow(new IllegalStateException("库挂了"));
+
+        new ReleaseReportMetrics(registry, repository).checkRollbackTarget(
+                rollback(7L, Instant.parse("2026-12-14T10:10:00Z")), "41");
+
+        assertNull(registry.find("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "order-service").gauge());
+    }
+
+    @Test
+    @DisplayName("启动回填：最近一张回滚单滚到了未知版本，重启后规则不能失明")
+    void backfillsUnknownRollbackTargetOnStartup() {
+        when(repository.findLatestPerApplication(ReleaseRecord.KIND_ROLLBACK))
+                .thenReturn(List.of(rollback(9L, Instant.parse("2026-12-14T10:10:00Z"))));
+        when(repository.findRolledBackTo(9L)).thenReturn(Optional.of("41"));
+        when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(false);
+
+        new ReleaseReportMetrics(registry, repository);
+
+        assertEquals(Instant.parse("2026-12-14T10:10:00Z").getEpochSecond(),
+                registry.get("athena.release.rollback.unknown.version.timestamp").tag("service", "order-service")
+                        .gauge().value(), 0.001);
+    }
+
+    @Test
+    @DisplayName("启动回填：回滚目标在台账里查得到就安静；查 rolledBackTo 本身失败也只 warn、不打指标")
+    void backfillKnownOrBrokenRollbackTargetIsQuiet() {
+        when(repository.findLatestPerApplication(ReleaseRecord.KIND_ROLLBACK))
+                .thenReturn(List.of(rollback(9L, Instant.parse("2026-12-14T10:10:00Z"))));
+        when(repository.findRolledBackTo(9L)).thenReturn(Optional.of("41"));
+        when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(true);
+
+        new ReleaseReportMetrics(registry, repository);
+
+        assertTrue(Double.isNaN(registry.get("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "order-service").gauge().value()));
+
+        SimpleMeterRegistry brokenRegistry = new SimpleMeterRegistry();
+        when(repository.findRolledBackTo(9L)).thenThrow(new IllegalStateException("表还没建好"));
+        new ReleaseReportMetrics(brokenRegistry, repository);
+        assertTrue(Double.isNaN(brokenRegistry.get("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "order-service").gauge().value()), "查不到 rolledBackTo 就不该亮灯");
     }
 
     private static ReleaseRecord rollback(long id, Instant finishedAt) {

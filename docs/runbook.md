@@ -549,6 +549,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 回滚真的发生后，`athena_release_rollback_fast_timestamp` 会记下「发出去不到 30 分钟就被撤」的那一次：
 它一亮就说明冒烟过了但线上不对，`AthenaReleaseRolledBackFast` 会在一小时内持续提醒
 （见 [快速回滚告警](design/release-fast-rollback-alert.md)）。
+回滚单的 `rolledBackTo` 在发布台账里查不到时，`athena_release_rollback_unknown_version_timestamp` 也会亮：
+它说明有人绕过了 `release.sh` 或单子填错了版本，`AthenaReleaseRollbackUnknownVersion` 会在一小时内提醒
+（见 [回滚到未知版本](design/release-rollback-unknown-version.md)）。
 反过来，打开一张**回滚单**的详情能看到 `rolledBackFrom`：`{id, imageTag, revision, finishedAt}`，
 就是它撤掉的那一版——「从 1.4.0 撤到 1.3.0」两个方向在同一张回滚单上读全，不用再翻 history 对时间
 （之前一版都没发过时是 `null`；见 [回滚单的版本来源](design/release-rollback-source.md)）。
@@ -570,9 +573,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 面板在「最近发布」行：结论与「多久以前」两块 stat，加一块**发布 / 回滚时间线**（`athena-runtime`，
 绿=冒烟通过、红=失败、蓝块=10 分钟内有过回滚，读法见 [发布 / 回滚时间线](design/release-timeline-panel.md)）。
 
-指标三条，都带 `service` 标签、都**没有 `_seconds` 后缀**（Micrometer 只给 Timer/Summary 加单位后缀）：
+指标五条，都带 `service` 标签、都**没有 `_seconds` 后缀**（Micrometer 只给 Timer/Summary 加单位后缀）：
 `athena_release_smoke_ok`（1 通过 / 0 失败）、`athena_release_finished_timestamp`（最近一次冒烟结束时间，面板算「多久以前」）、
-`athena_release_rollback_timestamp`（最近一次回滚收尾时间）。
+`athena_release_rollback_timestamp`（最近一次回滚收尾时间）、`athena_release_rollback_fast_timestamp`（最近一次「快速回滚」收尾时间）、
+`athena_release_rollback_unknown_version_timestamp`（最近一次「回滚到台账里没发过的版本」的收尾时间）。
 
 ### AthenaReleaseSmokeFailed（最近一次发布冒烟没过，已挂 10 分钟） <a id="alert-athenareleasesmokefailed"></a>
 
@@ -636,3 +640,22 @@ curl -s -X POST -H 'Content-Type: application/json' \
 - **不想被叫的话**：如果这次失败本来就是「已知问题、暂时接受、继续跑旧逻辑」，在发布单里写清楚并由值班点确认，
   同时把该服务从 `AthenaReleaseRollbackOverdue` 的评估里摘掉（`deploy/monitoring/prometheus/rules/athena-release.yml`
   加 `service!~"<服务>"`），别用长期静默盖住整条告警。
+
+### AthenaReleaseRollbackUnknownVersion（一小时内出现过「回滚到台账里没发过的版本」） <a id="alert-athenareleaserollbackunknownversion"></a>
+
+- **含义**：`athena_release_rollback_unknown_version_timestamp{service}` 显示最近一次「回滚目标在发布台账里查不到」的回滚发生在过去一小时内。
+  判定发生在 alert-service：回滚单落库那一刻拿 `rolledBackTo` 反查 `release_record`（同服务、`kind=release`，`revision` 或 `image_tag` 命中一个就算发过），
+  查不到才点亮；重启后会拿最近一张回滚单重新核对一遍，不会因为进程重启就失明。
+  它和上面三条不是一类事：那三条盯「版本坏不坏、有没有人管」，这条盯「台账可不可信」——
+  回滚单指向一个从没发过的版本，说明有人绕过了 `release.sh`，或者单子补传时填错了。
+- **第一眼看**：`GET /release/history?application=<service>&kind=rollback&limit=5` 找那张回滚单，
+  用它的 `id` 取 `GET /release/record?id=`，看 `rolledBackTo`（滚回哪个版本）与 `rolledBackFrom`（撤掉哪个版本，`revision`/`imageTag`）；
+  再 `GET /release/versions?application=<service>` 对一遍这个服务真发过哪些版本。面板「最近发布」那一行的「最近一次「回滚到未知版本」」显示这次距今多久。
+- **处置**：先分清两种情形——
+  1. 确实有人绕开脚本手工 `kubectl rollout undo` 回到了一个没走过 `release.sh` 的版本：那版没有发布记录也没有冒烟结论，
+     用 `release.sh` 重新发一次同版本（或补一条带证据的发布记录），把台账补齐；
+  2. 补传回滚单时 `rolledBackTo` 填错了：按正确的版本号重传一张回滚单（`POST /release/rollback?application=<服务>&rolledBackTo=<正确版本>`），
+     台账对上后新单子不再点亮。
+- **常见的误报**：加 `revision` / `image_tag` 两列之前的老发布记录这两列是 `NULL`，按版本反查匹配不上，过渡期里对老版本的回滚会被点名一次——
+  确认是过渡期老数据就按上面第 2 条补传，不用回滚。指标在最后一次「未知版本回滚」一小时后自然变假，不需要手工确认。
+- 设计口径见 [回滚到未知版本](design/release-rollback-unknown-version.md)。

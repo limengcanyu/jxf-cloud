@@ -2210,6 +2210,80 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 30,
+      "type": "stat",
+      "title": "最近一次「回滚到未知版本」",
+      "description": "回滚单的 rolledBackTo 在发布台账里查不到就点亮（athena_release_rollback_unknown_version_timestamp）。这里显示的是那次回滚距今多久：一小时内亮着说明刚有人滚到了没发过的版本，要么绕过了 release.sh、要么补传的回滚单填错了版本号。没发生过时这里没有数据。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 84,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3600
+              },
+              {
+                "color": "red",
+                "value": 86400
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "time() - max by (service) (athena_release_rollback_unknown_version_timestamp{job=~\"$job\"})",
+          "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

@@ -616,6 +616,37 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("回滚到台账里没发过的版本：Gauge 点亮；按 revision 或镜像 tag 认得出的都不亮")
+    void marksUnknownRollbackTarget() {
+        postReport("unknown-target-service", null, "registry/athena/unknown-target:1.4.0", "43",
+                report(true, 11, 0, "1001", Instant.now().minus(Duration.ofHours(1)).toString()));
+        postRollback("unknown-target-service", null, "41");
+
+        Gauge unknown = meterRegistry.find("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "unknown-target-service").gauge();
+        assertNotNull(unknown, "41 没在这个服务发过，应该点亮这条 series");
+        assertTrue(unknown.value() > 0, "值是回滚的 epoch 秒：" + unknown.value());
+
+        // 按 revision 认得出：发过的 7
+        postReport("known-revision-service", null, "registry/athena/known-revision:1.3.0", "7",
+                report(true, 11, 0, "2001", Instant.now().minus(Duration.ofHours(1)).toString()));
+        postRollback("known-revision-service", null, "7");
+        Gauge knownRevision = meterRegistry.find("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "known-revision-service").gauge();
+        assertNotNull(knownRevision, "回滚单进来就注册了这条 series");
+        assertTrue(Double.isNaN(knownRevision.value()), "revision 7 发过，不该亮灯：" + knownRevision.value());
+
+        // 按镜像 tag 也认得出
+        postReport("known-image-service", null, "registry/athena/known-image:1.3.0", "9",
+                report(true, 11, 0, "3001", Instant.now().minus(Duration.ofHours(1)).toString()));
+        postRollback("known-image-service", null, "registry/athena/known-image:1.3.0");
+        Gauge knownImage = meterRegistry.find("athena.release.rollback.unknown.version.timestamp")
+                .tag("service", "known-image-service").gauge();
+        assertNotNull(knownImage);
+        assertTrue(Double.isNaN(knownImage.value()), "image_tag 命中也是发过的：" + knownImage.value());
+    }
+
+    @Test
     @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
     void statsCarriesRollbackGaps() {
         postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));

@@ -1,0 +1,47 @@
+# 「回滚到台账里没发过的版本」告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/release-rollback-unknown-version.test.yml
+# 与本文件配套的规则在 rules/athena-release.yml 的 AthenaReleaseRollbackUnknownVersion。
+# 三组用例：一小时内出现过要报、超过一小时会自动停、series 根本没有时不报。
+rule_files:
+  - ../rules/athena-release.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 时间戳 1200、求值在 25 分钟（1500 秒）：差值 300 秒 < 3600，要报。
+  #    for: 0m，所以第一次求值就该 firing，不用等。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_rollback_unknown_version_timestamp{service="order-service"}'
+        values: '1200x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: AthenaReleaseRollbackUnknownVersion
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: order-service
+            exp_annotations:
+              summary: "order-service 在过去一小时内回滚到了一个不在发布台账里的版本"
+              description: "回滚单的 rolledBackTo 在 release_record 里查不到（同服务、kind=release，revision 与 image_tag 都不匹配）：可能是有人绕过 release.sh 手工 rollout undo 到没发过的版本，也可能补传的回滚单填错了版本号。先 GET /release/history?application=order-service&kind=rollback&limit=5 找那张回滚单，GET /release/record?id=<id> 看 rolledBackTo 与 rolledBackFrom，再 GET /release/versions?application=order-service 对一遍真发过哪些版本；确认是手工回滚就补一条发布记录，填错了就用正确的 rolledBackTo 补传回滚单"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserollbackunknownversion"
+
+  # 2. 同一份数据过了一个多小时（70 分钟）：差值超过 3600 秒，自动恢复，不许再报。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_rollback_unknown_version_timestamp{service="order-service"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: AthenaReleaseRollbackUnknownVersion
+        exp_alerts: []
+
+  # 3. 从没回滚到过未知版本：series 不存在（Gauge 为 NaN 时 Prometheus 不产生样本），不许报。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AthenaReleaseRollbackUnknownVersion
+        exp_alerts: []

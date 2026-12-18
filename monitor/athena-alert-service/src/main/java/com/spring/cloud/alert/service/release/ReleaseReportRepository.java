@@ -16,6 +16,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
@@ -190,6 +191,33 @@ public class ReleaseReportRepository {
                         rs.getString("revision"), instant(rs, "finished_at")),
                 application, rollbackId);
         return rows.stream().findFirst();
+    }
+
+    /**
+     * 这个服务历史上有没有发过这个版本：{@code revision} 或 {@code image_tag} 精确命中任意一个即可
+     * （{@code rolledBackTo} 的口径本来就允许两种写法）。
+     * <p>
+     * 不限时间窗——滚回三个月前发过的版本也算「发过」。只认 {@code kind = 'release'}：
+     * 回滚单自己也有 {@code revision}，但它记的是回滚后的 revision，不算「发过这个版本」。
+     * 加这两列之前的老发布是 {@code NULL}，匹配不上（过渡期的误报面见
+     * design/release-rollback-unknown-version.md）。
+     */
+    public boolean hasReleaseWithVersion(String application, String version) {
+        List<Boolean> rows = jdbcTemplate.query(
+                "SELECT 1 FROM release_record WHERE application = ? AND kind = ? "
+                        + "AND (revision = ? OR image_tag = ?) LIMIT 1",
+                (rs, rowNum) -> Boolean.TRUE, application, ReleaseRecord.KIND_RELEASE, version, version);
+        return !rows.isEmpty();
+    }
+
+    /**
+     * 启动回填用：按主键取回滚单的 {@code rolledBackTo}（只在 {@code report_json} 里，没有独立列）。
+     * 没传、老记录、报告原文解析失败都按「没有」处理。
+     */
+    public Optional<String> findRolledBackTo(long rollbackId) {
+        List<String> rows = jdbcTemplate.query("SELECT report_json FROM release_record WHERE id = ?",
+                (rs, rowNum) -> rolledBackTo(rs.getString("report_json")), rollbackId);
+        return rows.stream().filter(Objects::nonNull).findFirst();
     }
 
     /**

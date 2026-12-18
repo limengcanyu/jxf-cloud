@@ -206,6 +206,8 @@ public class ReleaseReportService {
         metrics.recordFastRollback(record, repository.findReleaseBefore(app, id)
                 .map(ReleaseRollbackSource::finishedAt)
                 .orElse(null));
+        // 「滚到一个台账里没发过的版本」也要有人知道：判定与告警都在指标层，这里只把目标版本递过去
+        metrics.checkRollbackTarget(record, rolledBackToValue);
         return record;
     }
 
