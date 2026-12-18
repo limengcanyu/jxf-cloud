@@ -731,6 +731,28 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/operator-stats 的 sinceHours：只算最近几小时；和 days 同时给 400")
+    void operatorStatsTakesHoursWindow() {
+        postReport("order-service", null, null, null, "zhang.san",
+                report(true, 11, 0, "1001", Instant.now().minus(Duration.ofHours(2)).toString()));
+        postReport("order-service", null, null, null, "zhang.san",
+                report(true, 11, 0, "1002", Instant.now().minus(Duration.ofHours(30)).toString()));
+        postReport("point-service", null, null, null, "alice",
+                report(true, 4, 0, "", Instant.now().minus(Duration.ofMinutes(30)).toString()));
+
+        String recent = get("/release/operator-stats?application=order-service&sinceHours=6");
+        assertTrue(recent.contains("\"code\":\"0\""), recent);
+        assertTrue(recent.contains("\"operator\":\"zhang.san\"") && recent.contains("\"releases\":1"),
+                "6 小时内只有 2 小时前那条：" + recent);
+
+        String week = get("/release/operator-stats?application=order-service&days=7");
+        assertTrue(week.contains("\"releases\":2"), "按天看两条都在：" + week);
+
+        String both = get("/release/operator-stats?days=7&sinceHours=6");
+        assertTrue(both.contains("\"code\":\"400\""), "两个窗口同时给要拦下来：" + both);
+    }
+
+    @Test
     @DisplayName("/release/operator-stats：按人分组、成功率、没记下人的一档排最后，窗口外不算")
     void operatorStatsGroupsByOperator() {
         postReport("order-service", null, null, null, "zhang.san",

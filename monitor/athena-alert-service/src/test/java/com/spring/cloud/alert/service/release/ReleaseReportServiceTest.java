@@ -507,6 +507,42 @@ class ReleaseReportServiceTest {
         assertCode("400", () -> service.operatorStats("order service", 7));
     }
 
+    private static boolean nearHours(Instant actual, Instant before, int hours) {
+        Instant expected = before.minus(Duration.ofHours(hours));
+        return !actual.isAfter(expected.plusSeconds(5)) && !actual.isBefore(expected.minusSeconds(60));
+    }
+
+    private static boolean nearDays(Instant actual, Instant before, int days) {
+        return nearHours(actual, before, days * 24);
+    }
+
+    @Test
+    @DisplayName("按人统计按小时给窗口：24 小时就用 24 小时；0/负数当没给回落 7 天；超上限夹到 720")
+    void operatorStatsTakesHoursWindow() {
+        when(repository.countByOperator(any(), any())).thenReturn(List.of());
+
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+        Instant before = Instant.now();
+        service.operatorStats(null, null, 24);
+        service.operatorStats(null, null, 0);
+        service.operatorStats(null, null, -1);
+        service.operatorStats(null, null, 9999);
+
+        verify(repository, times(4)).countByOperator(isNull(), captor.capture());
+        List<Instant> values = captor.getAllValues();
+        assertTrue(nearHours(values.get(0), before, 24), "24 小时窗：" + values.get(0));
+        assertTrue(nearDays(values.get(1), before, 7), "0 当没给、回落 7 天：" + values.get(1));
+        assertTrue(nearDays(values.get(2), before, 7), "负数同理：" + values.get(2));
+        assertTrue(nearHours(values.get(3), before, 720), "9999 小时夹到 720（=30 天）：" + values.get(3));
+    }
+
+    @Test
+    @DisplayName("按人统计：days 与 sinceHours 同时给就 400，一次都不查库（不静默挑一个）")
+    void rejectsBothWindows() {
+        assertCode("400", () -> service.operatorStats(null, 7, 6));
+        verify(repository, never()).countByOperator(any(), any());
+    }
+
     @Test
     @DisplayName("成功率：边界值不被浮点坑到（全成 / 全败 / 一半）")
     void successRateEdges() {

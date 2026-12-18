@@ -490,6 +490,9 @@ curl -s "$BASE/release/stats?days=7" | python3 -m json.tool
 # 谁发得多、谁老红（按人聚合；operator 为 null 的那一档是「没记下人」的记录，排最后）
 curl -s "$BASE/release/operator-stats?days=7" | python3 -m json.tool
 
+# 只看最近 6 小时（sinceHours 上限 720 = 30 天；和 days 同时给会 400，别写重）
+curl -s "$BASE/release/operator-stats?sinceHours=6" | python3 -m json.tool
+
 # 表长到什么程度了：每个服务多少行、超过 90 天的多少、真删会少多少（只读，不动数据）
 curl -s "$BASE/release/retention?olderThanDays=90" | python3 -m json.tool
 
@@ -523,6 +526,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `successRate` / `lastFinishedAt`，按发布次数倒序、次数相同时按名字，没记下人的那一档（`operator` 是 `null`）
 固定排最后——「谁发得多、谁老红」不用一个人一个人查 history 自己数（见 [按人看统计](design/release-operator-stats.md)）；
 它和 `/release/stats` 共用 `days` 口径（默认 7、上限 30），两个口数字对不上就是口径分叉。
+要按小时看（值班交接「这三小时是谁在发」）用 `sinceHours`（上限 720），它和 `days` **二选一**——
+同时给 400，因为两个单位说的是同一件事，静默挑一个会让人以为自己的窗口生效了（见 [按小时看窗口](design/release-operator-stats-hours.md)）。
 `/release/versions?application=&days=` 是版本台账：按镜像聚合，每个 tag 一行给 `releases` / `failed`
 与首末次发布时间的 `firstFinishedAt` / `lastFinishedAt`、最近一次的 `lastOk` / `lastRevision`
 （revision 可直接喂 `--rolled-back-to`），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，

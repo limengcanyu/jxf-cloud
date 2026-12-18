@@ -76,9 +76,10 @@ public class ReleaseReportController {
     /** 按人看发布统计：谁发得多、谁老红（null 一档是「没记下人」的记录）。 */
     @GetMapping(path = "/release/operator-stats")
     public Result operatorStats(@RequestParam(value = "application", required = false) String application,
-                                @RequestParam(value = "days", required = false) Integer days) {
+                                @RequestParam(value = "days", required = false) Integer days,
+                                @RequestParam(value = "sinceHours", required = false) Integer sinceHours) {
         try {
-            return success(service.operatorStats(application, days));
+            return success(service.operatorStats(application, days, sinceHours));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

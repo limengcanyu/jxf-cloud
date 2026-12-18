@@ -45,6 +45,9 @@ public class ReleaseReportService {
     /** 统计窗口上限 30 天，和 /release/history 的 sinceHours 上限同一条线。 */
     static final int MAX_STATS_DAYS = 30;
 
+    /** 按小时给窗口时的上限：720 小时 = 30 天，与 {@link #MAX_STATS_DAYS} 对齐，不给两个参数留出不一致的上限。 */
+    static final int MAX_STATS_HOURS = 720;
+
     /** 清理默认看 90 天：历史与统计的窗口都封在 30 天，再往前就是纯占空间的数据。 */
     static final int DEFAULT_RETENTION_DAYS = 90;
 
@@ -361,6 +364,13 @@ public class ReleaseReportService {
     }
 
     /**
+     * 按操作人聚合（只按天给窗口）：保留给内部调用，等价于 {@code sinceHours} 传 {@code null}。
+     */
+    public List<ReleaseOperatorStatsItem> operatorStats(String application, Integer days) {
+        return operatorStats(application, days, null);
+    }
+
+    /**
      * 按操作人聚合的发布统计：每个人窗口内发了几次、红了几次、撤了几次。
      * <p>
      * 与 {@link #stats(String, Integer)} 同一个窗口口径（{@code days} 默认 7、上限 30、非正数按默认），
@@ -369,13 +379,14 @@ public class ReleaseReportService {
      *
      * @param application 为空取所有服务
      * @param days        窗口天数，默认 {@value #DEFAULT_STATS_DAYS}、上限 {@value #MAX_STATS_DAYS}
+     * @param sinceHours  按小时算窗口，上限 {@value #MAX_STATS_HOURS}；与 {@code days} 二选一，同时给 400
      */
-    public List<ReleaseOperatorStatsItem> operatorStats(String application, Integer days) {
+    public List<ReleaseOperatorStatsItem> operatorStats(String application, Integer days, Integer sinceHours) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
-        Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        Instant since = operatorSince(days, sinceHours);
         List<ReleaseOperatorCount> counts = repository.countByOperator(app, since);
         List<ReleaseOperatorStatsItem> rows = new ArrayList<>(counts.size());
         for (ReleaseOperatorCount count : counts) {
@@ -597,6 +608,25 @@ public class ReleaseReportService {
                     + " 天（这个参数直接决定删多少）：" + olderThanDays);
         }
         return Math.min(olderThanDays, MAX_RETENTION_DAYS);
+    }
+
+    /**
+     * 按人统计的窗口起点：{@code sinceHours} 与 {@code days} 二选一。
+     * <p>
+     * 两个都给就 400——它们说的是同一件事的两种单位，同时出现只会是复制粘贴残留，
+     * 静默取其一会让人以为自己设的窗口生效了（见 design/release-operator-stats-hours.md）。
+     * {@code sinceHours} 非正数当作没给，回落到 {@code days}；超过上限夹住而不是报错，
+     * 与 {@code clampDays} 手感一致。
+     */
+    static Instant operatorSince(Integer days, Integer sinceHours) {
+        Integer hours = sinceHours == null || sinceHours <= 0 ? null : sinceHours;
+        if (hours != null && days != null) {
+            throw new ReleaseReportException("400", "days 与 sinceHours 二选一：同时给不知道该按哪个窗口算");
+        }
+        if (hours != null) {
+            return Instant.now().minus(Duration.ofHours(Math.min(hours, MAX_STATS_HOURS)));
+        }
+        return Instant.now().minus(Duration.ofDays(clampDays(days)));
     }
 
     static int clampDays(Integer days) {
