@@ -334,6 +334,42 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 窗口内按操作人分组计数。{@code operator} 为 {@code NULL} 的记录会自成一组（{@code GROUP BY} 的天然行为），
+     * 这一组就是「不知道是谁发的」——不并进任何人、也不丢。
+     * <p>
+     * 排序放在 SQL 里：{@code releases} 倒序让「发得最多的人」在最上面，未记录的组固定排最后
+     * （{@code operator IS NULL} 当第二排序键，MySQL 里布尔值 0 先 1 后），名字正序只为次数相同时不抖。
+     *
+     * @param application 为空表示所有服务
+     * @param since       窗口起点（含），为空不限
+     */
+    public List<ReleaseOperatorCount> countByOperator(String application, Instant since) {
+        StringBuilder sql = new StringBuilder("SELECT operator, "
+                + "SUM(kind = ?) AS releases, SUM(kind = ? AND smoke_ok = 0) AS failed, "
+                + "SUM(kind = ?) AS rollbacks, MAX(finished_at) AS last_finished_at FROM release_record");
+        List<Object> args = new ArrayList<>(5);
+        args.add(ReleaseRecord.KIND_RELEASE);
+        args.add(ReleaseRecord.KIND_RELEASE);
+        args.add(ReleaseRecord.KIND_ROLLBACK);
+        List<String> conditions = new ArrayList<>(2);
+        if (since != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        if (!conditions.isEmpty()) {
+            sql.append(" WHERE ").append(String.join(" AND ", conditions));
+        }
+        sql.append(" GROUP BY operator ORDER BY releases DESC, operator IS NULL, operator ASC");
+        return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> new ReleaseOperatorCount(
+                rs.getString("operator"), rs.getInt("releases"), rs.getInt("failed"),
+                rs.getInt("rollbacks"), instant(rs, "last_finished_at")), args.toArray());
+    }
+
+    /**
      * 窗口内每张回滚单，配上它撤掉的那条发布的时间点——给服务层算「那版活了多久」。
      * <p>
      * 配对用相关子查询一次做完，不在服务里扫窗口明细：「跑了 30 天才撤、窗口只有 7 天」的样本，

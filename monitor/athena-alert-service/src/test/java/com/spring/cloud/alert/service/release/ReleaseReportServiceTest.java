@@ -460,6 +460,54 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("按人统计：成功率由次数算出，字段原样透传（没记下人的一组 operator 是 null）")
+    void operatorStatsCarriesSuccessRate() {
+        when(repository.countByOperator(any(), any())).thenReturn(List.of(
+                new ReleaseOperatorCount("zhang.san", 2, 1, 0, Instant.parse("2026-12-17T03:00:00Z")),
+                new ReleaseOperatorCount(null, 0, 0, 1, Instant.parse("2026-12-16T03:00:00Z"))));
+
+        List<ReleaseOperatorStatsItem> rows = service.operatorStats(null, 7);
+
+        assertEquals(2, rows.size());
+        ReleaseOperatorStatsItem first = rows.get(0);
+        assertEquals("zhang.san", first.operator());
+        assertEquals(2, first.releases());
+        assertEquals(1, first.failed());
+        assertEquals(0, first.rollbacks());
+        assertEquals(0.5d, first.successRate(), "2 次发布 1 次红 = 0.5");
+        assertEquals(Instant.parse("2026-12-17T03:00:00Z"), first.lastFinishedAt());
+        assertNull(rows.get(1).operator(), "不编「未记录」这类字符串，空就是 null");
+        assertEquals(0.0d, rows.get(1).successRate(), "一条发布都没有时成功率是 0 不是 1");
+        assertEquals(1, rows.get(1).rollbacks());
+    }
+
+    @Test
+    @DisplayName("按人统计的窗口：与 stats 同一口径（null/0/负数 7 天、超 30 夹到 30），application 照常校验")
+    void clampsOperatorStatsDays() {
+        when(repository.countByOperator(any(), any())).thenReturn(List.of());
+
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+        Instant before = Instant.now();
+        service.operatorStats(null, null);
+        service.operatorStats(null, 0);
+        service.operatorStats(null, -1);
+        service.operatorStats(null, 90);
+
+        verify(repository, times(4)).countByOperator(isNull(), captor.capture());
+        List<Instant> values = captor.getAllValues();
+        for (int i = 0; i < 3; i++) {
+            assertTrue(!values.get(i).isAfter(before.minus(Duration.ofDays(7)).plusSeconds(5))
+                            && !values.get(i).isBefore(before.minus(Duration.ofDays(7)).minusSeconds(60)),
+                    "null/0/负数都是 7 天窗：" + values.get(i));
+        }
+        assertTrue(!values.get(3).isAfter(before.minus(Duration.ofDays(30)).plusSeconds(5))
+                        && !values.get(3).isBefore(before.minus(Duration.ofDays(30)).minusSeconds(60)),
+                "超上限夹到 30 天：" + values.get(3));
+
+        assertCode("400", () -> service.operatorStats("order service", 7));
+    }
+
+    @Test
     @DisplayName("成功率：边界值不被浮点坑到（全成 / 全败 / 一半）")
     void successRateEdges() {
         assertEquals(1.0d, ReleaseReportService.successRate(4, 0));

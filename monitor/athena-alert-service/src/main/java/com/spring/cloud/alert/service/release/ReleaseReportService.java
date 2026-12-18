@@ -361,6 +361,31 @@ public class ReleaseReportService {
     }
 
     /**
+     * 按操作人聚合的发布统计：每个人窗口内发了几次、红了几次、撤了几次。
+     * <p>
+     * 与 {@link #stats(String, Integer)} 同一个窗口口径（{@code days} 默认 7、上限 30、非正数按默认），
+     * 两边的数字才对得上。{@code operator} 为 {@code null} 的那一组是「没记下人」的记录，
+     * 服务端不编造名字，交给调用方显示成「(未记录)」。
+     *
+     * @param application 为空取所有服务
+     * @param days        窗口天数，默认 {@value #DEFAULT_STATS_DAYS}、上限 {@value #MAX_STATS_DAYS}
+     */
+    public List<ReleaseOperatorStatsItem> operatorStats(String application, Integer days) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        List<ReleaseOperatorCount> counts = repository.countByOperator(app, since);
+        List<ReleaseOperatorStatsItem> rows = new ArrayList<>(counts.size());
+        for (ReleaseOperatorCount count : counts) {
+            rows.add(new ReleaseOperatorStatsItem(count.operator(), count.releases(), count.failed(),
+                    count.rollbacks(), successRate(count.releases(), count.failed()), count.lastFinishedAt()));
+        }
+        return rows;
+    }
+
+    /**
      * 「那版活了多久」：每张回滚单与它撤掉的那版发布的时间差，按服务汇总成样本数 / 平均 / 最久。
      * <p>
      * 跨窗口的配对由仓储负责（被撤的那版可能早于窗口），这里只管算。配不上「前一版」的回滚不进样本

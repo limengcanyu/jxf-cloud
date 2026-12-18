@@ -73,6 +73,17 @@ public class ReleaseReportController {
         }
     }
 
+    /** 按人看发布统计：谁发得多、谁老红（null 一档是「没记下人」的记录）。 */
+    @GetMapping(path = "/release/operator-stats")
+    public Result operatorStats(@RequestParam(value = "application", required = false) String application,
+                                @RequestParam(value = "days", required = false) Integer days) {
+        try {
+            return success(service.operatorStats(application, days));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
     /** 版本台账：每个 tag 发过几次、过没过、活了多久（按镜像聚合的 history）。 */
     @GetMapping(path = "/release/versions")
     public Result versions(@RequestParam(value = "application", required = false) String application,

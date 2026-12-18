@@ -487,6 +487,9 @@ curl -s "$BASE/release/history?application=order-service&operator=zhang.san" | p
 # 这周每个服务发版顺不顺（次数 / 失败 / 回滚 / 成功率 / 最后一条性质；days 默认 7、上限 30）
 curl -s "$BASE/release/stats?days=7" | python3 -m json.tool
 
+# 谁发得多、谁老红（按人聚合；operator 为 null 的那一档是「没记下人」的记录，排最后）
+curl -s "$BASE/release/operator-stats?days=7" | python3 -m json.tool
+
 # 表长到什么程度了：每个服务多少行、超过 90 天的多少、真删会少多少（只读，不动数据）
 curl -s "$BASE/release/retention?olderThanDays=90" | python3 -m json.tool
 
@@ -516,6 +519,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 「十分钟就被撤」是发布流程漏了检查，「跑了两周才撤」是另一种病，同一个回滚次数分得开（一位小数、
 含回滚自身耗时；配不上前一版的回滚只进 `rollbacks` 不进样本，没有样本时是 `null` 不是 `0`——
 见 [回滚存活统计](design/release-rollback-age-stats.md)）。
+`/release/operator-stats?application=&days=` 把同一个窗口按人聚合：每人 `releases` / `failed` / `rollbacks` /
+`successRate` / `lastFinishedAt`，按发布次数倒序、次数相同时按名字，没记下人的那一档（`operator` 是 `null`）
+固定排最后——「谁发得多、谁老红」不用一个人一个人查 history 自己数（见 [按人看统计](design/release-operator-stats.md)）；
+它和 `/release/stats` 共用 `days` 口径（默认 7、上限 30），两个口数字对不上就是口径分叉。
 `/release/versions?application=&days=` 是版本台账：按镜像聚合，每个 tag 一行给 `releases` / `failed`
 与首末次发布时间的 `firstFinishedAt` / `lastFinishedAt`、最近一次的 `lastOk` / `lastRevision`
 （revision 可直接喂 `--rolled-back-to`），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，

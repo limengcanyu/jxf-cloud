@@ -731,6 +731,48 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/operator-stats：按人分组、成功率、没记下人的一档排最后，窗口外不算")
+    void operatorStatsGroupsByOperator() {
+        postReport("order-service", null, null, null, "zhang.san",
+                report(true, 11, 0, "1001", Instant.now().minus(Duration.ofHours(2)).toString()));
+        postReport("order-service", null, null, null, "zhang.san",
+                report(false, 9, 2, "", Instant.now().minus(Duration.ofHours(1)).toString()));
+        postReport("order-service", null, null, null, "ci.bot",
+                report(true, 11, 0, "1002", Instant.now().minus(Duration.ofMinutes(30)).toString()));
+        // 没记下人的两条：一次发布（红）+ 一次回滚，应聚成同一档
+        postReport("order-service", report(false, 9, 2, "", Instant.now().minus(Duration.ofMinutes(20)).toString()));
+        postRollback("order-service", null, "41");
+        postReport("point-service", null, null, null, "alice",
+                report(true, 4, 0, "", Instant.now().minus(Duration.ofHours(1)).toString()));
+        // 窗口外：9 天前的发布不该进 1 天窗
+        postReport("order-service", null, null, null, "zhang.san",
+                report(true, 11, 0, "9001", Instant.now().minus(Duration.ofDays(9)).toString()));
+
+        String stats = get("/release/operator-stats?days=1");
+        assertTrue(stats.contains("\"code\":\"0\""), stats);
+        assertEquals(4, occurrences(stats, "\"releases\":"), "三个人各一档 + 没记下人的一档：" + stats);
+        assertTrue(stats.indexOf("zhang.san") < stats.indexOf("alice"), "发得多的在前（不传 application 取所有服务）：" + stats);
+        assertTrue(stats.indexOf("alice") < stats.indexOf("ci.bot"), "同样 1 次按名字排：" + stats);
+        assertTrue(stats.indexOf("ci.bot") < stats.indexOf("\"operator\":null"),
+                "同样 1 次时，没记下人的一档排最后：" + stats);
+
+        String zhang = stats.substring(stats.indexOf("zhang.san"));
+        assertTrue(zhang.contains("\"releases\":2"), "9 天前那次不算：" + zhang);
+        assertTrue(zhang.contains("\"failed\":1") && zhang.contains("\"successRate\":0.5"), zhang);
+
+        String unknown = stats.substring(stats.indexOf("\"operator\":null"));
+        assertTrue(unknown.contains("\"releases\":1"), unknown);
+        assertTrue(unknown.contains("\"failed\":1") && unknown.contains("\"rollbacks\":1"),
+                "没记下人的发布与回滚聚在同一档：" + unknown);
+
+        String only = get("/release/operator-stats?application=point-service&days=1");
+        assertEquals(1, occurrences(only, "\"operator\":"), only);
+        assertTrue(only.contains("\"operator\":\"alice\"") && only.contains("\"successRate\":1.0"), only);
+
+        assertTrue(get("/release/operator-stats?application=order service").contains("\"code\":\"400\""));
+    }
+
+    @Test
     @DisplayName("留存视图与清理：预演不动库，confirm=true 只删超期行，每个服务的最新一条钉住不删")
     void retentionAndCleanup() {
         Instant fresh = Instant.now().minus(Duration.ofHours(1));
