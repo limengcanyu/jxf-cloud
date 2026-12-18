@@ -180,6 +180,20 @@ public class ReleaseReportRepository {
     }
 
     /**
+     * 全量发布序列（只给 {@code application} / {@code revision} / {@code image_tag}），按服务和 id 升序——
+     * 服务层拿它给每个版本编位次，算回滚跨了几个版本。
+     * <p>
+     * 不按窗口过滤：跨度的坐标是「这个服务历史上发过什么」，只取窗口内的记录会把位次整体压扁。
+     * 记录量级是「每次发布一行」，一次全表的代价远小于让调用方自己拼序列。
+     */
+    public List<ReleaseVersionEntry> findReleaseSequence() {
+        return jdbcTemplate.query("SELECT application, revision, image_tag FROM release_record"
+                        + " WHERE kind = ? ORDER BY application, id",
+                (rs, rowNum) -> new ReleaseVersionEntry(rs.getString("application"), rs.getString("revision"),
+                        rs.getString("image_tag")), ReleaseRecord.KIND_RELEASE);
+    }
+
+    /**
      * 这张回滚单撤掉的是哪一版：同服务、入库顺序上最近的一条发布。
      *
      * @param application 回滚记录所属服务
@@ -210,20 +224,24 @@ public class ReleaseReportRepository {
     public List<ReleaseRollbackTarget> findRollbackTargets(String application, Instant since) {
         List<String> conditions = new ArrayList<>(3);
         List<Object> args = new ArrayList<>(3);
-        conditions.add("kind = ?");
+        conditions.add("r.kind = ?");
         args.add(ReleaseRecord.KIND_ROLLBACK);
         if (since != null) {
-            conditions.add("finished_at >= ?");
+            conditions.add("r.finished_at >= ?");
             args.add(timestamp(since));
         }
         if (application != null) {
-            conditions.add("application = ?");
+            conditions.add("r.application = ?");
             args.add(application);
         }
-        String sql = "SELECT application, finished_at, report_json FROM release_record WHERE "
-                + String.join(" AND ", conditions) + " ORDER BY application, id";
+        String sql = "SELECT r.application, r.finished_at, r.report_json, p.revision AS from_revision,"
+                + " p.image_tag AS from_image FROM release_record r"
+                + " LEFT JOIN release_record p ON p.id = (SELECT MAX(x.id) FROM release_record x"
+                + " WHERE x.application = r.application AND x.kind = 'release' AND x.id < r.id)"
+                + " WHERE " + String.join(" AND ", conditions) + " ORDER BY r.application, r.id";
         return jdbcTemplate.query(sql, (rs, rowNum) -> new ReleaseRollbackTarget(rs.getString("application"),
-                rolledBackTo(rs.getString("report_json")), instant(rs, "finished_at")), args.toArray());
+                rolledBackTo(rs.getString("report_json")), instant(rs, "finished_at"),
+                rs.getString("from_revision"), rs.getString("from_image")), args.toArray());
     }
 
     public boolean hasReleaseWithVersion(String application, String version) {

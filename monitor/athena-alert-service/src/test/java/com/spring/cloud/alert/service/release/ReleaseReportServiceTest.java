@@ -474,9 +474,9 @@ class ReleaseReportServiceTest {
     @DisplayName("回滚目标核对率：命中的算 known、查不到的算 unknown、没填的单子只进 rollbacks")
     void rollbackTargetsCountsHitAndMiss() {
         when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
-                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T06:00:00Z")),
-                new ReleaseRollbackTarget("order-service", "41", Instant.parse("2026-12-17T07:00:00Z")),
-                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T08:00:00Z"))));
+                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T06:00:00Z"), null, null),
+                new ReleaseRollbackTarget("order-service", "41", Instant.parse("2026-12-17T07:00:00Z"), null, null),
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T08:00:00Z"), null, null)));
         when(repository.hasReleaseWithVersion("order-service", "7")).thenReturn(true);
         when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(false);
 
@@ -498,8 +498,8 @@ class ReleaseReportServiceTest {
     @DisplayName("同一个目标版本被回滚两次：只查一次库（去重后按版本核对）")
     void rollbackTargetsQueriesEachVersionOnce() {
         when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
-                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T06:00:00Z")),
-                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T07:00:00Z"))));
+                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T06:00:00Z"), null, null),
+                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T07:00:00Z"), null, null)));
         when(repository.hasReleaseWithVersion("order-service", "7")).thenReturn(true);
 
         ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
@@ -514,7 +514,7 @@ class ReleaseReportServiceTest {
     @DisplayName("一张单子都没填目标：核对数是 0、命中率是 null（不是 0，0 是「全没命中」）")
     void rollbackTargetsWithoutTargetHasNoRate() {
         when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
-                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T06:00:00Z"))));
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T06:00:00Z"), null, null)));
 
         ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
 
@@ -531,9 +531,9 @@ class ReleaseReportServiceTest {
     @DisplayName("核对率按「查不到的次数」倒序：最不可信的服务排最前，相等时按名字")
     void rollbackTargetsSortsByUnknown() {
         when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
-                new ReleaseRollbackTarget("a-good", "7", Instant.parse("2026-12-17T06:00:00Z")),
-                new ReleaseRollbackTarget("b-worse", "91", Instant.parse("2026-12-17T07:00:00Z")),
-                new ReleaseRollbackTarget("b-worse", "92", Instant.parse("2026-12-17T07:30:00Z"))));
+                new ReleaseRollbackTarget("a-good", "7", Instant.parse("2026-12-17T06:00:00Z"), null, null),
+                new ReleaseRollbackTarget("b-worse", "91", Instant.parse("2026-12-17T07:00:00Z"), null, null),
+                new ReleaseRollbackTarget("b-worse", "92", Instant.parse("2026-12-17T07:30:00Z"), null, null)));
         when(repository.hasReleaseWithVersion("a-good", "7")).thenReturn(true);
 
         List<ReleaseRollbackTargetStatsItem> rows = service.rollbackTargets(null, 7);
@@ -543,6 +543,77 @@ class ReleaseReportServiceTest {
         assertEquals(2, rows.get(0).unknown());
         assertEquals(0.0d, rows.get(0).hitRate(), "一次都没命中是 0");
         assertEquals("a-good", rows.get(1).application());
+    }
+
+    @Test
+    @DisplayName("回滚跨度：从第 4 版撤到第 2 版是 2，撤到第 3 版是 1，取窗口内最大的那次")
+    void rollbackTargetsCarriesMaxHops() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "61", "registry/athena/order:1.0.0"),
+                new ReleaseVersionEntry("order-service", "62", "registry/athena/order:1.1.0"),
+                new ReleaseVersionEntry("order-service", "63", "registry/athena/order:1.2.0"),
+                new ReleaseVersionEntry("order-service", "64", "registry/athena/order:1.3.0")));
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "62", Instant.parse("2026-12-17T06:00:00Z"),
+                        "64", "registry/athena/order:1.3.0"),
+                new ReleaseRollbackTarget("order-service", "63", Instant.parse("2026-12-17T07:00:00Z"),
+                        "64", null)));
+        when(repository.hasReleaseWithVersion(any(), any())).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(2, row.maxHops(), "64 撤到 62 跳过一版 63，跨度是 2；取最大而不是最后一次");
+    }
+
+    @Test
+    @DisplayName("回滚跨度：滚回一个没发过的版本、或没填目标，都算不出来（null 而不是 0）")
+    void rollbackTargetsHopsNullWhenUnknown() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "64", "registry/athena/order:1.3.0")));
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "99", Instant.parse("2026-12-17T06:00:00Z"),
+                        "64", null),
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T07:00:00Z"),
+                        "64", null)));
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertNull(row.maxHops(), "两端对不上就没有跨度；0 是「原地回滚同一版」的意思");
+    }
+
+    @Test
+    @DisplayName("回滚跨度按版本位次算：同一版发了两次只占一个位次，不是按发布条数")
+    void rollbackTargetsHopsCountsVersionsNotPublishes() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "61", "registry/athena/order:1.0.0"),
+                new ReleaseVersionEntry("order-service", "62", "registry/athena/order:1.1.0"),
+                new ReleaseVersionEntry("order-service", "62", "registry/athena/order:1.1.0"),
+                new ReleaseVersionEntry("order-service", "63", "registry/athena/order:1.2.0")));
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "61", Instant.parse("2026-12-17T06:00:00Z"),
+                        "63", null)));
+        when(repository.hasReleaseWithVersion(any(), any())).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(2, row.maxHops(), "序列是 61/62/63 三个版本（62 发了两次仍是一版），63 撤到 61 是 2");
+    }
+
+    @Test
+    @DisplayName("回滚跨度：撤掉的那版按镜像 tag 也能认出来（老记录没有 revision）")
+    void rollbackTargetsHopsFallsBackToImageTag() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", null, "registry/athena/order:1.0.0"),
+                new ReleaseVersionEntry("order-service", null, "registry/athena/order:1.1.0"),
+                new ReleaseVersionEntry("order-service", null, "registry/athena/order:1.2.0")));
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "registry/athena/order:1.0.0",
+                        Instant.parse("2026-12-17T06:00:00Z"), null, "registry/athena/order:1.2.0")));
+        when(repository.hasReleaseWithVersion(any(), any())).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(2, row.maxHops(), "两列都只有镜像时按 tag 认位次");
     }
 
     @Test

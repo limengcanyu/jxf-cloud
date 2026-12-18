@@ -14,8 +14,11 @@ import java.time.Instant;
  * @param unknown       核对不通过：查不到（告警 {@code AthenaReleaseRollbackUnknownVersion} 点亮的那些）
  * @param hitRate       {@code known / checked}，两位小数；{@code checked=0} 时为 {@code null}
  *                      ——0 会被读成「一次都没命中」，那是相反的意思
+ * @param maxHops       窗口内最大一次回滚跳过的版本数（按发布序列的位次差）；一次都算不出来时为 {@code null}
+ *                      ——0 是「原地回滚同一版」的意思，与算不出来不同
  * @param lastUnknownAt 最近一次核对不通过的回滚收尾时间；没有则 {@code null}
  */
 public record ReleaseRollbackTargetStatsItem(String application, int rollbacks, int checked, int known,
-                                             int unknown, Double hitRate, Instant lastUnknownAt) {
+                                             int unknown, Double hitRate, Integer maxHops,
+                                             Instant lastUnknownAt) {
 }

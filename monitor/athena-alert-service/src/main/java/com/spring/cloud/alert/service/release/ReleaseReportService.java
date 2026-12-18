@@ -445,6 +445,7 @@ public class ReleaseReportService {
         private int checked;
         private int known;
         private int unknown;
+        private Integer maxHops;
         private Instant lastUnknownAt;
     }
 
@@ -494,6 +495,7 @@ public class ReleaseReportService {
             requireApplication(app);
         }
         Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        Map<String, Map<String, Integer>> positions = versionPositions(repository.findReleaseSequence());
         Map<String, TargetTally> tallies = new LinkedHashMap<>();
         Map<String, Boolean> known = new HashMap<>();
         for (ReleaseRollbackTarget run : repository.findRollbackTargets(app, since)) {
@@ -513,12 +515,18 @@ public class ReleaseReportService {
                     tally.lastUnknownAt = run.rolledBackAt();
                 }
             }
+            Integer hops = hops(positions.get(run.application()), run.fromRevision(), run.fromImageTag(),
+                    run.rolledBackTo());
+            if (hops != null && (tally.maxHops == null || hops > tally.maxHops)) {
+                tally.maxHops = hops;
+            }
         }
         List<ReleaseRollbackTargetStatsItem> rows = new ArrayList<>(tallies.size());
         for (Map.Entry<String, TargetTally> entry : tallies.entrySet()) {
             TargetTally tally = entry.getValue();
             rows.add(new ReleaseRollbackTargetStatsItem(entry.getKey(), tally.rollbacks, tally.checked,
-                    tally.known, tally.unknown, hitRate(tally.checked, tally.known), tally.lastUnknownAt));
+                    tally.known, tally.unknown, hitRate(tally.checked, tally.known), tally.maxHops,
+                    tally.lastUnknownAt));
         }
         rows.sort(Comparator.comparingInt(ReleaseRollbackTargetStatsItem::unknown).reversed()
                 .thenComparing(ReleaseRollbackTargetStatsItem::application));
@@ -700,6 +708,53 @@ public class ReleaseReportService {
             return 0.0d;
         }
         return Math.round((releases - failed) * 100.0d / releases) / 100.0d;
+    }
+
+    /**
+     * 给每个服务的版本编位次：同一个版本只占一个号（{@code revision} 相同即同一版，没有 {@code revision}
+     * 的老记录按 {@code image_tag} 认），{@code revision} 与 {@code image_tag} 两个写法都指向同一个位次。
+     * <p>
+     * 用「位次」而不是「发布条数」：同一镜像发了三次只算一版，否则「同一版折腾三次」会被算成
+     * 「跳过两个版本」——那是 {@code reboots} 该管的事。
+     */
+    static Map<String, Map<String, Integer>> versionPositions(List<ReleaseVersionEntry> sequence) {
+        Map<String, Map<String, Integer>> positions = new HashMap<>();
+        Map<String, Integer> seen = new HashMap<>();
+        for (ReleaseVersionEntry entry : sequence) {
+            Map<String, Integer> byApp = positions.computeIfAbsent(entry.application(), key -> new HashMap<>());
+            String identity = entry.revision() != null ? "r:" + entry.revision() : "t:" + entry.imageTag();
+            Integer pos = byApp.get(identity);
+            if (pos == null) {
+                pos = seen.merge(entry.application(), 1, Integer::sum) - 1;
+                byApp.put(identity, pos);
+            }
+            if (entry.revision() != null) {
+                byApp.putIfAbsent("r:" + entry.revision(), pos);
+            }
+            if (entry.imageTag() != null) {
+                byApp.putIfAbsent("t:" + entry.imageTag(), pos);
+            }
+        }
+        return positions;
+    }
+
+    /** 一次回滚跳过了几个版本：两端都认得出才有值，任一端缺失就是 {@code null}（算不出来不是 0）。 */
+    static Integer hops(Map<String, Integer> byApp, String fromRevision, String fromImage, String to) {
+        if (byApp == null || to == null) {
+            return null;
+        }
+        Integer from = fromRevision == null ? null : byApp.get("r:" + fromRevision);
+        if (from == null && fromImage != null) {
+            from = byApp.get("t:" + fromImage);
+        }
+        Integer target = byApp.get("r:" + to);
+        if (target == null) {
+            target = byApp.get("t:" + to);
+        }
+        if (from == null || target == null) {
+            return null;
+        }
+        return Math.abs(from - target);
     }
 
     /** 核对命中率；没有核对过就是 {@code null}（0 会被读成「一次都没命中」，意思相反）。 */

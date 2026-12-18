@@ -493,7 +493,7 @@ curl -s "$BASE/release/operator-stats?days=7" | python3 -m json.tool
 # 只看最近 6 小时（sinceHours 上限 720 = 30 天；和 days 同时给会 400，别写重）
 curl -s "$BASE/release/operator-stats?sinceHours=6" | python3 -m json.tool
 
-# 回滚是不是都滚回了发过的版本（命中 / 查不到 / 没填目标分开数；hitRate 为 null 表示一张都没核对）
+# 回滚是不是都滚回了发过的版本（命中 / 查不到 / 没填目标分开数；hitRate 为 null 表示一张都没核对；maxHops 是最大回滚跨度）
 curl -s "$BASE/release/rollback-targets?days=7" | python3 -m json.tool
 
 # 表长到什么程度了：每个服务多少行、超过 90 天的多少、真删会少多少（只读，不动数据）
@@ -541,6 +541,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 最不可信的服务排最前（见 [回滚目标核对率](design/release-rollback-target-check.md)）。
 它和 `AthenaReleaseRollbackUnknownVersion` 用的是**同一个核对函数**，读数与告警不会分叉；`rollbacks - checked`
 就是没填 `rolledBackTo`、根本无法核对的单子数——那个数大，说明补传回滚单的习惯还没落下来。
+每行还有一个 `maxHops`：窗口内**最大**一次回滚跳过了几个版本（按该服务发布序列的位次差，同一版重发只算一版）——
+`1` 是正常退一版，`3` 说明有过连退三版：中间的迁移、配置变更还留在环境里，复盘时该问一句「为什么不一版一版退」。
+滚回一个从没发过的版本、或没填目标时算不出来，是 `null` 不是 `0`（0 是「原地回滚同一版」）
+（见 [回滚跨度](design/release-rollback-span.md)）。
 `/release/history` 的每一行都带 `id`，`/release/record?id=` 按它取回**这一条**的整份 `reportJson`
 （手上只有冒烟输出的请求号时用 `?requestNo=<请求号>`，两个坐标**二选一**：同时给 400——两处各命中一行时
 按谁都是猜；同一 `requestNo` 补传过多次则取最近入库那份）

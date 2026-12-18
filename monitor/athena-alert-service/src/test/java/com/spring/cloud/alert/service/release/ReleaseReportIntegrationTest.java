@@ -681,6 +681,29 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("回滚跨度：连发四版后滚回第二版，maxHops 是 2；滚到没发过的版本算不出跨度")
+    void rollbackSpansAcrossVersions() {
+        String[] revisions = {"61", "62", "63", "64"};
+        String[] images = {"registry/athena/span:1.0.0", "registry/athena/span:1.1.0",
+                "registry/athena/span:1.2.0", "registry/athena/span:1.3.0"};
+        for (int i = 0; i < revisions.length; i++) {
+            postReport("span-service", null, images[i], revisions[i],
+                    report(true, 11, 0, "500" + i, Instant.now().minus(Duration.ofHours(4 - i)).toString()));
+        }
+        postRollback("span-service", null, "62");
+
+        postReport("no-span-service", null, "registry/athena/no-span:1.0.0", "7",
+                report(true, 11, 0, "5101", Instant.now().minus(Duration.ofHours(1)).toString()));
+        postRollback("no-span-service", null, "99");
+
+        String json = get("/release/rollback-targets?days=7");
+        assertTrue(rowOf(json, "span-service").contains("\"maxHops\":2"),
+                "64 撤到 62 跳过了 63：" + rowOf(json, "span-service"));
+        assertTrue(rowOf(json, "no-span-service").contains("\"maxHops\":null"),
+                "99 没发过，算不出跨度：" + rowOf(json, "no-span-service"));
+    }
+
+    @Test
     @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
     void statsCarriesRollbackGaps() {
         postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));
