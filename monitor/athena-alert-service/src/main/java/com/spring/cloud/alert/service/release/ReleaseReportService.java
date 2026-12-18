@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -438,6 +439,15 @@ public class ReleaseReportService {
      * 一个服务的回滚存活统计。{@code EMPTY} 表示「这次窗口内没有可算的样本」，
      * 此时平均值与最大值必须是 {@code null}：写成 0 会被读成「一发布就被撤」，意思正好相反。
      */
+    /** 核对率的累加器：一张张回滚单往上加，最后换成不可变的 item。 */
+    private static final class TargetTally {
+        private int rollbacks;
+        private int checked;
+        private int known;
+        private int unknown;
+        private Instant lastUnknownAt;
+    }
+
     record RollbackGaps(int samples, Double avgMinutes, Double maxMinutes) {
 
         static final RollbackGaps EMPTY = new RollbackGaps(0, null, null);
@@ -467,6 +477,52 @@ public class ReleaseReportService {
             lastImage = run.imageTag();
         }
         return counts;
+    }
+
+    /**
+     * 回滚目标核对率：窗口内每个服务的回滚单里，有多少滚到了发布台账里查不到的版本。
+     * <p>
+     * 判定复用 {@link ReleaseReportRepository#hasReleaseWithVersion}——与告警
+     * {@code AthenaReleaseRollbackUnknownVersion} 是同一个函数。两个口如果各写一套 SQL，
+     * 迟早出现「这里 100% 命中、告警却在响」，查的人先怀疑数据。
+     *
+     * @param days 窗口天数，默认 {@value #DEFAULT_STATS_DAYS}、上限 {@value #MAX_STATS_DAYS}
+     */
+    public List<ReleaseRollbackTargetStatsItem> rollbackTargets(String application, Integer days) {
+        String app = trim(application);
+        if (app != null) {
+            requireApplication(app);
+        }
+        Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        Map<String, TargetTally> tallies = new LinkedHashMap<>();
+        Map<String, Boolean> known = new HashMap<>();
+        for (ReleaseRollbackTarget run : repository.findRollbackTargets(app, since)) {
+            TargetTally tally = tallies.computeIfAbsent(run.application(), key -> new TargetTally());
+            tally.rollbacks++;
+            if (run.rolledBackTo() == null) {
+                continue;
+            }
+            tally.checked++;
+            boolean hit = known.computeIfAbsent(run.application() + '\u0000' + run.rolledBackTo(),
+                    key -> repository.hasReleaseWithVersion(run.application(), run.rolledBackTo()));
+            if (hit) {
+                tally.known++;
+            } else {
+                tally.unknown++;
+                if (tally.lastUnknownAt == null || run.rolledBackAt().isAfter(tally.lastUnknownAt)) {
+                    tally.lastUnknownAt = run.rolledBackAt();
+                }
+            }
+        }
+        List<ReleaseRollbackTargetStatsItem> rows = new ArrayList<>(tallies.size());
+        for (Map.Entry<String, TargetTally> entry : tallies.entrySet()) {
+            TargetTally tally = entry.getValue();
+            rows.add(new ReleaseRollbackTargetStatsItem(entry.getKey(), tally.rollbacks, tally.checked,
+                    tally.known, tally.unknown, hitRate(tally.checked, tally.known), tally.lastUnknownAt));
+        }
+        rows.sort(Comparator.comparingInt(ReleaseRollbackTargetStatsItem::unknown).reversed()
+                .thenComparing(ReleaseRollbackTargetStatsItem::application));
+        return rows;
     }
 
     /**
@@ -644,6 +700,14 @@ public class ReleaseReportService {
             return 0.0d;
         }
         return Math.round((releases - failed) * 100.0d / releases) / 100.0d;
+    }
+
+    /** 核对命中率；没有核对过就是 {@code null}（0 会被读成「一次都没命中」，意思相反）。 */
+    static Double hitRate(int checked, int known) {
+        if (checked <= 0) {
+            return null;
+        }
+        return Math.round(known * 100.0d / checked) / 100.0d;
     }
 
     static int clamp(Integer limit) {

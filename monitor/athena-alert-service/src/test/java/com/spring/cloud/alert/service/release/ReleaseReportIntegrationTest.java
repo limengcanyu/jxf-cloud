@@ -33,6 +33,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -647,6 +648,39 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("回滚目标核对率：命中/查不到/没填三种单子分开数，查不到多的服务排前面")
+    void rollbackTargetsCountHitMissAndUnchecked() {
+        postReport("target-check-service", null, "registry/athena/target-check:1.4.0", "7",
+                report(true, 11, 0, "4001", Instant.now().minus(Duration.ofHours(2)).toString()));
+        postRollback("target-check-service", null, "7");
+        postRollback("target-check-service", null, "41");
+        postRollback("target-check-service", null, null);
+
+        postRollback("miss-only-service", null, "91");
+        postRollback("miss-only-service", null, "92");
+
+        postRollback("unchecked-only-service", null, null);
+
+        String json = get("/release/rollback-targets?days=7");
+        String hit = rowOf(json, "target-check-service");
+        assertTrue(hit.contains("\"rollbacks\":3"), hit);
+        assertTrue(hit.contains("\"checked\":2"), hit);
+        assertTrue(hit.contains("\"known\":1"), "revision 7 发过，那次算命中：" + hit);
+        assertTrue(hit.contains("\"unknown\":1"), "41 没发过，那次算查不到：" + hit);
+        assertTrue(hit.contains("\"hitRate\":0.5"), hit);
+        assertFalse(hit.contains("\"lastUnknownAt\":null"), "查不到的那次要留下时间：" + hit);
+
+        String unchecked = rowOf(json, "unchecked-only-service");
+        assertTrue(unchecked.contains("\"checked\":0"), unchecked);
+        assertTrue(unchecked.contains("\"hitRate\":null"), "没核对过就没有命中率：" + unchecked);
+
+        assertTrue(json.indexOf("miss-only-service") < json.indexOf("target-check-service"),
+                "查不到两次的排最前：" + json);
+        assertTrue(json.indexOf("target-check-service") < json.indexOf("unchecked-only-service"),
+                "核对通过的排在没核对的之前：" + json);
+    }
+
+    @Test
     @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
     void statsCarriesRollbackGaps() {
         postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));
@@ -991,6 +1025,14 @@ class ReleaseReportIntegrationTest {
 
     private String getLast(String application) {
         return get("/release/last?application=" + application);
+    }
+
+    /** 从数组 JSON 里切出某个服务那一行：断字段不用整套反序列化。 */
+    private static String rowOf(String json, String application) {
+        int start = json.indexOf("{\"application\":\"" + application + "\"");
+        assertTrue(start >= 0, "没有 " + application + " 这一行：" + json);
+        int end = json.indexOf("{\"application\"", start + 1);
+        return end < 0 ? json.substring(start) : json.substring(start, end);
     }
 
     private String get(String path) {

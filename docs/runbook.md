@@ -493,6 +493,9 @@ curl -s "$BASE/release/operator-stats?days=7" | python3 -m json.tool
 # 只看最近 6 小时（sinceHours 上限 720 = 30 天；和 days 同时给会 400，别写重）
 curl -s "$BASE/release/operator-stats?sinceHours=6" | python3 -m json.tool
 
+# 回滚是不是都滚回了发过的版本（命中 / 查不到 / 没填目标分开数；hitRate 为 null 表示一张都没核对）
+curl -s "$BASE/release/rollback-targets?days=7" | python3 -m json.tool
+
 # 表长到什么程度了：每个服务多少行、超过 90 天的多少、真删会少多少（只读，不动数据）
 curl -s "$BASE/release/retention?olderThanDays=90" | python3 -m json.tool
 
@@ -532,6 +535,12 @@ curl -s -X POST -H 'Content-Type: application/json' \
 与首末次发布时间的 `firstFinishedAt` / `lastFinishedAt`、最近一次的 `lastOk` / `lastRevision`
 （revision 可直接喂 `--rolled-back-to`），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，
 还是同一版折腾了 6 次」一眼看出来（见 [发布版本台账](design/release-version-ledger.md)）。
+`/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
+`checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（滚到了台账里查不到的版本）/ `hitRate`
+（`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt`，按 `unknown` 倒序、查不到次数相同按名字，
+最不可信的服务排最前（见 [回滚目标核对率](design/release-rollback-target-check.md)）。
+它和 `AthenaReleaseRollbackUnknownVersion` 用的是**同一个核对函数**，读数与告警不会分叉；`rollbacks - checked`
+就是没填 `rolledBackTo`、根本无法核对的单子数——那个数大，说明补传回滚单的习惯还没落下来。
 `/release/history` 的每一行都带 `id`，`/release/record?id=` 按它取回**这一条**的整份 `reportJson`
 （手上只有冒烟输出的请求号时用 `?requestNo=<请求号>`，两个坐标**二选一**：同时给 400——两处各命中一行时
 按谁都是猜；同一 `requestNo` 补传过多次则取最近入库那份）

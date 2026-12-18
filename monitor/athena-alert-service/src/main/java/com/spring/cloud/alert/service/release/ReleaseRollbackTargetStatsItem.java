@@ -1,0 +1,21 @@
+package com.spring.cloud.alert.service.release;
+
+import java.time.Instant;
+
+/**
+ * 回滚目标核对率的一行：这个服务窗口内撤了几次、几次滚到了台账里查不到的版本。
+ * <p>
+ * 「核对」= 回滚单填了 {@code rolledBackTo} 并且反查过发布台账；没填的单子只进 {@code rollbacks}
+ * 不进 {@code checked}——无从核对不该算命中，也不该算不命中。
+ *
+ * @param rollbacks     窗口内回滚单数（{@code kind=rollback}），含没填目标的
+ * @param checked       其中填了目标、真的核对过的
+ * @param known         核对通过：目标版本在发布台账里查得到
+ * @param unknown       核对不通过：查不到（告警 {@code AthenaReleaseRollbackUnknownVersion} 点亮的那些）
+ * @param hitRate       {@code known / checked}，两位小数；{@code checked=0} 时为 {@code null}
+ *                      ——0 会被读成「一次都没命中」，那是相反的意思
+ * @param lastUnknownAt 最近一次核对不通过的回滚收尾时间；没有则 {@code null}
+ */
+public record ReleaseRollbackTargetStatsItem(String application, int rollbacks, int checked, int known,
+                                             int unknown, Double hitRate, Instant lastUnknownAt) {
+}

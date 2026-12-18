@@ -471,6 +471,105 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("回滚目标核对率：命中的算 known、查不到的算 unknown、没填的单子只进 rollbacks")
+    void rollbackTargetsCountsHitAndMiss() {
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T06:00:00Z")),
+                new ReleaseRollbackTarget("order-service", "41", Instant.parse("2026-12-17T07:00:00Z")),
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T08:00:00Z"))));
+        when(repository.hasReleaseWithVersion("order-service", "7")).thenReturn(true);
+        when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(false);
+
+        List<ReleaseRollbackTargetStatsItem> rows = service.rollbackTargets(null, 7);
+
+        assertEquals(1, rows.size());
+        ReleaseRollbackTargetStatsItem row = rows.get(0);
+        assertEquals("order-service", row.application());
+        assertEquals(3, row.rollbacks(), "没填目标的单子也是撤过一次，算进 rollbacks");
+        assertEquals(2, row.checked(), "只有填了目标的两次真的核对过");
+        assertEquals(1, row.known());
+        assertEquals(1, row.unknown());
+        assertEquals(0.5d, row.hitRate(), "核对两次命中一次 = 0.5");
+        assertEquals(Instant.parse("2026-12-17T07:00:00Z"), row.lastUnknownAt(),
+                "最近一次查不到是 07:00 那张（08:00 那张没填，不算）");
+    }
+
+    @Test
+    @DisplayName("同一个目标版本被回滚两次：只查一次库（去重后按版本核对）")
+    void rollbackTargetsQueriesEachVersionOnce() {
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T06:00:00Z")),
+                new ReleaseRollbackTarget("order-service", "7", Instant.parse("2026-12-17T07:00:00Z"))));
+        when(repository.hasReleaseWithVersion("order-service", "7")).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(2, row.checked());
+        assertEquals(2, row.known());
+        assertEquals(1.0d, row.hitRate());
+        verify(repository, times(1)).hasReleaseWithVersion("order-service", "7");
+    }
+
+    @Test
+    @DisplayName("一张单子都没填目标：核对数是 0、命中率是 null（不是 0，0 是「全没命中」）")
+    void rollbackTargetsWithoutTargetHasNoRate() {
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T06:00:00Z"))));
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(1, row.rollbacks());
+        assertEquals(0, row.checked());
+        assertEquals(0, row.known());
+        assertEquals(0, row.unknown());
+        assertNull(row.hitRate(), "没有核对过就没有命中率");
+        assertNull(row.lastUnknownAt());
+        verify(repository, never()).hasReleaseWithVersion(any(), any());
+    }
+
+    @Test
+    @DisplayName("核对率按「查不到的次数」倒序：最不可信的服务排最前，相等时按名字")
+    void rollbackTargetsSortsByUnknown() {
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("a-good", "7", Instant.parse("2026-12-17T06:00:00Z")),
+                new ReleaseRollbackTarget("b-worse", "91", Instant.parse("2026-12-17T07:00:00Z")),
+                new ReleaseRollbackTarget("b-worse", "92", Instant.parse("2026-12-17T07:30:00Z"))));
+        when(repository.hasReleaseWithVersion("a-good", "7")).thenReturn(true);
+
+        List<ReleaseRollbackTargetStatsItem> rows = service.rollbackTargets(null, 7);
+
+        assertEquals(2, rows.size());
+        assertEquals("b-worse", rows.get(0).application(), "两次查不到的排前面");
+        assertEquals(2, rows.get(0).unknown());
+        assertEquals(0.0d, rows.get(0).hitRate(), "一次都没命中是 0");
+        assertEquals("a-good", rows.get(1).application());
+    }
+
+    @Test
+    @DisplayName("核对率的窗口：null/0/负数按 7 天、超上限夹到 30 天；application 照常校验且先拦后查")
+    void clampsRollbackTargetsDays() {
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of());
+
+        ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
+        Instant before = Instant.now();
+        service.rollbackTargets(null, null);
+        service.rollbackTargets(null, -3);
+        service.rollbackTargets(null, 90);
+
+        verify(repository, times(3)).findRollbackTargets(isNull(), captor.capture());
+        List<Instant> values = captor.getAllValues();
+        for (int i = 0; i < 2; i++) {
+            assertTrue(!values.get(i).isAfter(before.minus(Duration.ofDays(7)).plusSeconds(5)),
+                    "null/负数都是 7 天窗：" + values.get(i));
+        }
+        assertTrue(!values.get(2).isAfter(before.minus(Duration.ofDays(30)).plusSeconds(5)),
+                "超上限夹到 30 天：" + values.get(2));
+
+        assertCode("400", () -> service.rollbackTargets("order service", 7));
+        verify(repository, times(3)).findRollbackTargets(any(), any());
+    }
+
+    @Test
     @DisplayName("按人统计：成功率由次数算出，字段原样透传（没记下人的一组 operator 是 null）")
     void operatorStatsCarriesSuccessRate() {
         when(repository.countByOperator(any(), any())).thenReturn(List.of(

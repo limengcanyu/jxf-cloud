@@ -202,6 +202,30 @@ public class ReleaseReportRepository {
      * 加这两列之前的老发布是 {@code NULL}，匹配不上（过渡期的误报面见
      * design/release-rollback-unknown-version.md）。
      */
+    /**
+     * 窗口内的回滚单，连同它填的目标版本（从 {@code report_json} 里取，那一列没有单独建列）。
+     * <p>
+     * 只挑回滚单，按 id 升序——调用方要去重后再核对，顺序稳定才谈得上「同一版只查一次」。
+     */
+    public List<ReleaseRollbackTarget> findRollbackTargets(String application, Instant since) {
+        List<String> conditions = new ArrayList<>(3);
+        List<Object> args = new ArrayList<>(3);
+        conditions.add("kind = ?");
+        args.add(ReleaseRecord.KIND_ROLLBACK);
+        if (since != null) {
+            conditions.add("finished_at >= ?");
+            args.add(timestamp(since));
+        }
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        String sql = "SELECT application, finished_at, report_json FROM release_record WHERE "
+                + String.join(" AND ", conditions) + " ORDER BY application, id";
+        return jdbcTemplate.query(sql, (rs, rowNum) -> new ReleaseRollbackTarget(rs.getString("application"),
+                rolledBackTo(rs.getString("report_json")), instant(rs, "finished_at")), args.toArray());
+    }
+
     public boolean hasReleaseWithVersion(String application, String version) {
         List<Boolean> rows = jdbcTemplate.query(
                 "SELECT 1 FROM release_record WHERE application = ? AND kind = ? "

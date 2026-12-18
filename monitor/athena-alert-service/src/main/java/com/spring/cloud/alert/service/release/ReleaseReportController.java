@@ -8,7 +8,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * 发布记录九个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
+ * 发布记录十个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
  * 版本台账、留存视图与清理。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
@@ -80,6 +80,17 @@ public class ReleaseReportController {
                                 @RequestParam(value = "sinceHours", required = false) Integer sinceHours) {
         try {
             return success(service.operatorStats(application, days, sinceHours));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
+    /** 回滚目标核对率：这个服务撤过几次、几次滚到了台账里查不到的版本（与告警同一个判定）。 */
+    @GetMapping(path = "/release/rollback-targets")
+    public Result rollbackTargets(@RequestParam(value = "application", required = false) String application,
+                                  @RequestParam(value = "days", required = false) Integer days) {
+        try {
+            return success(service.rollbackTargets(application, days));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
