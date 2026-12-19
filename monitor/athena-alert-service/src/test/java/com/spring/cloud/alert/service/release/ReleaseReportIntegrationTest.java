@@ -733,6 +733,25 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("lastHops 只认窗口内最近一次回滚：先退三版、后只退一版，maxHops 仍是 3")
+    void rollbackLastHopsIsTheLatestOne() {
+        String[] revisions = {"71", "72", "73", "74"};
+        String[] images = {"registry/athena/last-hop:1.0.0", "registry/athena/last-hop:1.1.0",
+                "registry/athena/last-hop:1.2.0", "registry/athena/last-hop:1.3.0"};
+        for (int i = 0; i < revisions.length; i++) {
+            postReport("last-hop-service", null, images[i], revisions[i],
+                    report(true, 11, 0, "540" + i, Instant.now().minus(Duration.ofHours(4 - i)).toString()));
+        }
+        postRollback("last-hop-service", null, "71");
+        postRollback("last-hop-service", null, "73");
+
+        String row = rowOf(get("/release/rollback-targets?days=7"), "last-hop-service");
+        assertTrue(row.contains("\"maxHops\":3"), "74 撤到 71 是最狠的一次：" + row);
+        assertTrue(row.contains("\"lastHops\":1"),
+                "最后一次是 74 撤到 73，脚本按这个数说「刚才退了几版」：" + row);
+    }
+
+    @Test
     @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
     void statsCarriesRollbackGaps() {
         postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));

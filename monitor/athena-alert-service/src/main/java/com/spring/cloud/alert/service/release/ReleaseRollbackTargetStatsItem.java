@@ -16,9 +16,12 @@ import java.time.Instant;
  *                      ——0 会被读成「一次都没命中」，那是相反的意思
  * @param maxHops       窗口内最大一次回滚跳过的版本数（按发布序列的位次差）；一次都算不出来时为 {@code null}
  *                      ——0 是「原地回滚同一版」的意思，与算不出来不同
+ * @param lastHops      窗口内**最近一次**回滚跳过的版本数；最近那条没填目标或算不出时为 {@code null}
+ *                      ——与 {@code maxHops} 分开：那是「最狠的一次」，这是「刚才那次」，
+ *                      一天里退过五版、刚才只退一版，两个数不该混
  * @param lastUnknownAt 最近一次核对不通过的回滚收尾时间；没有则 {@code null}
  */
 public record ReleaseRollbackTargetStatsItem(String application, int rollbacks, int checked, int known,
-                                             int unknown, Double hitRate, Integer maxHops,
+                                             int unknown, Double hitRate, Integer maxHops, Integer lastHops,
                                              Instant lastUnknownAt) {
 }

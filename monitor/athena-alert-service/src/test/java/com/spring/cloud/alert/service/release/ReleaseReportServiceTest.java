@@ -617,6 +617,48 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("窗口内最近一次的跨度：maxHops 取最狠的那次，lastHops 只认最后一次")
+    void rollbackTargetsCarriesLastHops() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "61", "registry/athena/order:1.0.0"),
+                new ReleaseVersionEntry("order-service", "62", "registry/athena/order:1.1.0"),
+                new ReleaseVersionEntry("order-service", "63", "registry/athena/order:1.2.0"),
+                new ReleaseVersionEntry("order-service", "64", "registry/athena/order:1.3.0")));
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "62", Instant.parse("2026-12-17T06:00:00Z"),
+                        "64", null),
+                new ReleaseRollbackTarget("order-service", "61", Instant.parse("2026-12-17T07:00:00Z"),
+                        "64", null),
+                new ReleaseRollbackTarget("order-service", "63", Instant.parse("2026-12-17T08:00:00Z"),
+                        "64", null)));
+        when(repository.hasReleaseWithVersion(any(), any())).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(3, row.maxHops(), "64 撤到 61 是最狠的一次");
+        assertEquals(1, row.lastHops(), "最后一次是 64 撤到 63：脚本读这个数说「刚才退了 1 版」");
+    }
+
+    @Test
+    @DisplayName("最近一次没填目标版本：lastHops 是 null，不拿更早那条的值冒充")
+    void rollbackTargetsLastHopsNullWhenLatestUnchecked() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "63", "registry/athena/order:1.2.0"),
+                new ReleaseVersionEntry("order-service", "64", "registry/athena/order:1.3.0")));
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "63", Instant.parse("2026-12-17T06:00:00Z"),
+                        "64", null),
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T07:00:00Z"),
+                        "64", null)));
+        when(repository.hasReleaseWithVersion(any(), any())).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(1, row.maxHops(), "前一条还能算出来");
+        assertNull(row.lastHops(), "刚才那次没填目标就是算不出；拿上一条的 1 充数会说错「这次退了几版」");
+    }
+
+    @Test
     @DisplayName("核对率的窗口：null/0/负数按 7 天、超上限夹到 30 天；application 照常校验且先拦后查")
     void clampsRollbackTargetsDays() {
         when(repository.findRollbackTargets(any(), any())).thenReturn(List.of());

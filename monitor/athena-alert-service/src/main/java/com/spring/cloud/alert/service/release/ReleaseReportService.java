@@ -449,6 +449,7 @@ public class ReleaseReportService {
         private int known;
         private int unknown;
         private Integer maxHops;
+        private Integer lastHops;
         private Instant lastUnknownAt;
     }
 
@@ -505,6 +506,8 @@ public class ReleaseReportService {
             TargetTally tally = tallies.computeIfAbsent(run.application(), key -> new TargetTally());
             tally.rollbacks++;
             if (run.rolledBackTo() == null) {
+                // 最近那条没填目标：它就是「刚才那次」，跨度算不出，别拿更早那条的值冒充
+                tally.lastHops = null;
                 continue;
             }
             tally.checked++;
@@ -520,6 +523,8 @@ public class ReleaseReportService {
             }
             Integer hops = ReleaseVersionSpans.hops(positions.get(run.application()), run.fromRevision(),
                     run.fromImageTag(), run.rolledBackTo());
+            // 查询按 id 升序，最后覆盖到的那条就是最近一次
+            tally.lastHops = hops;
             if (hops != null && (tally.maxHops == null || hops > tally.maxHops)) {
                 tally.maxHops = hops;
             }
@@ -529,7 +534,7 @@ public class ReleaseReportService {
             TargetTally tally = entry.getValue();
             rows.add(new ReleaseRollbackTargetStatsItem(entry.getKey(), tally.rollbacks, tally.checked,
                     tally.known, tally.unknown, hitRate(tally.checked, tally.known), tally.maxHops,
-                    tally.lastUnknownAt));
+                    tally.lastHops, tally.lastUnknownAt));
         }
         rows.sort(Comparator.comparingInt(ReleaseRollbackTargetStatsItem::unknown).reversed()
                 .thenComparing(ReleaseRollbackTargetStatsItem::application));
