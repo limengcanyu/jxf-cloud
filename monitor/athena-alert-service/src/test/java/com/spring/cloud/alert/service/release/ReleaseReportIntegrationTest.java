@@ -704,6 +704,35 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("一次退回三版：回滚落库那一刻点亮「回滚跨度」时间戳；只退一版连 series 都不建")
+    void wideRollbackLightsTimestamp() {
+        String[] revisions = {"61", "62", "63", "64"};
+        String[] images = {"registry/athena/wide:1.0.0", "registry/athena/wide:1.1.0",
+                "registry/athena/wide:1.2.0", "registry/athena/wide:1.3.0"};
+        for (int i = 0; i < revisions.length; i++) {
+            postReport("wide-rollback-service", null, images[i], revisions[i],
+                    report(true, 11, 0, "520" + i, Instant.now().minus(Duration.ofHours(4 - i)).toString()));
+        }
+        postRollback("wide-rollback-service", null, "61");
+
+        postReport("narrow-rollback-service", null, "registry/athena/narrow:1.0.0", "81",
+                report(true, 11, 0, "5300", Instant.now().minus(Duration.ofHours(2)).toString()));
+        postReport("narrow-rollback-service", null, "registry/athena/narrow:1.1.0", "82",
+                report(true, 11, 0, "5301", Instant.now().minus(Duration.ofHours(1)).toString()));
+        postRollback("narrow-rollback-service", null, "81");
+
+        Gauge wide = meterRegistry.find("athena.release.rollback.wide.timestamp")
+                .tag("service", "wide-rollback-service").gauge();
+        assertNotNull(wide, "64 一把退回 61 跳了三个版本，该点亮");
+        assertEquals(Instant.now().getEpochSecond(), wide.value(), 120);
+
+        Gauge narrow = meterRegistry.find("athena.release.rollback.wide.timestamp")
+                .tag("service", "narrow-rollback-service").gauge();
+        assertNotNull(narrow, "有记录就六条 Gauge 一起建，这条不是「没有 series」而是一直是 NaN");
+        assertTrue(Double.isNaN(narrow.value()), "只退一版是很普通的操作，不点亮");
+    }
+
+    @Test
     @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
     void statsCarriesRollbackGaps() {
         postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));

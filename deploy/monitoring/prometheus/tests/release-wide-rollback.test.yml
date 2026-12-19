@@ -1,0 +1,47 @@
+# 「一把退回好几个版本」告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/release-wide-rollback.test.yml
+# 与本文件配套的规则在 rules/athena-release.yml 的 AthenaReleaseRollbackSpanWide。
+# 三组用例：一小时内出现过要报、超过一小时会自动停、series 根本没有时不报。
+rule_files:
+  - ../rules/athena-release.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 时间戳 1200、求值在 25 分钟（1500 秒）：差值 300 秒 < 3600，要报。
+  #    for: 0m，所以第一次求值就该 firing，不用等。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_rollback_wide_timestamp{service="order-service"}'
+        values: '1200x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: AthenaReleaseRollbackSpanWide
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: order-service
+            exp_annotations:
+              summary: "order-service 在过去一小时内一把退回了 3 个以上版本"
+              description: "跨度 ≥3 说明不是「发一版坏了撤一版」，而是连发几版之后集中退：中间版本的数据库迁移、配置已经落在环境里，旧代码回滚后未必读得动新表，不能因为回滚成功就当没事。先 GET /release/history?application=order-service&kind=rollback&limit=5 找那张回滚单，GET /release/record?id=<id> 看 rolledBackFrom 与 rolledBackTo，再用 GET /release/versions?application=order-service 对一遍这中间发过哪些版本；按新到旧逐版确认迁移是否向后兼容（加非空列、改字段类型、删表都不兼容），确认不了就先把不兼容的改动回退，而不是继续往前发"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserollbackspanwide"
+
+  # 2. 同一份数据过了一个多小时（70 分钟）：差值超过 3600 秒，自动恢复，不许再报。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_rollback_wide_timestamp{service="order-service"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 70m
+        alertname: AthenaReleaseRollbackSpanWide
+        exp_alerts: []
+
+  # 3. 只退回一两版、或压根没回滚过：Gauge 一直是 NaN，Prometheus 不产生样本，不许报。
+  - interval: 1m
+    input_series:
+      - series: 'athena_release_smoke_ok{service="order-service"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AthenaReleaseRollbackSpanWide
+        exp_alerts: []

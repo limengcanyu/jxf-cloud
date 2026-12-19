@@ -178,6 +178,96 @@ class ReleaseReportMetricsTest {
                 .tag("service", "order-service").gauge().value()), "查不到 rolledBackTo 就不该亮灯");
     }
 
+    @Test
+    @DisplayName("一把退回三个版本：记下这次回滚时间，值就是回滚收尾的 epoch 秒")
+    void marksWideRollback() {
+        when(repository.findReleaseSequence("order-service"))
+                .thenReturn(List.of(entry("61"), entry("62"), entry("63"), entry("64")));
+
+        new ReleaseReportMetrics(registry, repository).checkRollbackSpan(
+                rollback(7L, Instant.parse("2026-12-20T10:10:00Z")),
+                new ReleaseRollbackSource(6L, "registry/athena/order:1.4.0", "64",
+                        Instant.parse("2026-12-20T10:00:00Z")),
+                "61");
+
+        assertEquals(Instant.parse("2026-12-20T10:10:00Z").getEpochSecond(),
+                registry.get("athena.release.rollback.wide.timestamp").tag("service", "order-service")
+                        .gauge().value(), 0.001);
+    }
+
+    @Test
+    @DisplayName("只退两版、或目标版本压根认不出：都不该亮灯，也不建这条 series")
+    void skipsNarrowOrUnknownRollback() {
+        when(repository.findReleaseSequence("order-service"))
+                .thenReturn(List.of(entry("61"), entry("62"), entry("63"), entry("64")));
+        ReleaseReportMetrics metrics = new ReleaseReportMetrics(registry, repository);
+
+        metrics.checkRollbackSpan(rollback(7L, Instant.parse("2026-12-20T10:10:00Z")),
+                new ReleaseRollbackSource(6L, "registry/athena/order:1.4.0", "64",
+                        Instant.parse("2026-12-20T10:00:00Z")), "62");
+        metrics.checkRollbackSpan(rollback(7L, Instant.parse("2026-12-20T10:10:00Z")),
+                new ReleaseRollbackSource(6L, "registry/athena/order:1.4.0", "64",
+                        Instant.parse("2026-12-20T10:00:00Z")), "99");
+
+        assertNull(registry.find("athena.release.rollback.wide.timestamp")
+                        .tag("service", "order-service").gauge(),
+                "跨度 2 是连发两版的普通操作；认不出的版本是「算不出」，不是「跳了很多版」");
+    }
+
+    @Test
+    @DisplayName("没给被撤那版、或没给目标版本：不查序列、不亮灯")
+    void skipsWideRollbackWithoutBothEnds() {
+        ReleaseReportMetrics metrics = new ReleaseReportMetrics(registry, repository);
+        ReleaseRecord rollback = rollback(7L, Instant.parse("2026-12-20T10:10:00Z"));
+        ReleaseRollbackSource source = new ReleaseRollbackSource(6L, "registry/athena/order:1.4.0", "64",
+                Instant.parse("2026-12-20T10:00:00Z"));
+
+        metrics.checkRollbackSpan(rollback, source, null);
+        metrics.checkRollbackSpan(rollback, null, "61");
+
+        assertNull(registry.find("athena.release.rollback.wide.timestamp")
+                .tag("service", "order-service").gauge());
+        verify(repository, never()).findReleaseSequence(anyString());
+    }
+
+    @Test
+    @DisplayName("查序列失败：只 warn、不点亮（算不出不是「你跳了三个版本」）")
+    void checkRollbackSpanSurvivesQueryFailure() {
+        when(repository.findReleaseSequence(anyString())).thenThrow(new IllegalStateException("库挂了"));
+
+        new ReleaseReportMetrics(registry, repository).checkRollbackSpan(
+                rollback(7L, Instant.parse("2026-12-20T10:10:00Z")),
+                new ReleaseRollbackSource(6L, "registry/athena/order:1.4.0", "64",
+                        Instant.parse("2026-12-20T10:00:00Z")), "61");
+
+        assertNull(registry.find("athena.release.rollback.wide.timestamp")
+                .tag("service", "order-service").gauge());
+    }
+
+    @Test
+    @DisplayName("启动回填：最近一张回滚单就是一把退回好几个版本，重启后规则不能失明")
+    void backfillsWideRollbackOnStartup() {
+        when(repository.findLatestPerApplication(ReleaseRecord.KIND_ROLLBACK))
+                .thenReturn(List.of(rollback(9L, Instant.parse("2026-12-20T10:10:00Z"))));
+        when(repository.findReleaseBefore("order-service", 9L)).thenReturn(Optional.of(
+                new ReleaseRollbackSource(8L, "registry/athena/order:1.4.0", "64",
+                        Instant.parse("2026-12-20T10:00:00Z"))));
+        when(repository.findRolledBackTo(9L)).thenReturn(Optional.of("61"));
+        when(repository.hasReleaseWithVersion("order-service", "61")).thenReturn(true);
+        when(repository.findReleaseSequence("order-service"))
+                .thenReturn(List.of(entry("61"), entry("62"), entry("63"), entry("64")));
+
+        new ReleaseReportMetrics(registry, repository);
+
+        assertEquals(Instant.parse("2026-12-20T10:10:00Z").getEpochSecond(),
+                registry.get("athena.release.rollback.wide.timestamp").tag("service", "order-service")
+                        .gauge().value(), 0.001);
+    }
+
+    private static ReleaseVersionEntry entry(String revision) {
+        return new ReleaseVersionEntry("order-service", revision, "registry/athena/order:" + revision);
+    }
+
     private static ReleaseRecord rollback(long id, Instant finishedAt) {
         return new ReleaseRecord(id, "order-service", ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
                 null, null, 0, 0, null, null, null, null, finishedAt);

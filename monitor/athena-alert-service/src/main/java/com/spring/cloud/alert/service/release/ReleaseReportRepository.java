@@ -186,6 +186,20 @@ public class ReleaseReportRepository {
      * 不按窗口过滤：跨度的坐标是「这个服务历史上发过什么」，只取窗口内的记录会把位次整体压扁。
      * 记录量级是「每次发布一行」，一次全表的代价远小于让调用方自己拼序列。
      */
+    /**
+     * 单个服务的发布序列：回滚落库时要算「这次跳了几版」，只需要这一个服务的版本位次。
+     * <p>
+     * 与无参版本同一个投影、同样按 id 升序，只是多了 {@code application} 过滤——不为了一个服务把
+     * 所有服务的发布史都拉回来。不按时间窗过滤：版本位次要讲「从这个版本到那个版本差几格」，
+     * 窗口外的那几版一旦缺席，跨度就会凭空变小。
+     */
+    public List<ReleaseVersionEntry> findReleaseSequence(String application) {
+        return jdbcTemplate.query("SELECT application, revision, image_tag FROM release_record"
+                        + " WHERE kind = ? AND application = ? ORDER BY id",
+                (rs, rowNum) -> new ReleaseVersionEntry(rs.getString("application"), rs.getString("revision"),
+                        rs.getString("image_tag")), ReleaseRecord.KIND_RELEASE, application);
+    }
+
     public List<ReleaseVersionEntry> findReleaseSequence() {
         return jdbcTemplate.query("SELECT application, revision, image_tag FROM release_record"
                         + " WHERE kind = ? ORDER BY application, id",

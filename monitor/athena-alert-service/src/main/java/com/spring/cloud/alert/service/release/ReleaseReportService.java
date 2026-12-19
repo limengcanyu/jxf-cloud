@@ -17,6 +17,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /**
@@ -203,12 +204,14 @@ public class ReleaseReportService {
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
                 null, null, 0, 0, ticket, image, rev, op, write.receivedAt());
         metrics.record(record);
+        // 「撤的是哪一版」查一次，快速回滚与回滚跨度都用它：两次查同一行只是多一次往返
+        Optional<ReleaseRollbackSource> released = repository.findReleaseBefore(app, id);
         // 「发出去多久就被撤」是回滚单才有的信息：它撤掉的那版发布，与详情、统计用同一个口径
-        metrics.recordFastRollback(record, repository.findReleaseBefore(app, id)
-                .map(ReleaseRollbackSource::finishedAt)
-                .orElse(null));
+        metrics.recordFastRollback(record, released.map(ReleaseRollbackSource::finishedAt).orElse(null));
         // 「滚到一个台账里没发过的版本」也要有人知道：判定与告警都在指标层，这里只把目标版本递过去
         metrics.checkRollbackTarget(record, rolledBackToValue);
+        // 「一次退了好几个版本」同样只在指标层判定：位次算法与 /release/rollback-targets 是同一套
+        metrics.checkRollbackSpan(record, released.orElse(null), rolledBackToValue);
         return record;
     }
 
@@ -495,7 +498,7 @@ public class ReleaseReportService {
             requireApplication(app);
         }
         Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
-        Map<String, Map<String, Integer>> positions = versionPositions(repository.findReleaseSequence());
+        Map<String, Map<String, Integer>> positions = ReleaseVersionSpans.positions(repository.findReleaseSequence());
         Map<String, TargetTally> tallies = new LinkedHashMap<>();
         Map<String, Boolean> known = new HashMap<>();
         for (ReleaseRollbackTarget run : repository.findRollbackTargets(app, since)) {
@@ -515,8 +518,8 @@ public class ReleaseReportService {
                     tally.lastUnknownAt = run.rolledBackAt();
                 }
             }
-            Integer hops = hops(positions.get(run.application()), run.fromRevision(), run.fromImageTag(),
-                    run.rolledBackTo());
+            Integer hops = ReleaseVersionSpans.hops(positions.get(run.application()), run.fromRevision(),
+                    run.fromImageTag(), run.rolledBackTo());
             if (hops != null && (tally.maxHops == null || hops > tally.maxHops)) {
                 tally.maxHops = hops;
             }
@@ -708,53 +711,6 @@ public class ReleaseReportService {
             return 0.0d;
         }
         return Math.round((releases - failed) * 100.0d / releases) / 100.0d;
-    }
-
-    /**
-     * 给每个服务的版本编位次：同一个版本只占一个号（{@code revision} 相同即同一版，没有 {@code revision}
-     * 的老记录按 {@code image_tag} 认），{@code revision} 与 {@code image_tag} 两个写法都指向同一个位次。
-     * <p>
-     * 用「位次」而不是「发布条数」：同一镜像发了三次只算一版，否则「同一版折腾三次」会被算成
-     * 「跳过两个版本」——那是 {@code reboots} 该管的事。
-     */
-    static Map<String, Map<String, Integer>> versionPositions(List<ReleaseVersionEntry> sequence) {
-        Map<String, Map<String, Integer>> positions = new HashMap<>();
-        Map<String, Integer> seen = new HashMap<>();
-        for (ReleaseVersionEntry entry : sequence) {
-            Map<String, Integer> byApp = positions.computeIfAbsent(entry.application(), key -> new HashMap<>());
-            String identity = entry.revision() != null ? "r:" + entry.revision() : "t:" + entry.imageTag();
-            Integer pos = byApp.get(identity);
-            if (pos == null) {
-                pos = seen.merge(entry.application(), 1, Integer::sum) - 1;
-                byApp.put(identity, pos);
-            }
-            if (entry.revision() != null) {
-                byApp.putIfAbsent("r:" + entry.revision(), pos);
-            }
-            if (entry.imageTag() != null) {
-                byApp.putIfAbsent("t:" + entry.imageTag(), pos);
-            }
-        }
-        return positions;
-    }
-
-    /** 一次回滚跳过了几个版本：两端都认得出才有值，任一端缺失就是 {@code null}（算不出来不是 0）。 */
-    static Integer hops(Map<String, Integer> byApp, String fromRevision, String fromImage, String to) {
-        if (byApp == null || to == null) {
-            return null;
-        }
-        Integer from = fromRevision == null ? null : byApp.get("r:" + fromRevision);
-        if (from == null && fromImage != null) {
-            from = byApp.get("t:" + fromImage);
-        }
-        Integer target = byApp.get("r:" + to);
-        if (target == null) {
-            target = byApp.get("t:" + to);
-        }
-        if (from == null || target == null) {
-            return null;
-        }
-        return Math.abs(from - target);
     }
 
     /** 核对命中率；没有核对过就是 {@code null}（0 会被读成「一次都没命中」，意思相反）。 */

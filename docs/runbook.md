@@ -586,10 +586,12 @@ curl -s -X POST -H 'Content-Type: application/json' \
 面板在「最近发布」行：结论与「多久以前」两块 stat，加一块**发布 / 回滚时间线**（`athena-runtime`，
 绿=冒烟通过、红=失败、蓝块=10 分钟内有过回滚，读法见 [发布 / 回滚时间线](design/release-timeline-panel.md)）。
 
-指标五条，都带 `service` 标签、都**没有 `_seconds` 后缀**（Micrometer 只给 Timer/Summary 加单位后缀）：
+指标六条，都带 `service` 标签、都**没有 `_seconds` 后缀**（Micrometer 只给 Timer/Summary 加单位后缀）：
 `athena_release_smoke_ok`（1 通过 / 0 失败）、`athena_release_finished_timestamp`（最近一次冒烟结束时间，面板算「多久以前」）、
 `athena_release_rollback_timestamp`（最近一次回滚收尾时间）、`athena_release_rollback_fast_timestamp`（最近一次「快速回滚」收尾时间）、
-`athena_release_rollback_unknown_version_timestamp`（最近一次「回滚到台账里没发过的版本」的收尾时间）。
+`athena_release_rollback_unknown_version_timestamp`（最近一次「回滚到台账里没发过的版本」的收尾时间）、
+`athena_release_rollback_wide_timestamp`（最近一次「一把退回 3 个以上版本」的回滚收尾时间）。
+六条是一次性一起建的：没发生过的那几条值停在 `NaN`（不是没有 series），查面板要看值，别拿 `absent()` 判断。
 
 ### AthenaReleaseSmokeFailed（最近一次发布冒烟没过，已挂 10 分钟） <a id="alert-athenareleasesmokefailed"></a>
 
@@ -683,3 +685,28 @@ curl -s -X POST -H 'Content-Type: application/json' \
 - **常见的误报**：加 `revision` / `image_tag` 两列之前的老发布记录这两列是 `NULL`，按版本反查匹配不上，过渡期里对老版本的回滚会被点名一次——
   确认是过渡期老数据就按上面第 2 条补传，不用回滚。指标在最后一次「未知版本回滚」一小时后自然变假，不需要手工确认。
 - 设计口径见 [回滚到未知版本](design/release-rollback-unknown-version.md)。
+
+### AthenaReleaseRollbackSpanWide（一小时内出现过「一把退回 3 个以上版本」） <a id="alert-athenareleaserollbackspanwide"></a>
+
+- **含义**：`athena_release_rollback_wide_timestamp{service}` 显示最近一次「跨度过大」的回滚发生在过去一小时内。
+  跨度 = 这次回滚跳过了几个**版本**（不是几张单子），回滚单落库那一刻由 alert-service 算，
+  与 `GET /release/rollback-targets` 的 `maxHops` 是同一套位次算法（同一版本只占一个位次，
+  `revision` 与 `image_tag` 指向同一个位置）。
+  它和 `AthenaReleaseRolledBackFast` 是**互补**的：那条盯「撤得快」（发出去就坏），这条盯「一次上了太多」
+  （连发几版、每版都撑过 30 分钟、之后集中退）。两条都不响的时候它照样可能响，这正是它的用处。
+- **为什么值得报**：回滚把代码退回去了，但中间几版的数据库迁移、配置、缓存结构**退不回去**。
+  旧代码读新表能不能跑通要单独确认，不能因为「回滚成功」就当没事。
+  跨度 2（连发两版后一把退回）是很普通的操作，不报；3 起才谈得上「一次上了太多」。
+- **第一眼看**：`GET /release/history?application=<service>&kind=rollback&limit=5` 找那张回滚单，
+  `GET /release/record?id=<id>` 看 `rolledBackFrom`（撤的是哪版）与 `rolledBackTo`（回到哪版）；
+  再 `GET /release/versions?application=<service>` 对一遍这中间真发过哪些版本，
+  `GET /release/rollback-targets?application=<service>&days=7` 看 `maxHops` 是不是每次都在涨。
+  面板「最近发布」那一行的「最近一次「一把退回好几版」」显示这次距今多久。
+- **处置**：按「新 → 旧」逐版确认迁移是否**向后兼容**——加非空列、改字段类型、删表/改名都不兼容，
+  加可空列、加索引、加新表都兼容。不兼容又已经发了的那一版，把改动本身回退（补一个迁移把列改回可空），
+  别继续往前发；确认全都兼容之后，剩下的只是发布节奏问题：一次一版、每版之间留观察窗口。
+- **常见的误报**：加 `revision` / `image_tag` 两列之前的老发布记录这两列是 `NULL`，
+  位次里认不出它，跨度会算成 `null` → 不点亮（少报，不会多报）；
+  反过来，中间某个版本当时的镜像没传（`--image` 缺），它可能被并进相邻版本，跨度偏小。
+  两种情况都只用告警兜底，真正的读数以 `/release/versions` 为准。
+- 设计口径见 [回滚跨度告警](design/release-rollback-wide.md)。

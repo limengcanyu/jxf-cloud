@@ -2284,6 +2284,80 @@
           "refId": "A"
         }
       ]
+    },
+    {
+      "id": 31,
+      "type": "stat",
+      "title": "最近一次「一把退回好几版」",
+      "description": "回滚单落库时算出这次跳过了几个版本，跨度 ≥3 才点亮（athena_release_rollback_wide_timestamp）。这里显示的是那次回滚距今多久：亮着说明刚有人连发几版之后集中退，中间版本留下的迁移还挂在环境里，要逐版确认旧代码读不读得动。只退一两版不会点亮；没发生过时这里没有数据。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 84,
+        "w": 8,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "unit": "s",
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 3600
+              },
+              {
+                "color": "red",
+                "value": 86400
+              }
+            ]
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "value_and_name",
+        "wideLayout": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "editorMode": "code",
+          "expr": "time() - max by (service) (athena_release_rollback_wide_timestamp{job=~\"$job\"})",
+          "legendFormat": "{{service}}",
+          "instant": true,
+          "range": false,
+          "refId": "A"
+        }
+      ]
     }
   ]
 }

@@ -789,6 +789,21 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("回滚落库：被撤那版只查一次，快速回滚与跨度判定共用同一份 source")
+    void rollbackHandsSourceToSpanCheck() {
+        when(repository.insert(any(ReleaseRecordWrite.class))).thenReturn(77L);
+        ReleaseRollbackSource source = new ReleaseRollbackSource(70L, "registry/athena/order:1.4.0", "64",
+                Instant.parse("2026-12-20T09:00:00Z"));
+        when(repository.findReleaseBefore("order-service", 77L)).thenReturn(Optional.of(source));
+
+        ReleaseRecord record = service.recordRollback("order-service", null, "61");
+
+        verify(repository, times(1)).findReleaseBefore("order-service", 77L);
+        verify(metrics).recordFastRollback(record, source.finishedAt());
+        verify(metrics).checkRollbackSpan(record, source, "61");
+    }
+
+    @Test
     @DisplayName("回滚记录：application 必填且校验，rolledBackTo 超长/含控制字符 400，可空")
     void validatesRollbackInput() {
         assertCode("400", () -> service.recordRollback("", null, null));
