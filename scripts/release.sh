@@ -53,6 +53,7 @@
 # 回滚单记「这版活了多久」（measure_survival，见 docs/design/release-survival-time.md）：
 #   回滚时查最近一条 kind=release 的 finishedAt，与当前被撤镜像比对同一个 tag 才算，
 #   写进回滚单「存活时长」一行；不到 30 分钟额外 [warn]（同一条事故线 AthenaReleaseRolledBackFast）。
+#   退了几版也写进回滚单「回滚跨度」一行（见 docs/design/rollback-span-ticket.md）。
 #   配不上就写「算不出（原因）」，不拿别人的发布时间凑数；失败只 [warn]，不改回滚结论。
 #          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
 #          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
@@ -95,6 +96,8 @@ SELF_CHECK=0
 TICKET_STATE=""
 # 回滚单专用：被撤那版从发布收尾到本次回滚活了多久（算不出时写原因），发布流程不用
 SURVIVAL_STATE=""
+# 回滚跨度进单子：只在回滚流程里由 hint_rollback_span 设置，发布单永远为空
+SPAN_STATE=""
 # 谁发的：OPERATOR 是命令行给的原文，后两个是解析后的名字与来源（见 resolve_operator）
 OPERATOR=""
 OPERATOR_NAME=""
@@ -241,6 +244,7 @@ write_ticket() {
     echo "- 版本变化：${VERSION_STATE}"
     echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
+    [ -n "$SPAN_STATE" ] && echo "- 回滚跨度：${SPAN_STATE}"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
       echo "- 冒烟报告：${REPORT}${size}"
@@ -531,7 +535,17 @@ iso_to_epoch() {
 # 旁路动作：不碰集群、不改回滚结论、任何失败只 [warn]。
 # 阈值 3 与 alert-service 的 ReleaseReportMetrics.WIDE_ROLLBACK 必须一致，改一处要改两处。
 hint_rollback_span() {
-  [ -n "$ALERT_URL" ] || return 0
+  # 上报没成功时库里还是上一次回滚：这时候读 lastHops 会把旧事故记到这张单子上
+  if [ -z "$ALERT_URL" ]; then
+    SPAN_STATE="算不出（没配 --alert-url，监控里没有这次回滚）"
+    return 0
+  fi
+  case "$UPLOAD_STATE" in
+    '已进监控'*) ;;
+    *)
+      SPAN_STATE="算不出（这次回滚记录没进监控，读到的是上一次）"
+      return 0 ;;
+  esac
   local url="$ALERT_URL/release/rollback-targets?application=$(url_encode "$APPLICATION")&days=1"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 $url"
@@ -539,26 +553,34 @@ hint_rollback_span() {
   fi
   local out hops
   if ! out="$("$CURL" -sS --max-time 5 "$url" 2>&1)"; then
+    SPAN_STATE="算不出（读不到 /release/rollback-targets）"
     echo "   [warn] 这次退了几版没查成（读不到 /release/rollback-targets），不影响回滚结论：${out:-无输出}" >&2
     return 0
   fi
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
     *)
+      SPAN_STATE="算不出（alert-service 返回异常）"
       echo "   [warn] 这次退了几版没查成（alert-service 返回）：$out" >&2
       return 0 ;;
   esac
   hops="$(printf '%s' "$out" | sed -n 's/.*"lastHops":\([0-9][0-9]*\).*/\1/p' | head -1)"
   # 算不出（null）就是没结论：不猜，也不打一行噪音
-  [ -n "$hops" ] || return 0
+  if [ -z "$hops" ]; then
+    SPAN_STATE="算不出（这次没带目标版本）"
+    return 0
+  fi
   if [ "$hops" -eq 0 ]; then
+    SPAN_STATE="0（回到的是同一版）"
     echo "   这次回到的是同一版，没有跨版本"
     return 0
   fi
   if [ "$hops" -lt 3 ]; then
+    SPAN_STATE="${hops} 个版本"
     echo "   这次退了 ${hops} 个版本"
     return 0
   fi
+  SPAN_STATE="${hops} 个版本（代码退回去了，中间版本的迁移与配置还在环境里）"
   echo "   [warn] 这次一把退了 ${hops} 个版本：代码退回去了，中间版本的数据库迁移与配置还留在环境里" >&2
   echo "   逐版确认旧代码读不读得动新表（加非空列、改字段类型、删表都不兼容）；确认不了先把不兼容的改动回退。" >&2
   echo "   同一条线在监控里叫 AthenaReleaseRollbackSpanWide（见 docs/runbook.md）。" >&2
@@ -960,6 +982,7 @@ run_rollback() {
   if ! do_cmd "$SILENCE_CMD" stop "$APPLICATION"; then
     end_step "失败"
     SILENCE_STATE="撤静默失败"
+    SPAN_STATE="算不出（撤静默失败，回滚记录没上报）"
     write_ticket "回滚完成但撤静默失败" "手动执行：$SILENCE_CMD stop ${APPLICATION}（静默最长 ${DURATION} 后也会自动失效）。"
     return 1
   fi
@@ -1078,6 +1101,11 @@ echo "curl $*" >> "${FAKE_LOG:?}"
 # FAKE_STATS_MAX=12.5 演「近 7 天有快速回滚」；FAKE_STATS_MAX=null 演「有回滚但都活得够久」。
 # FAKE_STATS_CURL_EXIT=1 演「alert-service 读不到」。
 case "$*" in
+  *"-X POST"*"/release/rollback?application="*)
+    # FAKE_ROLLBACK_CURL_EXIT=1 演「回滚记录没进监控」：这时库里还是上一次回滚，
+    # 跨度读出来会张冠李戴，单子必须写「算不出」而不是拿旧值充数。
+    echo '{"code":"0","message":"ok","data":{"id":9}}'
+    exit "${FAKE_ROLLBACK_CURL_EXIT:-0}" ;;
   *"/release/history"*)
     # 回滚单的「存活时长」：最近一条发布记录。默认给「5 分钟前、同镜像」以外的中性值——
     # 用 FAKE_RELEASE_FINISHED 直接给 ISO 时间，FAKE_RELEASE_IMAGE 给镜像 tag。
@@ -1247,6 +1275,7 @@ FAKE
   assert_eq "回滚不传冒烟报告" "$(grep -c '/release/report' "$log_d")" "0"
   assert_contains "回滚单记了上传回执" "$tmp/ticket-d.md" "已进监控"
   assert_contains "回滚当场报跨度（退了 1 版就不吓人）" "$tmp/d.out" "这次退了 1 个版本"
+  assert_contains "回滚单记了跨度（事后翻单子知道退了几版）" "$tmp/ticket-d.md" "- 回滚跨度：1 个版本"
   local l_undo l_status l_check l_stop l_curl2
   l_undo="$(grep -n "rollout undo" "$log_d" | head -1 | cut -d: -f1)"
   l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
@@ -1586,12 +1615,15 @@ FAKE
     CURL="$fakes/curl" FAKE_LOG="$log_w" FAKE_TARGET_LAST_HOPS=3 FAKE_TARGET_MAX_HOPS=5 \
     "$0" --application order-service --rollback --for 30m --skip-check \
     --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-w.md" \
     >"$tmp/w.out" 2>&1 || code=$?
   assert_eq "跨度大不影响回滚结论" "$code" "0"
   assert_contains "当场点出退了几版" "$tmp/w.out" "这次一把退了 3 个版本"
   assert_contains "提醒里指向监控那条线" "$tmp/w.out" "AthenaReleaseRollbackSpanWide"
   assert_contains "跨度是回滚单落库之后查的（不是猜的）" "$log_w" \
     "/release/rollback-targets?application=order-service&days=1"
+  assert_contains "大跨度也写进单子（带上代价）" "$tmp/ticket-w.md" \
+    "- 回滚跨度：3 个版本（代码退回去了，中间版本的迁移与配置还在环境里）"
 
   # 读不到时只 [warn]：不能因为一个提示失败就让回滚看起来失败
   log_x="$tmp/x.log"
@@ -1601,10 +1633,27 @@ FAKE
     CURL="$fakes/curl" FAKE_LOG="$log_x" FAKE_TARGET_CURL_EXIT=1 \
     "$0" --application order-service --rollback --for 30m --skip-check \
     --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-x.md" \
     >"$tmp/x.out" 2>&1 || code=$?
   assert_eq "跨度查不到也退出 0" "$code" "0"
   assert_contains "查不到只 warn 并说明不影响结论" "$tmp/x.out" "这次退了几版没查成"
   assert_contains "结论仍然照常" "$tmp/x.out" "== 回滚完成"
+  assert_contains "读不到就把「算不出」写进单子" "$tmp/ticket-x.md" \
+    "- 回滚跨度：算不出（读不到 /release/rollback-targets）"
+
+  # 回滚记录没进监控时不能读跨度：库里还是上一次回滚，读出来会把旧事故记到这张单子上
+  log_y="$tmp/y.log"
+  : > "$log_y"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_y" FAKE_ROLLBACK_CURL_EXIT=1 FAKE_TARGET_LAST_HOPS=3 \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-y.md" >"$tmp/y.out" 2>&1 || code=$?
+  assert_eq "上报失败也退出 0" "$code" "0"
+  assert_contains "上报失败时单子写「算不出」（不拿上一次充数）" "$tmp/ticket-y.md" \
+    "- 回滚跨度：算不出（这次回滚记录没进监控，读到的是上一次）"
+  assert_eq "上报失败就不去查跨度" "$(grep -c '/release/rollback-targets' "$log_y")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
