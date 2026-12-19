@@ -55,6 +55,7 @@
 #   写进回滚单「存活时长」一行；不到 30 分钟额外 [warn]（同一条事故线 AthenaReleaseRolledBackFast）。
 #   退了几版也写进回滚单「回滚跨度」一行（见 docs/design/rollback-span-ticket.md）。
 #   配不上就写「算不出（原因）」，不拿别人的发布时间凑数；失败只 [warn]，不改回滚结论。
+#   发布单把 revision 差解读成「中间隔了几次发布」（见 docs/design/release-revision-gap.md）。
 #          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
 #          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
 # 操作人留痕（见 docs/design/release-operator.md）：
@@ -110,6 +111,8 @@ DEPLOY_REVISION=""
 DEPLOY_IMAGE_BEFORE=""
 DEPLOY_REVISION_BEFORE=""
 VERSION_STATE="未比较"
+# 发布单的「版本跨度」：revision 差 > 1 才写，回滚不写
+VERSION_GAP_STATE=""
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -242,6 +245,7 @@ write_ticket() {
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 版本：$(version_line)"
     echo "- 版本变化：${VERSION_STATE}"
+    [ -n "$VERSION_GAP_STATE" ] && echo "- 版本跨度：${VERSION_GAP_STATE}"
     echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     [ -n "$SPAN_STATE" ] && echo "- 回滚跨度：${SPAN_STATE}"
@@ -357,10 +361,24 @@ read_deploy_version_before() {
   DEPLOY_REVISION_BEFORE="$(current_revision)"
 }
 
+# 中间隔了几次发布：revision 是 k8s 自己加的发布序号，差 N 就是中间还有 N-1 次。
+# 只看两个坐标，不查接口；两端都得是数字，否则算不出（宁可不说也不猜）。
+revision_gap_text() {
+  local before="$DEPLOY_REVISION_BEFORE" after="$DEPLOY_REVISION" gap
+  [ -n "$before" ] && [ -n "$after" ] || return 0
+  case "$before$after" in *[!0-9]*) return 0 ;; esac
+  gap=$((after - before))
+  [ "$gap" -gt 1 ] || return 0
+  echo "中间隔了 $((gap - 1)) 次发布（revision ${before} → ${after}）"
+}
+
 # 前后一比，出「版本变化」的文案。存档信息，不改结论、不改退出码
 compare_deploy_version() {
   local verb
   if [ "$1" = "回滚" ]; then verb="切回"; else verb="切换"; fi
+  # undo 也会让 revision 自增，差出来的数字是 undo 本身造成的，回滚单不写这一行
+  VERSION_GAP_STATE=""
+  [ "$1" = "回滚" ] || VERSION_GAP_STATE="$(revision_gap_text)"
   if [ "$DRY_RUN" -eq 1 ]; then
     VERSION_STATE="dry-run 未比较"
     return 0
@@ -1145,6 +1163,7 @@ FAKE
     --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-a.md" \
     >"$tmp/a.out" 2>&1 || code=$?
   assert_eq "全绿退出码" "$code" "0"
+  assert_eq "连续发布不写版本跨度（没有噪音）" "$(grep -c '版本跨度' "$tmp/ticket-a.md")" "0"
   assert_contains "空着就明说" "$tmp/a.out" "没有别的发布在滚"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
@@ -1252,6 +1271,7 @@ FAKE
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
     CURL="$fakes/curl" FAKE_LOG="$log_d" FAKE_TARGET_LAST_HOPS=1 \
+    FAKE_REVISION_BEFORE=39 \
     "$0" --application order-service --rollback --ticket "$tmp/ticket-d.md" \
     --order http://127.0.0.1:1 --prometheus http://127.0.0.1:19090 \
     --rolled-back-to 41 --alert-url http://127.0.0.1:18085 \
@@ -1276,6 +1296,8 @@ FAKE
   assert_contains "回滚单记了上传回执" "$tmp/ticket-d.md" "已进监控"
   assert_contains "回滚当场报跨度（退了 1 版就不吓人）" "$tmp/d.out" "这次退了 1 个版本"
   assert_contains "回滚单记了跨度（事后翻单子知道退了几版）" "$tmp/ticket-d.md" "- 回滚跨度：1 个版本"
+  assert_eq "回滚单不写「版本跨度」（undo 自己也会推 revision）" \
+    "$(grep -c '版本跨度' "$tmp/ticket-d.md")" "0"
   local l_undo l_status l_check l_stop l_curl2
   l_undo="$(grep -n "rollout undo" "$log_d" | head -1 | cut -d: -f1)"
   l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
@@ -1415,6 +1437,8 @@ FAKE
   assert_contains "单子写清从哪一版到哪一版" "$tmp/ticket-k.md" \
     "- 版本变化：镜像已切换：registry/athena/order:1.2.0 → registry/athena/order:1.4.0（revision 39 → 42）"
   assert_eq "滚动前问过镜像" "$(grep -c 'containers\[0\].image' "$log_k")" "2"
+  assert_contains "跳版上线要说清中间隔了几次" "$tmp/ticket-k.md" \
+    "- 版本跨度：中间隔了 2 次发布（revision 39 → 42）"
 
   echo "== 自检 12/22：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
   log_l="$tmp/l.log"
