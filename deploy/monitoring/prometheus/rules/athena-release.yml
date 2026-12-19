@@ -52,7 +52,7 @@ groups:
           severity: warning
         annotations:
           summary: "{{ $labels.service }} 在过去一小时内出现过「发出去不到 30 分钟就被回滚」的版本"
-          description: "冒烟通过、上线不久就撤，通常不是代码写错而是发布检查漏了（配置项、依赖版本、数据迁移、灰度没开）。先 GET /release/record?id=<那张回滚单的 id> 看 rolledBackFrom 撤的是哪一版、rolledBackTo 滚回哪版，再 GET /release/stats?application={{ $labels.service }}&days=7 看 rollbackSamples/avgRollbackAfterMinutes 是不是常态；一天内出现两次就该停下来复盘发布检查项，而不是继续发"
+          description: "冒烟通过、上线不久就撤，通常不是代码写错而是发布检查漏了（配置项、依赖版本、数据迁移、灰度没开）。先 GET /release/record?id=<那张回滚单的 id> 看 rolledBackFrom 撤的是哪一版、rolledBackTo 滚回哪版，再 GET /release/stats?application={{ $labels.service }}&days=7 看 rollbackSamples/avgRollbackAfterMinutes 是不是常态，以及 GET /release/rollback-targets?application={{ $labels.service }} 看 maxHops——跨度≥2 说明是连发几版后一把退回，问题在「一次上太多」而不只是检查漏项；一天内出现两次就该停下来复盘发布节奏与检查项，而不是继续发"
           runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenareleaserolledbackfast"
 
       # 「回滚到一个台账里没发过的版本」：两张单子对不上——要么是有人绕过 release.sh 手工 kubectl rollout undo
