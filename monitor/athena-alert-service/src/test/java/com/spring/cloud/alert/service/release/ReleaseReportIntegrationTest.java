@@ -364,6 +364,10 @@ class ReleaseReportIntegrationTest {
         assertTrue(all.contains("\"imageTag\":\"registry/athena/order:1.4.0\",\"releases\":2,\"failed\":1"),
                 "同一个 tag 的两条要合成一行：" + all);
         assertTrue(all.contains("\"lastRevision\":\"41\""), "revision 取最近一次的：" + all);
+        // earlier：这一版前面还发过几个别的版本。1.4.0 是 order 的第一版，重发占的 r41 不算一版；
+        // 1.5.0 前面有 1.4.0 → 1；point 是它自己的第一版 → 0，两个服务的位次各算各的
+        assertTrue(all.contains("\"lastRevision\":\"41\",\"earlier\":0"), "最早那版 earlier=0：" + all);
+        assertTrue(all.contains("\"lastRevision\":\"42\",\"earlier\":1"), "1.5.0 前面还有 1.4.0：" + all);
 
         // 三个 tag：order:1.5.0 在 12:02、order:1.4.0 在 12:01、point 在 12:03 → point 最前
         assertTrue(all.indexOf("registry/athena/point:2.0.0") < all.indexOf("registry/athena/order:1.5.0")

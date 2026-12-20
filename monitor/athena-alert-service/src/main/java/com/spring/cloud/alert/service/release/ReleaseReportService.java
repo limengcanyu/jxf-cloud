@@ -557,22 +557,27 @@ public class ReleaseReportService {
             requireApplication(app);
         }
         Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
+        // 位次按镜像编：同一镜像重发不该让后面的版本挪位（与回滚跨度的 revision 编号是两回事）
+        Map<String, Map<String, Integer>> imagePositions = ReleaseVersionSpans.imagePositions(
+                repository.findReleaseSequence());
         Map<String, ReleaseVersionItem> merged = new LinkedHashMap<>();
         for (ReleaseVersionRun run : repository.findVersionRuns(app, since)) {
             if (run.application() == null || run.imageTag() == null) {
                 continue;
             }
+            Map<String, Integer> byImage = imagePositions.get(run.application());
+            Integer earlier = byImage == null ? null : byImage.get(run.imageTag());
             String key = run.application() + '\u0000' + run.imageTag();
             ReleaseVersionItem before = merged.get(key);
             if (before == null) {
                 merged.put(key, new ReleaseVersionItem(run.application(), run.imageTag(), 1, run.ok() ? 0 : 1,
-                        run.finishedAt(), run.finishedAt(), run.ok(), run.revision()));
+                        run.finishedAt(), run.finishedAt(), run.ok(), run.revision(), earlier));
                 continue;
             }
             merged.put(key, new ReleaseVersionItem(before.application(), before.imageTag(),
                     before.releases() + 1, before.failed() + (run.ok() ? 0 : 1),
                     earliest(before.firstFinishedAt(), run.finishedAt()), run.finishedAt(), run.ok(),
-                    run.revision()));
+                    run.revision(), earlier));
         }
         List<ReleaseVersionItem> rows = new ArrayList<>(merged.values());
         rows.sort((left, right) -> right.lastFinishedAt().compareTo(left.lastFinishedAt()));

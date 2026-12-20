@@ -49,17 +49,51 @@ final class ReleaseVersionSpans {
         if (byApp == null || to == null) {
             return null;
         }
-        Integer from = fromRevision == null ? null : byApp.get("r:" + fromRevision);
-        if (from == null && fromImage != null) {
-            from = byApp.get("t:" + fromImage);
-        }
-        Integer target = byApp.get("r:" + to);
-        if (target == null) {
-            target = byApp.get("t:" + to);
-        }
+        Integer from = lookup(byApp, fromRevision, fromImage);
+        Integer target = lookup(byApp, to, to);
         if (from == null || target == null) {
             return null;
         }
         return Math.abs(from - target);
+    }
+
+    /**
+     * 按镜像编号：同一个 {@code image_tag} 只占一个号，就是「这一版前面还发过几个别的版本」。
+     * <p>
+     * 不复用 {@link #positions}：那套编号是给「一次回滚跳过几个 {@code revision}」用的，同一个镜像
+     * 重发一次（1.4.0 失败再发一次）会占一个新号——拿它算「还能再退几个版本」，1.4.0 后面的
+     * 1.5.0 会变成「前面有 2 个」，把那个重发算成了独立的一版。这里数的是**不同的镜像**：
+     * 重发不发新版本，不该让后面的版本往后挪。
+     * <p>
+     * 没有 {@code image_tag} 的老记录进不来（认不出是哪个镜像）：位次只按认得出的编号，
+     * 查不到这个字段时调用方得到 {@code null}，正好是「算不出」而不是 0。
+     * <p>
+     * 编的是全历史序号，不受查询窗口影响：滚回三个月前发过的版本也算退得回去。但它是台账口径，
+     * 不等于 k8s 的 {@code ReplicaSet} 数——{@code rollout undo} 只退得动
+     * {@code revisionHistoryLimit}（默认 10）以内的那些。
+     */
+    static Map<String, Map<String, Integer>> imagePositions(List<ReleaseVersionEntry> sequence) {
+        Map<String, Map<String, Integer>> positions = new HashMap<>();
+        for (ReleaseVersionEntry entry : sequence) {
+            if (entry.application() == null || entry.imageTag() == null) {
+                continue;
+            }
+            Map<String, Integer> byApp = positions.computeIfAbsent(entry.application(), key -> new HashMap<>());
+            if (!byApp.containsKey(entry.imageTag())) {
+                byApp.put(entry.imageTag(), byApp.size());
+            }
+        }
+        return positions;
+    }
+
+    private static Integer lookup(Map<String, Integer> byApp, String revision, String image) {
+        if (byApp == null) {
+            return null;
+        }
+        Integer pos = revision == null ? null : byApp.get("r:" + revision);
+        if (pos != null) {
+            return pos;
+        }
+        return image == null ? null : byApp.get("t:" + image);
     }
 }

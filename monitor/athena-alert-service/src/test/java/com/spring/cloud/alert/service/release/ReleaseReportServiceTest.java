@@ -398,6 +398,13 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("版本台账：同 tag 合成一行（首次/末次/最近一次结论），跨服务不串，空镜像跳过，按末次时间倒序")
     void mergesVersionsByImage() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "38", "order:1.3.0"),
+                new ReleaseVersionEntry("order-service", "39", "order:1.3.1"),
+                // 同一镜像发了两次、占了两个 revision：位次不能把 1.4.0 自己算成「前面还有一个版本」
+                new ReleaseVersionEntry("order-service", "40", "order:1.4.0"),
+                new ReleaseVersionEntry("order-service", "41", "order:1.4.0"),
+                new ReleaseVersionEntry("point-service", "7", "order:1.4.0")));
         when(repository.findVersionRuns(any(), any())).thenReturn(List.of(
                 new ReleaseVersionRun("order-service", "order:1.4.0", "40", false,
                         Instant.parse("2026-12-13T01:00:00Z")),
@@ -420,6 +427,37 @@ class ReleaseReportServiceTest {
         assertEquals(Instant.parse("2026-12-13T02:00:00Z"), order.lastFinishedAt());
         assertTrue(order.lastOk(), "最近一次是成功的");
         assertEquals("41", order.lastRevision(), "revision 取最近一次的，可直接喂 --rolled-back-to");
+        // 1.4.0 前面有 1.3.0、1.3.1 两个版本；同镜像重发占的 r41 不多占一位（按 revision 编号会是 3）
+        assertEquals(2, order.earlier(), "还能再退 2 个版本");
+        assertEquals(0, rows.get(0).earlier(), "point 在自己服务里也是第一版，位次各算各的");
+    }
+
+    @Test
+    @DisplayName("还能再退几个：重发不发新版本、台账里没这版就是 null、服务之间位次不串")
+    void leavesEarlierNullWhenUnknown() {
+        when(repository.findReleaseSequence()).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "38", "order:1.3.0"),
+                new ReleaseVersionEntry("order-service", "39", "order:1.4.0"),
+                // 同一个镜像重发一次：占了一个新 revision，但不是新版本，不能让后面的版本往后挪
+                new ReleaseVersionEntry("order-service", "40", "order:1.4.0"),
+                new ReleaseVersionEntry("other-service", "9", "other:2.0.0")));
+        when(repository.findVersionRuns(any(), any())).thenReturn(List.of(
+                new ReleaseVersionRun("order-service", "order:1.4.0", "40", true,
+                        Instant.parse("2026-12-13T01:00:00Z")),
+                // 台账里没有这个镜像（别人手工滚上去又撤回来的）：算不出，不能写 0
+                new ReleaseVersionRun("order-service", "order:9.9.9", "41", true,
+                        Instant.parse("2026-12-13T02:00:00Z")),
+                // other-service 这个镜像在自己服务里位次 0，不能被 order 的序列算成 1
+                new ReleaseVersionRun("other-service", "other:2.0.0", "9", true,
+                        Instant.parse("2026-12-13T03:00:00Z"))));
+
+        List<ReleaseVersionItem> rows = service.versions(null, 7);
+
+        assertEquals(3, rows.size(), rows.toString());
+        assertEquals("other-service", rows.get(0).application(), "末次时间倒序");
+        assertEquals(0, rows.get(0).earlier(), "位次按服务各算各的");
+        assertNull(rows.get(1).earlier(), "台账里查不到这版：null，不能写 0");
+        assertEquals(1, rows.get(2).earlier(), "1.4.0 前面只发了 1.3.0；重发的那次不算一版");
     }
 
     @Test

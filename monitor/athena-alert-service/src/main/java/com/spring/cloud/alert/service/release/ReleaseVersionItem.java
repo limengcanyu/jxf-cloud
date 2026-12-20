@@ -16,8 +16,11 @@ import java.time.Instant;
  * @param lastFinishedAt  末次发布结束时间
  * @param lastOk          最近一次发布的结论
  * @param lastRevision    最近一次发布的 revision，可空（可直接喂 {@code --rolled-back-to}）
+ * @param earlier         这一版在发布序列里的位次，即「比它更早发过几个不同的版本」；{@code null} 表示算不出
+ *                        ——按全历史算，不受 {@code days} 影响（可退的版本是历史概念），
+ *                        也正因为是全历史，它不是「k8s 还留着几个 ReplicaSet」（默认只留 10 个）
  */
 public record ReleaseVersionItem(String application, String imageTag, int releases, int failed,
                                  Instant firstFinishedAt, Instant lastFinishedAt, boolean lastOk,
-                                 String lastRevision) {
+                                 String lastRevision, Integer earlier) {
 }
