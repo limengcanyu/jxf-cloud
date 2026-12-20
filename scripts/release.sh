@@ -122,6 +122,8 @@ GAP_DETAIL_STATE=""
 TARGET_RELEASE_STATE=""
 # 回滚单的「还能再退几个版本」：台账里比退回去的那版更早发过的不同镜像数
 EARLIER_STATE=""
+# 回滚单的「候选版本」：比退回去的那版更早的版本，按从近到远列，标上次成没成
+CANDIDATE_STATE=""
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -260,6 +262,7 @@ write_ticket() {
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     [ -n "$TARGET_RELEASE_STATE" ] && echo "- 退回去的版本：${TARGET_RELEASE_STATE}"
     [ -n "$EARLIER_STATE" ] && echo "- 还能再退：${EARLIER_STATE}"
+    [ -n "$CANDIDATE_STATE" ] && echo "- 候选版本：${CANDIDATE_STATE}"
     [ -n "$SPAN_STATE" ] && echo "- 回滚跨度：${SPAN_STATE}"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
@@ -645,6 +648,7 @@ earlier_text() {
 describe_target_release() {
   TARGET_RELEASE_STATE=""
   EARLIER_STATE=""
+  CANDIDATE_STATE=""
   [ "$ROLLBACK" -eq 1 ] || return 0
   local image="$DEPLOY_IMAGE"
   # 回滚后镜像都读不到，就没有坐标去匹配；不猜
@@ -669,30 +673,67 @@ describe_target_release() {
     *) TARGET_RELEASE_STATE="查不到（alert-service 返回异常）"; return 0 ;;
   esac
   hit="$(printf '%s' "$out" | sed 's/},{/}\n{/g' | awk -v img="$image" '
-    BEGIN { target = "\"imageTag\":\"" img "\""; found = 0 }
+    BEGIN { target = "\"imageTag\":\"" img "\""; n = 0; t = 0 }
     {
-      if (found || !index($0, target)) next
-      found = 1
-      rel = ""; fail = ""; ok = 1
+      if (!index($0, "\"imageTag\":")) next
+      tag = ""; ear = ""; rel = ""; fail = ""
+      if (match($0, /"imageTag":"[^"]*"/)) tag = substr($0, RSTART + 12, RLENGTH - 13)
+      if (tag == "") next
+      if (match($0, /"earlier":[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:/, "", v); ear = v }
       if (match($0, /"releases":[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:/, "", v); rel = v }
       if (match($0, /"failed":[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:/, "", v); fail = v }
-      if (!index($0, "\"lastOk\":true")) ok = 0
-      tag = img; sub(/.*\//, "", tag)
-      part = tag " 上次发布" (ok ? "成功" : "失败")
-      if (rel != "") part = part "（发过 " rel " 次" (fail != "" && fail + 0 > 0 ? "，" fail " 次失败" : "") "）"
-      # 同一行记录上再取一位：earlier 认不出就留空，调用处就不写「还能再退」
-      ear = ""
-      if (match($0, /"earlier":[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:/, "", v); ear = v }
-      printf "%s|%s", part, ear
+      n++
+      tags[n] = tag; ears[n] = ear; rels[n] = rel; fails[n] = fail
+      oks[n] = index($0, "\"lastOk\":true") ? 1 : 0
+      if (index($0, target)) t = n
+    }
+    END {
+      if (t == 0) exit
+      short = tags[t]; sub(/.*\//, "", short)
+      part = short " 上次发布" (oks[t] ? "成功" : "失败")
+      if (rels[t] != "") part = part "（发过 " rels[t] " 次" (fails[t] != "" && fails[t] + 0 > 0 ? "，" fails[t] " 次失败" : "") "）"
+      cand = ""; cnt = 0; shown = 0
+      if (ears[t] != "" && ears[t] + 0 > 0) {
+        # 从近到远：位次 ear-1、ear-2 …… 0，一个位次只取一行
+        for (k = ears[t] - 1; k >= 0; k--) {
+          for (i = 1; i <= n; i++) {
+            if (i == t || ears[i] == "" || ears[i] + 0 != k) continue
+            cnt++
+            # 超过 5 个就只报数：单子是给人扫的，不是台账的副本
+            if (shown < 5) {
+              shown++
+              nm = tags[i]; sub(/.*\//, "", nm)
+              cand = cand (cand == "" ? "" : "｜") nm "（上次" (oks[i] ? "成功" : "失败") "）"
+            }
+            break
+          }
+        }
+        if (cnt == 0) cand = "查不到（比它更早的版本都在 30 天窗口外）"
+        else {
+          if (cnt > shown) cand = cand "…还有 " (cnt - shown) " 个"
+          # earlier 是全历史口径、候选只来自 30 天窗口：对不上要说清，别让人拿着数再查一遍
+          if (cnt < ears[t] + 0) cand = cand "（另有 " (ears[t] + 0 - cnt) " 个在 30 天窗口外）"
+        }
+      }
+      printf "%s|%s|%s", part, ears[t], cand
     }')"
-  # awk 吐的是「描述|earlier」，拆开：earlier 认不出（端点没给这个字段）时只写描述、不写这行
-  local desc="${hit%%|*}" earlier="${hit#*|}"
+  # awk 吐的是「描述|earlier|候选」，拆开：earlier 认不出（端点没给这个字段）时后两行都不写
+  local desc rest earlier cand
+  desc="${hit%%|*}"
+  rest="${hit#*|}"
+  earlier="${rest%%|*}"
+  cand="${rest#*|}"
   if [ -n "$desc" ]; then
     TARGET_RELEASE_STATE="$desc"
     echo "   退回去的版本：$desc"
     EARLIER_STATE="$(earlier_text "$earlier")"
     if [ -n "$EARLIER_STATE" ]; then
       echo "   还能再退：$EARLIER_STATE"
+    fi
+    # earlier=0（最早那版）时 awk 不给候选：没有更早的了，写「候选：无」是空话
+    if [ -n "$cand" ]; then
+      CANDIDATE_STATE="$cand"
+      echo "   候选版本：$cand"
     fi
     return 0
   fi
@@ -1281,14 +1322,26 @@ case "$*" in
     exit "${FAKE_ROLLBACK_CURL_EXIT:-0}" ;;
   *"/release/versions"*)
     # 回滚单「退回去的版本」：默认这一版发过 2 次、都失败——退回去的版本本身也不健康，是最该看见的情况。
+    # 台账里另外给两条更早的（earlier 1 成功、earlier 0 失败），单子上要按从近到远列成候选。
     # FAKE_VERSIONS_OK=1 演「上次成功、以前失败过 1 次」；FAKE_VERSIONS_EMPTY=1 演「一次都没发过」；
-    # FAKE_VERSIONS_CURL_EXIT=1 演「读不到」。
+    # FAKE_VERSIONS_CURL_EXIT=1 演「读不到」；FAKE_VERSIONS_MANY=1 演「候选多到要截断」（7 个）。
+    vcands="{\"application\":\"order-service\",\"imageTag\":\"registry/athena/order:1.3.1\",\"releases\":1,\"failed\":0,\"firstFinishedAt\":\"2026-12-15T09:00:00Z\",\"lastFinishedAt\":\"2026-12-15T09:00:00Z\",\"lastOk\":true,\"lastRevision\":\"39\",\"earlier\":1},"
+    vcands="${vcands}{\"application\":\"order-service\",\"imageTag\":\"registry/athena/order:1.3.0\",\"releases\":1,\"failed\":0,\"firstFinishedAt\":\"2026-12-12T09:00:00Z\",\"lastFinishedAt\":\"2026-12-12T09:00:00Z\",\"lastOk\":false,\"lastRevision\":\"38\",\"earlier\":0},"
     if [ -n "${FAKE_VERSIONS_EMPTY-}" ]; then
       echo '{"code":"0","message":"ok","data":[]}'
+    elif [ -n "${FAKE_VERSIONS_MANY-}" ]; then
+      vtarget="{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":2,\"failed\":2,\"firstFinishedAt\":\"2026-12-18T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":false,\"lastRevision\":\"42\",\"earlier\":7}"
+      vcands=""
+      for vi in 6 5 4 3 2 1 0; do
+        vcands="${vcands}{\"application\":\"order-service\",\"imageTag\":\"registry/athena/order:1.3.${vi}\",\"releases\":1,\"failed\":0,\"firstFinishedAt\":\"2026-12-10T09:05:00Z\",\"lastFinishedAt\":\"2026-12-10T09:05:00Z\",\"lastOk\":true,\"lastRevision\":\"3${vi}\",\"earlier\":${vi}},"
+      done
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[${vcands}${vtarget}]}"
     elif [ -n "${FAKE_VERSIONS_OK-}" ]; then
-      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":3,\"failed\":1,\"firstFinishedAt\":\"2026-12-17T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":true,\"lastRevision\":\"42\",\"earlier\":${FAKE_VERSIONS_EARLIER-0}}]}"
+      vtarget="{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":3,\"failed\":1,\"firstFinishedAt\":\"2026-12-17T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":true,\"lastRevision\":\"42\",\"earlier\":${FAKE_VERSIONS_EARLIER-0}}"
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[${vcands}${vtarget}]}"
     else
-      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":2,\"failed\":2,\"firstFinishedAt\":\"2026-12-18T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":false,\"lastRevision\":\"42\",\"earlier\":${FAKE_VERSIONS_EARLIER-2}}]}"
+      vtarget="{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":2,\"failed\":2,\"firstFinishedAt\":\"2026-12-18T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":false,\"lastRevision\":\"42\",\"earlier\":${FAKE_VERSIONS_EARLIER-2}}"
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[${vcands}${vtarget}]}"
     fi
     exit "${FAKE_VERSIONS_CURL_EXIT:-0}" ;;
   *"/release/history"*)
@@ -1341,6 +1394,7 @@ FAKE
   assert_eq "发布单不查退回去的版本" "$(grep -c '/release/versions' "$log_a")" "0"
   assert_eq "发布单不写退回去的版本" "$(grep -c '退回去的版本' "$tmp/ticket-a.md")" "0"
   assert_eq "发布单不写还能再退" "$(grep -c '还能再退' "$tmp/ticket-a.md")" "0"
+  assert_eq "发布单不写候选版本" "$(grep -c '候选版本' "$tmp/ticket-a.md")" "0"
   assert_contains "空着就明说" "$tmp/a.out" "没有别的发布在滚"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
@@ -1480,6 +1534,8 @@ FAKE
   assert_contains "按回滚后的镜像去查台账" "$log_d" \
     "/release/versions?application=order-service&days=30"
   assert_contains "回滚单写了还能再退几个版本" "$tmp/ticket-d.md" "- 还能再退：2 个版本"
+  assert_contains "回滚单把候选版本列出来（从近到远，标上次成没成）" "$tmp/ticket-d.md" \
+    "- 候选版本：order:1.3.1（上次成功）｜order:1.3.0（上次失败）"
 
   # 退回去的这版上次是成功的：也要说清「以前失败过 1 次」，别让人以为这版一直很稳
   log_d2="$tmp/d2.log"
@@ -1495,6 +1551,7 @@ FAKE
     "- 退回去的版本：order:1.4.0 上次发布成功（发过 3 次，1 次失败）"
   assert_contains "最早的那版说清再退会失败" "$tmp/ticket-d2.md" \
     "- 还能再退：0 个（这一版已经是最早的，再退 undo 会失败）"
+  assert_eq "最早那版不列候选（没有更早的了）" "$(grep -c '候选版本' "$tmp/ticket-d2.md")" "0"
 
   # 这版从没发过（比如别人手动滚上去又撤回来）：写「查不到」，不编一个结论
   log_d3="$tmp/d3.log"
@@ -1510,6 +1567,7 @@ FAKE
     "- 退回去的版本：查不到（监控里没有这个镜像的发布记录）"
   assert_eq "查不到这版时不写还能再退（算不出不能当 0）" \
     "$(grep -c '还能再退' "$tmp/ticket-d3.md")" "0"
+  assert_eq "查不到这版时也不列候选" "$(grep -c '候选版本' "$tmp/ticket-d3.md")" "0"
 
   # 台账里更早的版本比 k8s 留的 ReplicaSet 还多：得说清这是台账口径，别读成「能连退 12 次」
   log_d4="$tmp/d4.log"
@@ -1523,6 +1581,21 @@ FAKE
   assert_eq "退得再多也不影响回滚" "$code" "0"
   assert_contains "超过 k8s 保留数就补一句提示" "$tmp/ticket-d4.md" \
     "- 还能再退：12 个版本（超过 k8s 默认只留 10 个 ReplicaSet，更早的退不回去）"
+  assert_contains "窗口外的那几个要说清 12 和 2 的差" "$tmp/ticket-d4.md" \
+    "- 候选版本：order:1.3.1（上次成功）｜order:1.3.0（上次失败）（另有 10 个在 30 天窗口外）"
+
+  # 候选多到要截断：只列 5 个，其余报数——单子是给人扫的，不是台账的副本
+  log_d5="$tmp/d5.log"
+  : > "$log_d5"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d5" FAKE_VERSIONS_MANY=1 \
+    "$0" --application order-service --rollback --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-d5.md" >"$tmp/d5.out" 2>&1 || code=$?
+  assert_eq "候选再多也不影响回滚" "$code" "0"
+  assert_contains "候选最多列 5 个、其余报数" "$tmp/ticket-d5.md" \
+    "- 候选版本：order:1.3.6（上次成功）｜order:1.3.5（上次成功）｜order:1.3.4（上次成功）｜order:1.3.3（上次成功）｜order:1.3.2（上次成功）…还有 2 个"
   local l_undo l_status l_check l_stop l_curl2
   l_undo="$(grep -n "rollout undo" "$log_d" | head -1 | cut -d: -f1)"
   l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
