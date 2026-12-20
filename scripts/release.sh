@@ -57,6 +57,7 @@
 #   配不上就写「算不出（原因）」，不拿别人的发布时间凑数；失败只 [warn]，不改回滚结论。
 #   发布单把 revision 差解读成「中间隔了几次发布」（见 docs/design/release-revision-gap.md）。
 #   中间那几次是谁、成没成也列在单子上（见 docs/design/release-gap-detail.md）。
+#   回滚单写「退回去的版本」上次成没成（见 docs/design/rollback-target-health.md）。
 #          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
 #          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
 # 操作人留痕（见 docs/design/release-operator.md）：
@@ -116,6 +117,8 @@ VERSION_STATE="未比较"
 VERSION_GAP_STATE=""
 # 发布单的「中间的发布」：只在版本跨度成立时查，列出区间内的记录
 GAP_DETAIL_STATE=""
+# 回滚单的「退回去的版本」：回滚后读到的镜像在监控里上次成没成
+TARGET_RELEASE_STATE=""
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -252,6 +255,7 @@ write_ticket() {
     [ -n "$GAP_DETAIL_STATE" ] && echo "- 中间的发布：${GAP_DETAIL_STATE}"
     echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
+    [ -n "$TARGET_RELEASE_STATE" ] && echo "- 退回去的版本：${TARGET_RELEASE_STATE}"
     [ -n "$SPAN_STATE" ] && echo "- 回滚跨度：${SPAN_STATE}"
     echo "- 静默：${DURATION}（${SILENCE_STATE}）"
     if [ -n "$REPORT" ]; then
@@ -612,6 +616,56 @@ iso_to_epoch() {
   base="${base%Z}"
   TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$base" +%s 2>/dev/null && return 0
   TZ=UTC date -d "${base}" +%s 2>/dev/null
+}
+
+# 退回去的那版当时成没成：用回滚后读到的镜像去 /release/versions 精确匹配。
+# 不用 --rolled-back-to：实际退到哪由 rollout undo 按 ReplicaSet 历史决定，读回来才是事实。
+# 旁路：查不到只写原因，不改回滚结论、不改退出码。
+describe_target_release() {
+  TARGET_RELEASE_STATE=""
+  [ "$ROLLBACK" -eq 1 ] || return 0
+  local image="$DEPLOY_IMAGE"
+  # 回滚后镜像都读不到，就没有坐标去匹配；不猜
+  [ -n "$image" ] || return 0
+  if [ -z "$ALERT_URL" ]; then
+    TARGET_RELEASE_STATE="查不到（没配 --alert-url）"
+    return 0
+  fi
+  local url="$ALERT_URL/release/versions?application=$(url_encode "$APPLICATION")&days=30"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $CURL -sS --max-time 5 $url"
+    return 0
+  fi
+  local out hit
+  if ! out="$("$CURL" -sS --max-time 5 "$url" 2>&1)"; then
+    TARGET_RELEASE_STATE="查不到（读不到 /release/versions）"
+    echo "   [warn] 退回去的版本没查成（读不到 /release/versions）：${out:-无输出}" >&2
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) TARGET_RELEASE_STATE="查不到（alert-service 返回异常）"; return 0 ;;
+  esac
+  hit="$(printf '%s' "$out" | sed 's/},{/}\n{/g' | awk -v img="$image" '
+    BEGIN { target = "\"imageTag\":\"" img "\""; found = 0 }
+    {
+      if (found || !index($0, target)) next
+      found = 1
+      rel = ""; fail = ""; ok = 1
+      if (match($0, /"releases":[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:/, "", v); rel = v }
+      if (match($0, /"failed":[0-9]+/)) { v = substr($0, RSTART, RLENGTH); sub(/.*:/, "", v); fail = v }
+      if (!index($0, "\"lastOk\":true")) ok = 0
+      tag = img; sub(/.*\//, "", tag)
+      part = tag " 上次发布" (ok ? "成功" : "失败")
+      if (rel != "") part = part "（发过 " rel " 次" (fail != "" && fail + 0 > 0 ? "，" fail " 次失败" : "") "）"
+      printf "%s", part
+    }')"
+  if [ -n "$hit" ]; then
+    TARGET_RELEASE_STATE="$hit"
+    echo "   退回去的版本：$hit"
+    return 0
+  fi
+  TARGET_RELEASE_STATE="查不到（监控里没有这个镜像的发布记录）"
 }
 
 # 回滚当场报跨度：这次退了几版。读 /release/rollback-targets 的 lastHops（窗口内最近一次回滚）。
@@ -1060,6 +1114,7 @@ run_rollback() {
     SILENCE_STATE="dry-run 未动"
     upload_rollback
     hint_rollback_span
+    describe_target_release
     echo "== 回滚完成（dry-run，未执行任何命令）"
     return 0
   fi
@@ -1068,6 +1123,7 @@ run_rollback() {
     end_step "失败"
     SILENCE_STATE="撤静默失败"
     SPAN_STATE="算不出（撤静默失败，回滚记录没上报）"
+    describe_target_release
     write_ticket "回滚完成但撤静默失败" "手动执行：$SILENCE_CMD stop ${APPLICATION}（静默最长 ${DURATION} 后也会自动失效）。"
     return 1
   fi
@@ -1076,6 +1132,7 @@ run_rollback() {
   warn_leftover_silence
   upload_rollback
   hint_rollback_span
+  describe_target_release
   if [ "$CHECK_FAILED" -eq 1 ]; then
     echo "== 回滚已执行：$DEPLOY 已回到上一个版本、静默已解除，但**回滚后自查未通过**"
     echo "   静默已解，所以告警会继续响——这正是想要的：旧版本仍不健康就别让它安静"
@@ -1191,6 +1248,18 @@ case "$*" in
     # 跨度读出来会张冠李戴，单子必须写「算不出」而不是拿旧值充数。
     echo '{"code":"0","message":"ok","data":{"id":9}}'
     exit "${FAKE_ROLLBACK_CURL_EXIT:-0}" ;;
+  *"/release/versions"*)
+    # 回滚单「退回去的版本」：默认这一版发过 2 次、都失败——退回去的版本本身也不健康，是最该看见的情况。
+    # FAKE_VERSIONS_OK=1 演「上次成功、以前失败过 1 次」；FAKE_VERSIONS_EMPTY=1 演「一次都没发过」；
+    # FAKE_VERSIONS_CURL_EXIT=1 演「读不到」。
+    if [ -n "${FAKE_VERSIONS_EMPTY-}" ]; then
+      echo '{"code":"0","message":"ok","data":[]}'
+    elif [ -n "${FAKE_VERSIONS_OK-}" ]; then
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":3,\"failed\":1,\"firstFinishedAt\":\"2026-12-17T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":true,\"lastRevision\":\"42\"}]}"
+    else
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"application\":\"order-service\",\"imageTag\":\"${FAKE_IMAGE-registry/athena/order:1.4.0}\",\"releases\":2,\"failed\":2,\"firstFinishedAt\":\"2026-12-18T09:05:00Z\",\"lastFinishedAt\":\"2026-12-19T09:05:00Z\",\"lastOk\":false,\"lastRevision\":\"42\"}]}"
+    fi
+    exit "${FAKE_VERSIONS_CURL_EXIT:-0}" ;;
   *"/release/history"*)
     # 回滚单的「存活时长」：最近一条发布记录。默认给「5 分钟前、同镜像」以外的中性值——
     # 用 FAKE_RELEASE_FINISHED 直接给 ISO 时间，FAKE_RELEASE_IMAGE 给镜像 tag。
@@ -1238,6 +1307,8 @@ FAKE
   assert_eq "全绿退出码" "$code" "0"
   assert_eq "连续发布不写版本跨度（没有噪音）" "$(grep -c '版本跨度' "$tmp/ticket-a.md")" "0"
   assert_eq "连续发布不多查一次 history" "$(grep -c '/release/history' "$log_a")" "0"
+  assert_eq "发布单不查退回去的版本" "$(grep -c '/release/versions' "$log_a")" "0"
+  assert_eq "发布单不写退回去的版本" "$(grep -c '退回去的版本' "$tmp/ticket-a.md")" "0"
   assert_contains "空着就明说" "$tmp/a.out" "没有别的发布在滚"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
@@ -1372,6 +1443,36 @@ FAKE
   assert_contains "回滚单记了跨度（事后翻单子知道退了几版）" "$tmp/ticket-d.md" "- 回滚跨度：1 个版本"
   assert_eq "回滚单不写「版本跨度」（undo 自己也会推 revision）" \
     "$(grep -c '版本跨度' "$tmp/ticket-d.md")" "0"
+  assert_contains "回滚单写了退回去的版本上次成没成" "$tmp/ticket-d.md" \
+    "- 退回去的版本：order:1.4.0 上次发布失败（发过 2 次，2 次失败）"
+  assert_contains "按回滚后的镜像去查台账" "$log_d" \
+    "/release/versions?application=order-service&days=30"
+
+  # 退回去的这版上次是成功的：也要说清「以前失败过 1 次」，别让人以为这版一直很稳
+  log_d2="$tmp/d2.log"
+  : > "$log_d2"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d2" FAKE_VERSIONS_OK=1 \
+    "$0" --application order-service --rollback --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-d2.md" >"$tmp/d2.out" 2>&1 || code=$?
+  assert_eq "上次成功的版本也退出 0" "$code" "0"
+  assert_contains "成功的版本连次数一起写" "$tmp/ticket-d2.md" \
+    "- 退回去的版本：order:1.4.0 上次发布成功（发过 3 次，1 次失败）"
+
+  # 这版从没发过（比如别人手动滚上去又撤回来）：写「查不到」，不编一个结论
+  log_d3="$tmp/d3.log"
+  : > "$log_d3"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d3" FAKE_VERSIONS_EMPTY=1 \
+    "$0" --application order-service --rollback --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-d3.md" >"$tmp/d3.out" 2>&1 || code=$?
+  assert_eq "查不到也不影响回滚" "$code" "0"
+  assert_contains "没发过的镜像就写查不到" "$tmp/ticket-d3.md" \
+    "- 退回去的版本：查不到（监控里没有这个镜像的发布记录）"
   local l_undo l_status l_check l_stop l_curl2
   l_undo="$(grep -n "rollout undo" "$log_d" | head -1 | cut -d: -f1)"
   l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
