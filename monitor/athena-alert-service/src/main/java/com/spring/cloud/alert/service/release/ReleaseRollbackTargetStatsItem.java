@@ -12,6 +12,9 @@ import java.time.Instant;
  * @param checked       其中填了目标、真的核对过的
  * @param known         核对通过：目标版本在发布台账里查得到
  * @param unknown       核对不通过：查不到（告警 {@code AthenaReleaseRollbackUnknownVersion} 点亮的那些）
+ * @param unfilled     窗口内压根没填 {@code rolledBackTo} 的单子：无从核对，既不算命中也不算不命中。
+ *                     与 {@code unknown} 分开数——那是「填了但查不到」（登记错、版本没发过），
+ *                     这是「没填」（操作习惯），混在一起看不出该改哪一个
  * @param hitRate       {@code known / checked}，两位小数；{@code checked=0} 时为 {@code null}
  *                      ——0 会被读成「一次都没命中」，那是相反的意思
  * @param maxHops       窗口内最大一次回滚跳过的版本数（按发布序列的位次差）；一次都算不出来时为 {@code null}
@@ -22,6 +25,6 @@ import java.time.Instant;
  * @param lastUnknownAt 最近一次核对不通过的回滚收尾时间；没有则 {@code null}
  */
 public record ReleaseRollbackTargetStatsItem(String application, int rollbacks, int checked, int known,
-                                             int unknown, Double hitRate, Integer maxHops, Integer lastHops,
-                                             Instant lastUnknownAt) {
+                                             int unknown, int unfilled, Double hitRate, Integer maxHops,
+                                             Integer lastHops, Instant lastUnknownAt) {
 }

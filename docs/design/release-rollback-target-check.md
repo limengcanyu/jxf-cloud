@@ -31,10 +31,14 @@ GET /release/rollback-targets?days=30&application=order-service
 | `checked` | 其中**填了** `rolledBackTo`、真的核对过的 |
 | `known` | 核对通过：目标版本在发布台账里查得到 |
 | `unknown` | 核对不通过：查不到（就是告警点亮的那些） |
+| `unfilled` | 压根没填 `rolledBackTo`：无从核对，既不算命中也不算不命中 |
 | `hitRate` | `known / checked`，两位小数；`checked=0` 时为 `null` |
 | `lastUnknownAt` | 最近一次核对不通过的回滚收尾时间；没有则 `null` |
 
-`rollbacks - checked` 就是「没填目标、没法核对」的单子数——不单独给字段，但比 `checked` 与 `rollbacks` 一眼能看出来。
+`unfilled` 是 `rollbacks - checked` 的那个数，但**单独给字段**：`unknown` 与 `unfilled` 看着都是「没核对上」，
+要改的东西完全不同——前者是「填了但台账里查不到」，得查是不是版本登记错、单子填错或压根没发过；
+后者是「没填」，改的是填单习惯（多半是流水线模板缺了 `--rolled-back-to`）。
+两者混在一个数里，人只能挨条翻单子才知道该动哪儿。
 
 排序：`unknown` 倒序 → `application` 正序。第一个键让「最不可信的服务」排最前，第二个只为相等时不抖。
 
@@ -76,14 +80,16 @@ GET /release/rollback-targets?days=30&application=order-service
 ## 测试
 
 1. `ReleaseReportServiceTest`：
-   - 三张回滚单（一填了能查到、一填了查不到、一没填）→ `rollbacks=3` / `checked=2` / `known=1` / `unknown=1` / `hitRate=0.5`，
-     `lastUnknownAt` 是那张查不到的时间；
+   - 三张回滚单（一填了能查到、一填了查不到、一没填）→ `rollbacks=3` / `checked=2` / `known=1` / `unknown=1` /
+     `unfilled=1` / `hitRate=0.5`，`lastUnknownAt` 是那张查不到的时间（没填那张不算）；
    - 同一服务同一目标版本出现两次 → `hasReleaseWithVersion` 只被调一次（去重）；
-   - 全都没填目标 → `checked=0`、`hitRate` 是 `null`、`lastUnknownAt` 是 `null`；
+   - 全都没填目标 → `checked=0`、`unfilled=1`、`hitRate` 是 `null`、`lastUnknownAt` 是 `null`；
    - 排序：`unknown` 多的排前面；
    - 非法 `application` 400 且不查库。
 2. `ReleaseReportIntegrationTest`：一个服务发一版 `revision=7`，再回滚三次（到 `7` 命中、到 `41` 不命中、不填目标）
    → `rollbacks=3` / `checked=2` / `known=1` / `unknown=1` / `hitRate=0.5`；
-   另一个服务只回滚到没发过的版本 → 排第一（`unknown=1` 但 `checked=1`），验证排序与隔离。
+   另一个服务只回滚到没发过的版本 → 排第一（`unknown=1` 但 `checked=1`），验证排序与隔离；
+   只撤过一次且没填目标的服务 → `checked=0` / `unfilled=1` / `hitRate=null`（「没填」不许混进 `unknown`）。
 3. 有效性验证：① 把 `unknown` 的累加挪到 `known` 分支 → 单测的 `unknown`/`hitRate` 断言红；
-   ② 去掉 `(application, rolledBackTo)` 去重（每次都查库）→ 去重那条单测红。
+   ② 去掉 `(application, rolledBackTo)` 去重（每次都查库）→ 去重那条单测红；
+   ③ 把 `tally.unfilled++` 挪回 `unknown`（即 `unknown++`）→ `unfilled` 的两条单测与两条集成断言红。

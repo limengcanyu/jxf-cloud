@@ -448,6 +448,7 @@ public class ReleaseReportService {
         private int checked;
         private int known;
         private int unknown;
+        private int unfilled;
         private Integer maxHops;
         private Integer lastHops;
         private Instant lastUnknownAt;
@@ -506,6 +507,9 @@ public class ReleaseReportService {
             TargetTally tally = tallies.computeIfAbsent(run.application(), key -> new TargetTally());
             tally.rollbacks++;
             if (run.rolledBackTo() == null) {
+                // 没填目标：无从核对。单独计数——「没填」是操作习惯，「填了查不到」是数据问题，
+                // 两者混在 unknown 里会让人去查台账，其实该改的是填单习惯
+                tally.unfilled++;
                 // 最近那条没填目标：它就是「刚才那次」，跨度算不出，别拿更早那条的值冒充
                 tally.lastHops = null;
                 continue;
@@ -533,8 +537,8 @@ public class ReleaseReportService {
         for (Map.Entry<String, TargetTally> entry : tallies.entrySet()) {
             TargetTally tally = entry.getValue();
             rows.add(new ReleaseRollbackTargetStatsItem(entry.getKey(), tally.rollbacks, tally.checked,
-                    tally.known, tally.unknown, hitRate(tally.checked, tally.known), tally.maxHops,
-                    tally.lastHops, tally.lastUnknownAt));
+                    tally.known, tally.unknown, tally.unfilled, hitRate(tally.checked, tally.known),
+                    tally.maxHops, tally.lastHops, tally.lastUnknownAt));
         }
         rows.sort(Comparator.comparingInt(ReleaseRollbackTargetStatsItem::unknown).reversed()
                 .thenComparing(ReleaseRollbackTargetStatsItem::application));

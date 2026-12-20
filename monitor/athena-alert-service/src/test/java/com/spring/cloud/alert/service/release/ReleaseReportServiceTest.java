@@ -527,6 +527,7 @@ class ReleaseReportServiceTest {
         assertEquals(2, row.checked(), "只有填了目标的两次真的核对过");
         assertEquals(1, row.known());
         assertEquals(1, row.unknown());
+        assertEquals(1, row.unfilled(), "没填目标那张单独计数，不许混进 unknown（那是「填了查不到」）");
         assertEquals(0.5d, row.hitRate(), "核对两次命中一次 = 0.5");
         assertEquals(Instant.parse("2026-12-17T07:00:00Z"), row.lastUnknownAt(),
                 "最近一次查不到是 07:00 那张（08:00 那张没填，不算）");
@@ -560,6 +561,7 @@ class ReleaseReportServiceTest {
         assertEquals(0, row.checked());
         assertEquals(0, row.known());
         assertEquals(0, row.unknown());
+        assertEquals(1, row.unfilled(), "一张没填就是 unfilled=1");
         assertNull(row.hitRate(), "没有核对过就没有命中率");
         assertNull(row.lastUnknownAt());
         verify(repository, never()).hasReleaseWithVersion(any(), any());

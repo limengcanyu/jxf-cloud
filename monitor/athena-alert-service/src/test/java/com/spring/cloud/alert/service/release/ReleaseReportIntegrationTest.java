@@ -671,11 +671,13 @@ class ReleaseReportIntegrationTest {
         assertTrue(hit.contains("\"checked\":2"), hit);
         assertTrue(hit.contains("\"known\":1"), "revision 7 发过，那次算命中：" + hit);
         assertTrue(hit.contains("\"unknown\":1"), "41 没发过，那次算查不到：" + hit);
+        assertTrue(hit.contains("\"unfilled\":1"), "第三条没填目标，单独记在 unfilled：" + hit);
         assertTrue(hit.contains("\"hitRate\":0.5"), hit);
         assertFalse(hit.contains("\"lastUnknownAt\":null"), "查不到的那次要留下时间：" + hit);
 
         String unchecked = rowOf(json, "unchecked-only-service");
         assertTrue(unchecked.contains("\"checked\":0"), unchecked);
+        assertTrue(unchecked.contains("\"unfilled\":1"), "这条只撤了一次、没填目标：" + unchecked);
         assertTrue(unchecked.contains("\"hitRate\":null"), "没核对过就没有命中率：" + unchecked);
 
         assertTrue(json.indexOf("miss-only-service") < json.indexOf("target-check-service"),
