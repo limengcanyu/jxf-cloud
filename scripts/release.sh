@@ -124,6 +124,8 @@ TARGET_RELEASE_STATE=""
 EARLIER_STATE=""
 # 回滚单的「候选版本」：比退回去的那版更早的版本，按从近到远列，标上次成没成
 CANDIDATE_STATE=""
+# 回滚单的「处置建议」：把上面几行的事实翻成一句下一步该干什么
+ADVICE_STATE=""
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -244,6 +246,7 @@ write_ticket() {
   [ -n "$rows" ] || rows="| （还没走到任何步骤） | 0s | — |
 "
   resolve_operator
+  ADVICE_STATE="$(advice_text)"
   dir="$(dirname "$TICKET")"
   mkdir -p "$dir" 2>/dev/null || true
   # 先在内存里渲染完整一份：直写重定向失败会在磁盘满时留下半份单子，比没有更糟
@@ -253,6 +256,7 @@ write_ticket() {
     echo
     echo "- 时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
     echo "- 结论：$verdict"
+    [ -n "$ADVICE_STATE" ] && echo "- 处置建议：${ADVICE_STATE}"
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 版本：$(version_line)"
     echo "- 版本变化：${VERSION_STATE}"
@@ -628,6 +632,38 @@ iso_to_epoch() {
 # 退回去的那版当时成没成：用回滚后读到的镜像去 /release/versions 精确匹配。
 # 不用 --rolled-back-to：实际退到哪由 rollout undo 按 ReplicaSet 历史决定，读回来才是事实。
 # 旁路：查不到只写原因，不改回滚结论、不改退出码。
+# 处置建议：只读已经写进单子的那几行（退回去的版本 / 还能再退 / 候选版本），不再查接口——
+# 建议要跟着事实走，不能有自己的数据源。推不出来就返回空串，调用处不写这一行：猜一句比不说更糟。
+advice_text() {
+  case "$TARGET_RELEASE_STATE" in
+    *'上次发布成功'*)
+      echo "这一版上次是成功的：先看日志找根因，不用再退"
+      return 0 ;;
+    *'上次发布失败'*) ;;
+    *'查不到'*)
+      echo "监控里没有这版的发布记录：先确认这个镜像是不是正常发的，别在没记录时继续退"
+      return 0 ;;
+    *) return 0 ;;
+  esac
+  case "$CANDIDATE_STATE" in
+    '')
+      echo "没有更早的版本可退了：前滚发修复版，或人工介入"
+      return 0 ;;
+    '查不到'*)
+      echo "窗口里查不到更早的版本：去 /release/versions 或 history 确认上一版，再 --rolled-back-to"
+      return 0 ;;
+  esac
+  # 指向第一个候选（离现在最近那个）：真要退大概率只退一格，跳过一格退得更远是人的判断
+  local first tag
+  first="$(printf '%s' "$CANDIDATE_STATE" | sed 's/｜.*//')"
+  tag="$(printf '%s' "$first" | sed 's/（.*//')"
+  case "$first" in
+    *'（上次成功）'*) echo "再退一次到 ${tag}（它上次是成功的）" ;;
+    *'（上次失败）'*) echo "再退一次到 ${tag}，但它上次也失败过——退之前先确认是不是同一个问题" ;;
+    *) return 0 ;;
+  esac
+}
+
 # 「还能再退几个版本」的措辞。入参是 /release/versions 的 earlier：台账里比这一版更早发过的不同镜像数。
 # 三档分开写：0 是「真的无路可退」（说清楚 undo 会失败），>10 要提醒这是台账口径——
 # rollout undo 只能退到 revisionHistoryLimit（k8s 默认 10）以内的 ReplicaSet，更早的退不回去。
@@ -1325,8 +1361,13 @@ case "$*" in
     # 台账里另外给两条更早的（earlier 1 成功、earlier 0 失败），单子上要按从近到远列成候选。
     # FAKE_VERSIONS_OK=1 演「上次成功、以前失败过 1 次」；FAKE_VERSIONS_EMPTY=1 演「一次都没发过」；
     # FAKE_VERSIONS_CURL_EXIT=1 演「读不到」；FAKE_VERSIONS_MANY=1 演「候选多到要截断」（7 个）。
-    vcands="{\"application\":\"order-service\",\"imageTag\":\"registry/athena/order:1.3.1\",\"releases\":1,\"failed\":0,\"firstFinishedAt\":\"2026-12-15T09:00:00Z\",\"lastFinishedAt\":\"2026-12-15T09:00:00Z\",\"lastOk\":true,\"lastRevision\":\"39\",\"earlier\":1},"
+    # 候选的成败可切：FAKE_VERSIONS_CAND_FAIL=1 演「能退的那几个上次也都失败」；
+    # FAKE_VERSIONS_SOLO=1 演「目标在、更早的都在窗口外」——两种都决定处置建议怎么写。
+    vok=true
+    [ -n "${FAKE_VERSIONS_CAND_FAIL-}" ] && vok=false
+    vcands="{\"application\":\"order-service\",\"imageTag\":\"registry/athena/order:1.3.1\",\"releases\":1,\"failed\":0,\"firstFinishedAt\":\"2026-12-15T09:00:00Z\",\"lastFinishedAt\":\"2026-12-15T09:00:00Z\",\"lastOk\":${vok},\"lastRevision\":\"39\",\"earlier\":1},"
     vcands="${vcands}{\"application\":\"order-service\",\"imageTag\":\"registry/athena/order:1.3.0\",\"releases\":1,\"failed\":0,\"firstFinishedAt\":\"2026-12-12T09:00:00Z\",\"lastFinishedAt\":\"2026-12-12T09:00:00Z\",\"lastOk\":false,\"lastRevision\":\"38\",\"earlier\":0},"
+    [ -n "${FAKE_VERSIONS_SOLO-}" ] && vcands=""
     if [ -n "${FAKE_VERSIONS_EMPTY-}" ]; then
       echo '{"code":"0","message":"ok","data":[]}'
     elif [ -n "${FAKE_VERSIONS_MANY-}" ]; then
@@ -1395,6 +1436,7 @@ FAKE
   assert_eq "发布单不写退回去的版本" "$(grep -c '退回去的版本' "$tmp/ticket-a.md")" "0"
   assert_eq "发布单不写还能再退" "$(grep -c '还能再退' "$tmp/ticket-a.md")" "0"
   assert_eq "发布单不写候选版本" "$(grep -c '候选版本' "$tmp/ticket-a.md")" "0"
+  assert_eq "发布单不写处置建议" "$(grep -c '处置建议' "$tmp/ticket-a.md")" "0"
   assert_contains "空着就明说" "$tmp/a.out" "没有别的发布在滚"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
@@ -1536,6 +1578,8 @@ FAKE
   assert_contains "回滚单写了还能再退几个版本" "$tmp/ticket-d.md" "- 还能再退：2 个版本"
   assert_contains "回滚单把候选版本列出来（从近到远，标上次成没成）" "$tmp/ticket-d.md" \
     "- 候选版本：order:1.3.1（上次成功）｜order:1.3.0（上次失败）"
+  assert_contains "失败 + 有好的候选：直接指到哪个版本" "$tmp/ticket-d.md" \
+    "- 处置建议：再退一次到 order:1.3.1（它上次是成功的）"
 
   # 退回去的这版上次是成功的：也要说清「以前失败过 1 次」，别让人以为这版一直很稳
   log_d2="$tmp/d2.log"
@@ -1552,6 +1596,8 @@ FAKE
   assert_contains "最早的那版说清再退会失败" "$tmp/ticket-d2.md" \
     "- 还能再退：0 个（这一版已经是最早的，再退 undo 会失败）"
   assert_eq "最早那版不列候选（没有更早的了）" "$(grep -c '候选版本' "$tmp/ticket-d2.md")" "0"
+  assert_contains "上次成功：建议先查根因、别乱退" "$tmp/ticket-d2.md" \
+    "- 处置建议：这一版上次是成功的：先看日志找根因，不用再退"
 
   # 这版从没发过（比如别人手动滚上去又撤回来）：写「查不到」，不编一个结论
   log_d3="$tmp/d3.log"
@@ -1568,6 +1614,8 @@ FAKE
   assert_eq "查不到这版时不写还能再退（算不出不能当 0）" \
     "$(grep -c '还能再退' "$tmp/ticket-d3.md")" "0"
   assert_eq "查不到这版时也不列候选" "$(grep -c '候选版本' "$tmp/ticket-d3.md")" "0"
+  assert_contains "没记录就别继续退" "$tmp/ticket-d3.md" \
+    "- 处置建议：监控里没有这版的发布记录：先确认这个镜像是不是正常发的，别在没记录时继续退"
 
   # 台账里更早的版本比 k8s 留的 ReplicaSet 还多：得说清这是台账口径，别读成「能连退 12 次」
   log_d4="$tmp/d4.log"
@@ -1596,6 +1644,42 @@ FAKE
   assert_eq "候选再多也不影响回滚" "$code" "0"
   assert_contains "候选最多列 5 个、其余报数" "$tmp/ticket-d5.md" \
     "- 候选版本：order:1.3.6（上次成功）｜order:1.3.5（上次成功）｜order:1.3.4（上次成功）｜order:1.3.3（上次成功）｜order:1.3.2（上次成功）…还有 2 个"
+
+  # 退到的那版坏了、前面也没得退：只有前滚或人工
+  log_d6="$tmp/d6.log"
+  : > "$log_d6"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d6" FAKE_VERSIONS_EARLIER=0 \
+    "$0" --application order-service --rollback --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-d6.md" >"$tmp/d6.out" 2>&1 || code=$?
+  assert_contains "无路可退：说清只剩前滚或人工" "$tmp/ticket-d6.md" \
+    "- 处置建议：没有更早的版本可退了：前滚发修复版，或人工介入"
+
+  # 能退的那几个上次也失败：照样指过去，但先把风险说出来
+  log_d7="$tmp/d7.log"
+  : > "$log_d7"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d7" FAKE_VERSIONS_CAND_FAIL=1 \
+    "$0" --application order-service --rollback --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-d7.md" >"$tmp/d7.out" 2>&1 || code=$?
+  assert_contains "候选也坏：指过去但先提醒确认" "$tmp/ticket-d7.md" \
+    "- 处置建议：再退一次到 order:1.3.1，但它上次也失败过——退之前先确认是不是同一个问题"
+
+  # 目标在、更早的都在窗口外：别拿「还能再退 5 个」当有 5 个能直接退
+  log_d8="$tmp/d8.log"
+  : > "$log_d8"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_d8" FAKE_VERSIONS_SOLO=1 FAKE_VERSIONS_EARLIER=5 \
+    "$0" --application order-service --rollback --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --ticket "$tmp/ticket-d8.md" >"$tmp/d8.out" 2>&1 || code=$?
+  assert_contains "窗口里查不到候选：指去翻台账" "$tmp/ticket-d8.md" \
+    "- 处置建议：窗口里查不到更早的版本：去 /release/versions 或 history 确认上一版，再 --rolled-back-to"
   local l_undo l_status l_check l_stop l_curl2
   l_undo="$(grep -n "rollout undo" "$log_d" | head -1 | cut -d: -f1)"
   l_status="$(grep -n "rollout status" "$log_d" | head -1 | cut -d: -f1)"
