@@ -23,8 +23,11 @@ import java.time.Instant;
  *                      ——与 {@code maxHops} 分开：那是「最狠的一次」，这是「刚才那次」，
  *                      一天里退过五版、刚才只退一版，两个数不该混
  * @param lastUnknownAt 最近一次核对不通过的回滚收尾时间；没有则 {@code null}
+ * @param lastUnfilledAt 最近一次没填目标的回滚收尾时间；一次都没漏填则 {@code null}。
+ *                      与 {@code unfilled} 配对：那个数说明「漏了多少」，这个说明「还在不在漏」——
+ *                      累计 20 次漏填可能是三个月前的老账，也可能是昨天又漏了两次
  */
 public record ReleaseRollbackTargetStatsItem(String application, int rollbacks, int checked, int known,
                                              int unknown, int unfilled, Double hitRate, Integer maxHops,
-                                             Integer lastHops, Instant lastUnknownAt) {
+                                             Integer lastHops, Instant lastUnknownAt, Instant lastUnfilledAt) {
 }

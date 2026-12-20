@@ -531,6 +531,8 @@ class ReleaseReportServiceTest {
         assertEquals(0.5d, row.hitRate(), "核对两次命中一次 = 0.5");
         assertEquals(Instant.parse("2026-12-17T07:00:00Z"), row.lastUnknownAt(),
                 "最近一次查不到是 07:00 那张（08:00 那张没填，不算）");
+        assertEquals(Instant.parse("2026-12-17T08:00:00Z"), row.lastUnfilledAt(),
+                "没填那张的时间单独记：unfilled 说明漏了多少，这个说明还在不在漏");
     }
 
     @Test
@@ -562,9 +564,27 @@ class ReleaseReportServiceTest {
         assertEquals(0, row.known());
         assertEquals(0, row.unknown());
         assertEquals(1, row.unfilled(), "一张没填就是 unfilled=1");
+        assertEquals(Instant.parse("2026-12-17T06:00:00Z"), row.lastUnfilledAt());
         assertNull(row.hitRate(), "没有核对过就没有命中率");
         assertNull(row.lastUnknownAt());
         verify(repository, never()).hasReleaseWithVersion(any(), any());
+    }
+
+    @Test
+    @DisplayName("多张没填：lastUnfilledAt 取最近一张，与最近一次查不到的时间各记各的")
+    void rollbackTargetsCarriesLastUnfilledAt() {
+        when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T03:00:00Z"), null, null),
+                new ReleaseRollbackTarget("order-service", "41", Instant.parse("2026-12-17T05:00:00Z"), null, null),
+                new ReleaseRollbackTarget("order-service", null, Instant.parse("2026-12-17T09:00:00Z"), null, null)));
+        when(repository.hasReleaseWithVersion("order-service", "41")).thenReturn(false);
+
+        ReleaseRollbackTargetStatsItem row = service.rollbackTargets(null, 7).get(0);
+
+        assertEquals(2, row.unfilled(), "03:00 与 09:00 两张都没填");
+        assertEquals(Instant.parse("2026-12-17T09:00:00Z"), row.lastUnfilledAt(), "取最近那张没填的");
+        assertEquals(Instant.parse("2026-12-17T05:00:00Z"), row.lastUnknownAt(),
+                "查不到的时间不被「没填」那张顶掉");
     }
 
     @Test

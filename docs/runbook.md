@@ -550,8 +550,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
 长期不填就一直没有样本），见 [没填目标当场提一句](design/rollback-unfilled-hint.md)。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
-（`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt`，按 `unknown` 倒序、查不到次数相同按名字，
+（`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt` / `lastUnfilledAt`，按 `unknown` 倒序、查不到次数相同按名字，
 最不可信的服务排最前（见 [回滚目标核对率](design/release-rollback-target-check.md)）。
+`lastUnknownAt` 与 `lastUnfilledAt` 都是「最近一次」的时间，和累计数配对看：`unfilled` 攒了 20 次，可能是三个月前的老账，
+也可能是昨天又漏了两次——看 `lastUnfilledAt` 就知道还在不在漏，不用去翻单子
+（见 [漏填还在不在继续](design/rollback-last-unfilled.md)）。
 它和 `AthenaReleaseRollbackUnknownVersion` 用的是**同一个核对函数**，读数与告警不会分叉；`rollbacks - checked`
 就是没填 `rolledBackTo`、根本无法核对的单子数——那个数大，说明补传回滚单的习惯还没落下来。
 每行还有一个 `maxHops`：窗口内**最大**一次回滚跳过了几个版本（按该服务发布序列的位次差，同一版重发只算一版）——

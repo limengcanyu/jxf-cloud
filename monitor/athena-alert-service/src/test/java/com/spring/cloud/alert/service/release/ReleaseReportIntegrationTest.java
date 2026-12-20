@@ -21,6 +21,7 @@ import java.io.IOException;
 import java.time.Duration;
 import java.time.format.DateTimeFormatter;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -79,7 +80,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("推一份通过的报告：落库、/release/last 字段一致、Gauge=1")
     void recordsSuccessfulRelease() {
-        String body = postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+        String body = postReport("order-service", report(true, 11, 0, "1001", at(3, 12, 0)));
         assertTrue(body.contains("\"code\":\"0\""), body);
         assertTrue(body.contains("\"orderId\":\"1001\""), body);
 
@@ -97,7 +98,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("失败的报告：ok=false 落库，Gauge=0")
     void recordsFailedRelease() {
-        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", report(false, 0, 8, "", at(3, 12, 5)));
 
         assertEquals(false, jdbcTemplate.queryForObject("SELECT smoke_ok FROM release_record", Boolean.class));
         assertEquals(8, jdbcTemplate.queryForObject("SELECT failed FROM release_record", Integer.class));
@@ -110,7 +111,7 @@ class ReleaseReportIntegrationTest {
     @DisplayName("operator 落库贯通：history 与 record 都看得到是谁发的，不传就是 null")
     void operatorRoundTrip() {
         String with = postReport("order-service", "logs/ticket.md", "registry/athena/order:1.4.0", "42",
-                " zhang.san ", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+                " zhang.san ", report(true, 11, 0, "1001", at(3, 12, 0)));
         assertEquals("zhang.san",
                 jdbcTemplate.queryForObject("SELECT operator FROM release_record", String.class), with);
 
@@ -120,7 +121,7 @@ class ReleaseReportIntegrationTest {
         assertTrue(get("/release/record?id=" + id).contains("\"operator\":\"zhang.san\""));
 
         // 老调用方：不传这一项，读口是 null，而不是空串或「未知」
-        postReport("point-service", report(true, 4, 0, "", "2026-12-13T12:10:00Z"));
+        postReport("point-service", report(true, 4, 0, "", at(3, 12, 10)));
         assertTrue(get("/release/last?application=point-service").contains("\"operator\":null"),
                 "不传就留空，不能编一个名字出来");
         assertNull(jdbcTemplate.queryForObject(
@@ -131,10 +132,10 @@ class ReleaseReportIntegrationTest {
     @DisplayName("operator 超长与换行 400：别让它变成 Data too long 的 500")
     void rejectsBadOperator() {
         String longOne = postReport("order-service", null, null, null, "o".repeat(129),
-                report(true, 1, 0, "", "2026-12-13T12:00:00Z"));
+                report(true, 1, 0, "", at(3, 12, 0)));
         assertTrue(longOne.contains("\"code\":\"400\""), longOne);
         String newline = postReport("order-service", null, null, null, "zhang\nsan",
-                report(true, 1, 0, "", "2026-12-13T12:00:00Z"));
+                report(true, 1, 0, "", at(3, 12, 0)));
         assertTrue(newline.contains("\"code\":\"400\""), newline);
         assertEquals(0, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM release_record", Integer.class));
     }
@@ -143,11 +144,11 @@ class ReleaseReportIntegrationTest {
     @DisplayName("/release/history?operator=：只回这个人发的；没传人的记录不算进任何人的账")
     void historyFiltersByOperator() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "42", "zhang.san",
-                report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+                report(true, 11, 0, "1001", at(3, 12, 0)));
         postReport("order-service", null, "registry/athena/order:1.4.1", "43", "ci.bot",
-                report(true, 11, 0, "1002", "2026-12-13T12:05:00Z"));
+                report(true, 11, 0, "1002", at(3, 12, 5)));
         // 老调用方：没有 operator 这一项
-        postReport("order-service", report(true, 11, 0, "1003", "2026-12-13T12:10:00Z"));
+        postReport("order-service", report(true, 11, 0, "1003", at(3, 12, 10)));
 
         String mine = get("/release/history?application=order-service&operator=zhang.san");
         assertEquals(1, occurrences(mine, "\"application\":\"order-service\""),
@@ -185,8 +186,8 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("两个服务的记录：/release/last 不带参数取全局最新，带参数各取各的")
     void latestIsPerApplicationAndGlobal() {
-        postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
-        postReport("point-service", report(false, 3, 2, "", "2026-12-13T12:10:00Z"));
+        postReport("order-service", report(true, 11, 0, "1001", at(3, 12, 0)));
+        postReport("point-service", report(false, 3, 2, "", at(3, 12, 10)));
 
         assertTrue(getLast("order-service").contains("\"application\":\"order-service\""));
         assertTrue(getLast("point-service").contains("\"ok\":false"));
@@ -197,7 +198,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("/release/last 带报告原文：值班能直接看是哪几条断言红了")
     void latestCarriesReportJson() {
-        postReport("order-service", report(false, 9, 2, "", "2026-12-13T12:00:00Z"));
+        postReport("order-service", report(false, 9, 2, "", at(3, 12, 0)));
 
         String last = getLast("order-service");
         assertTrue(last.contains("\"reportJson\""), last);
@@ -207,16 +208,16 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("/release/history：倒序、按服务过滤、limit 生效、没记录给空数组而不是 404")
     void historyIsNewestFirstAndFiltered() {
-        postReport("order-service", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
-        postReport("order-service", report(false, 9, 2, "", "2026-12-13T12:05:00Z"));
-        postReport("order-service", report(false, 8, 3, "", "2026-12-13T12:10:00Z"));
-        postReport("point-service", report(true, 4, 0, "", "2026-12-13T12:20:00Z"));
+        postReport("order-service", report(true, 11, 0, "1001", at(3, 12, 0)));
+        postReport("order-service", report(false, 9, 2, "", at(3, 12, 5)));
+        postReport("order-service", report(false, 8, 3, "", at(3, 12, 10)));
+        postReport("point-service", report(true, 4, 0, "", at(3, 12, 20)));
 
         String history = get("/release/history?application=order-service");
         assertTrue(history.contains("\"code\":\"0\""), history);
         assertEquals(3, occurrences(history, "\"application\":\"order-service\""));
         assertTrue(history.contains("\"ticketPath\":null"), "没传 ticketPath 的历史项该是 null：" + history);
-        assertTrue(history.indexOf("2026-12-13T12:10:00Z") < history.indexOf("2026-12-13T12:05:00Z"),
+        assertTrue(history.indexOf(at(3, 12, 10)) < history.indexOf(at(3, 12, 5)),
                 "要按结束时间倒序：" + history);
         assertTrue(!history.contains("reportJson"), "历史摘要不带报告原文");
         assertTrue(!history.contains("point-service"), "按 application 过滤");
@@ -235,7 +236,7 @@ class ReleaseReportIntegrationTest {
     @DisplayName("ticketPath 落库并在 /release/last 回显；不传则为 null；含换行的路径 400")
     void ticketPathRoundTrip() {
         postReport("order-service", "logs/release-order-service.md", report(true, 11, 0, "1001",
-                "2026-12-13T12:00:00Z"));
+                at(3, 12, 0)));
 
         assertEquals("logs/release-order-service.md",
                 jdbcTemplate.queryForObject("SELECT ticket_path FROM release_record", String.class));
@@ -243,20 +244,20 @@ class ReleaseReportIntegrationTest {
                 getLast("order-service"));
 
         jdbcTemplate.update("DELETE FROM release_record");
-        postReport("order-service", report(true, 11, 0, "1002", "2026-12-13T12:01:00Z"));
+        postReport("order-service", report(true, 11, 0, "1002", at(3, 12, 1)));
         assertEquals(null, jdbcTemplate.queryForObject("SELECT ticket_path FROM release_record", String.class));
         assertTrue(getLast("order-service").contains("\"ticketPath\":null"), getLast("order-service"));
 
         assertTrue(postReport("order-service", "logs/a\nb.md", report(true, 1, 0, "1",
-                "2026-12-13T12:02:00Z")).contains("\"code\":\"400\""));
+                at(3, 12, 2))).contains("\"code\":\"400\""));
         assertEquals(1, count("SELECT COUNT(*) FROM release_record"), "脏路径不许落库");
     }
 
     @Test
     @DisplayName("history 摘要也带 ticketPath：一次看全最近几次的发布单在哪")
     void historyCarriesTicketPath() {
-        postReport("order-service", "logs/release-1.md", report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
-        postReport("order-service", "logs/release-2.md", report(false, 9, 2, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", "logs/release-1.md", report(true, 11, 0, "1001", at(3, 12, 0)));
+        postReport("order-service", "logs/release-2.md", report(false, 9, 2, "", at(3, 12, 5)));
 
         String history = get("/release/history?application=order-service");
         assertTrue(history.contains("\"ticketPath\":\"logs/release-2.md\""), history);
@@ -268,7 +269,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("回滚记录：kind=rollback 落库、/release/last 能查到、回滚 Gauge 有值而 smoke_ok 不动")
     void recordsRollback() {
-        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", report(false, 0, 8, "", at(3, 12, 5)));
 
         String body = postRollback("order-service", "logs/rollback-order-service.md", "41");
         assertTrue(body.contains("\"code\":\"0\""), body);
@@ -296,7 +297,7 @@ class ReleaseReportIntegrationTest {
     @DisplayName("image / revision 落库并在 /release/last 与 /release/history 回显；不传则都是 null")
     void imageAndRevisionRoundTrip() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "42",
-                report(true, 11, 0, "1001", "2026-12-13T12:00:00Z"));
+                report(true, 11, 0, "1001", at(3, 12, 0)));
 
         assertEquals("registry/athena/order:1.4.0", jdbcTemplate.queryForObject(
                 "SELECT image_tag FROM release_record", String.class));
@@ -309,7 +310,7 @@ class ReleaseReportIntegrationTest {
         assertTrue(history.contains("\"imageTag\":\"registry/athena/order:1.4.0\""), history);
 
         jdbcTemplate.update("DELETE FROM release_record");
-        postReport("order-service", null, null, null, report(true, 1, 0, "1002", "2026-12-13T12:01:00Z"));
+        postReport("order-service", null, null, null, report(true, 1, 0, "1002", at(3, 12, 1)));
         assertEquals(null, jdbcTemplate.queryForObject("SELECT image_tag FROM release_record", String.class));
         assertTrue(jdbcTemplate.queryForObject("SELECT revision FROM release_record", Object.class) == null,
                 "不传 revision 就该是 null");
@@ -322,11 +323,11 @@ class ReleaseReportIntegrationTest {
     @DisplayName("image 含换行 400 且不落库；超长同样拒")
     void rejectsBadImageAndRevision() {
         String body = postReport("order-service", null, "registry/athena/order:1.4\n0", null,
-                report(true, 1, 0, "1", "2026-12-13T12:00:00Z"));
+                report(true, 1, 0, "1", at(3, 12, 0)));
         assertTrue(body.contains("\"code\":\"400\""), body);
 
         String tooLong = postReport("order-service", null, null, "4".repeat(65),
-                report(true, 1, 0, "1", "2026-12-13T12:01:00Z"));
+                report(true, 1, 0, "1", at(3, 12, 1)));
         assertTrue(tooLong.contains("\"code\":\"400\""), tooLong);
         assertEquals(0, count("SELECT COUNT(*) FROM release_record"), "脏数据一条都不许落");
     }
@@ -334,7 +335,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("回滚记录也带 image / revision：回滚后跑的是哪一版一目了然")
     void rollbackCarriesImageAndRevision() {
-        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", report(false, 0, 8, "", at(3, 12, 5)));
         String body = postRollback("order-service", null, "41", "registry/athena/order:1.3.9", "43");
         assertTrue(body.contains("\"code\":\"0\""), body);
 
@@ -352,13 +353,13 @@ class ReleaseReportIntegrationTest {
     @DisplayName("/release/versions：每个 tag 发过几次、过没过、活了多久；按末次时间倒序，可只查一个服务")
     void versionLedger() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "40",
-                report(false, 3, 2, "1", "2026-12-13T12:00:00Z"));
+                report(false, 3, 2, "1", at(3, 12, 0)));
         postReport("order-service", null, "registry/athena/order:1.4.0", "41",
-                report(true, 5, 0, "2", "2026-12-13T12:01:00Z"));
+                report(true, 5, 0, "2", at(3, 12, 1)));
         postReport("order-service", null, "registry/athena/order:1.5.0", "42",
-                report(true, 5, 0, "3", "2026-12-13T12:02:00Z"));
+                report(true, 5, 0, "3", at(3, 12, 2)));
         postReport("point-service", null, "registry/athena/point:2.0.0", "7",
-                report(true, 5, 0, "4", "2026-12-13T12:03:00Z"));
+                report(true, 5, 0, "4", at(3, 12, 3)));
 
         String all = get("/release/versions?days=7");
         assertTrue(all.contains("\"imageTag\":\"registry/athena/order:1.4.0\",\"releases\":2,\"failed\":1"),
@@ -387,13 +388,13 @@ class ReleaseReportIntegrationTest {
     @DisplayName("/release/stats 的 reboots：同一镜像连着发几次数得出来，别的服务不串")
     void statsCountsReboots() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "40",
-                report(true, 5, 0, "1", "2026-12-13T12:00:00Z"));
+                report(true, 5, 0, "1", at(3, 12, 0)));
         postReport("order-service", null, "registry/athena/order:1.4.0", "41",
-                report(true, 5, 0, "2", "2026-12-13T12:01:00Z"));
+                report(true, 5, 0, "2", at(3, 12, 1)));
         postReport("order-service", null, "registry/athena/order:1.5.0", "42",
-                report(true, 5, 0, "3", "2026-12-13T12:02:00Z"));
+                report(true, 5, 0, "3", at(3, 12, 2)));
         postReport("point-service", null, "registry/athena/point:2.0.0", "7",
-                report(true, 5, 0, "4", "2026-12-13T12:03:00Z"));
+                report(true, 5, 0, "4", at(3, 12, 3)));
 
         String order = get("/release/stats?application=order-service&days=7");
         assertTrue(order.contains("\"reboots\":1"), "同一镜像连发两次 = 1：" + order);
@@ -408,12 +409,12 @@ class ReleaseReportIntegrationTest {
     @DisplayName("/release/history 能按镜像筛：同一个 tag 发过几次一目了然，老记录与不存在的不报错")
     void historyFiltersByImage() {
         postReport("order-service", null, "registry/athena/order:1.3.9", "39",
-                report(true, 5, 0, "1", "2026-12-13T12:00:00Z"));
+                report(true, 5, 0, "1", at(3, 12, 0)));
         postReport("order-service", null, "registry/athena/order:1.4.0", "40",
-                report(false, 4, 1, "2", "2026-12-13T12:01:00Z"));
+                report(false, 4, 1, "2", at(3, 12, 1)));
         postReport("order-service", null, "registry/athena/order:1.4.0", "41",
-                report(true, 5, 0, "3", "2026-12-13T12:02:00Z"));
-        postReport("payment-service", null, null, null, report(true, 5, 0, "4", "2026-12-13T12:03:00Z"));
+                report(true, 5, 0, "3", at(3, 12, 2)));
+        postReport("payment-service", null, null, null, report(true, 5, 0, "4", at(3, 12, 3)));
 
         String hits = getWithImage("/release/history", "registry/athena/order:1.4.0");
         assertEquals(2, occurrences(hits, "\"imageTag\":\"registry/athena/order:1.4.0\""),
@@ -439,7 +440,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("/release/history 带 kind：发布与回滚交替时一眼看出哪条是撤")
     void historyCarriesKind() {
-        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", report(false, 0, 8, "", at(3, 12, 5)));
         postRollback("order-service", "logs/rollback-order-service.md", "41");
 
         String history = get("/release/history?application=order-service");
@@ -452,7 +453,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("/release/history 带 kind：只捞回滚单，复盘「这个服务撤过几次」不用自己翻")
     void historyFiltersByKind() {
-        postReport("order-service", report(false, 0, 8, "", "2026-12-13T12:05:00Z"));
+        postReport("order-service", report(false, 0, 8, "", at(3, 12, 5)));
         postRollback("order-service", "logs/rollback-order-service.md", "41");
 
         String rollbacks = get("/release/history?application=order-service&kind=rollback");
@@ -494,7 +495,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("/release/record?id=：history 的 id 能接上详情，原文逐字带回")
     void recordByIdCarriesOriginalReport() {
-        String body = report(false, 9, 2, "1001", "2026-12-14T09:30:12Z");
+        String body = report(false, 9, 2, "1001", at(2, 9, 30));
         postReport("order-service", "logs/ticket.md", body);
 
         String history = get("/release/history?application=order-service");
@@ -523,18 +524,18 @@ class ReleaseReportIntegrationTest {
     @DisplayName("报告体里 requestNo/orderId 超列宽：真库也返回 400 而不是 500，且一行都没写")
     void rejectsOversizedReportFields() {
         String tooLongRequestNo = postReport("order-service",
-                report(true, 1, 0, "1001", "r".repeat(129), "2026-12-13T12:00:00Z"));
+                report(true, 1, 0, "1001", "r".repeat(129), at(3, 12, 0)));
         assertTrue(tooLongRequestNo.contains("\"code\":\"400\""), "129 字符的请求号要 400：" + tooLongRequestNo);
 
         String tooLongOrderId = postReport("order-service",
-                report(true, 1, 0, "o".repeat(65), "smoke-1", "2026-12-13T12:00:00Z"));
+                report(true, 1, 0, "o".repeat(65), "smoke-1", at(3, 12, 0)));
         assertTrue(tooLongOrderId.contains("\"code\":\"400\""), "65 字符的订单号要 400：" + tooLongOrderId);
 
         assertEquals(0, count("SELECT COUNT(*) FROM release_record"), "被拒的两份都不该落库");
 
         // 128 正好等于 VARCHAR(128)：既要写得进去，也要能按它原样查回来（写入/查询同一档）
         String exactly = "r".repeat(128);
-        String ok = postReport("order-service", report(true, 1, 0, "1001", exactly, "2026-12-13T12:00:00Z"));
+        String ok = postReport("order-service", report(true, 1, 0, "1001", exactly, at(3, 12, 0)));
         assertTrue(ok.contains("\"code\":\"0\""), ok);
         assertTrue(get("/release/record?requestNo=" + exactly).contains("\"code\":\"0\""),
                 "128 字符的请求号要能按 ?requestNo= 查回");
@@ -543,12 +544,12 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("/release/record?requestNo=：只有请求号也能取，重发过取最近入库那份")
     void recordByRequestNo() {
-        postReport("order-service", report(false, 9, 1, "1001", "2026-12-14T09:30:12Z"));
+        postReport("order-service", report(false, 9, 1, "1001", at(2, 9, 30)));
         assertTrue(get("/release/record?requestNo=smoke-1").contains("\"failed\":1"),
                 "只有请求号也要能取到：" + get("/release/record?requestNo=smoke-1"));
 
         // 补传（同一请求号再写一份，结论不同）：两份都留，查要取最近入库那份
-        postReport("order-service", report(false, 9, 4, "1001", "2026-12-14T09:30:12Z"));
+        postReport("order-service", report(false, 9, 4, "1001", at(2, 9, 30)));
         assertTrue(get("/release/record?requestNo=smoke-1").contains("\"failed\":4"),
                 "同一 requestNo 取最近入库那份：" + get("/release/record?requestNo=smoke-1"));
         assertEquals(2, count("SELECT COUNT(*) FROM release_record"), "补传是新增不是覆盖");
@@ -562,7 +563,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("POST 回执带自增主键：release.sh 一条命令就能点开「刚发的那份」")
     void reportResponseCarriesId() {
-        String body = report(false, 3, 1, "1002", "2026-12-14T10:00:00Z");
+        String body = report(false, 3, 1, "1002", at(2, 10, 0));
         String response = postReport("order-service", body);
         assertTrue(response.contains("\"code\":\"0\""), response);
         Matcher matcher = Pattern.compile("\"id\":(?<id>\\d+)").matcher(response);
@@ -582,7 +583,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("发布被回滚后，详情上能直接看到是哪张回滚单、滚回哪个版本")
     void detailCarriesRollbackRef() {
-        long releaseId = idOf(postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));
+        long releaseId = idOf(postReport("order-service", report(true, 11, 0, "1001", at(2, 9, 30))));
         long rollbackId = idOf(postRollback("order-service", "logs/ticket-rollback.md",
                 "registry/athena/order:1.3.0"));
 
@@ -610,7 +611,7 @@ class ReleaseReportIntegrationTest {
         assertTrue(fast.value() > 0, "值是回滚的 epoch 秒：" + fast.value());
 
         // 同一张表里再造一个「活了三天才撤」的服务：次数照旧算，但指标不该被它点亮
-        postReport("slow-service", report(true, 11, 0, "2001", "2026-12-14T09:00:00Z"));
+        postReport("slow-service", report(true, 11, 0, "2001", at(2, 9, 0)));
         postRollback("slow-service", null, "registry/athena/slow:0.8.0");
         // 发布记录进来时这条 series 就被注册了（四条 Gauge 一起建），所以这里不是「没有 series」而是「没有值」：
         // NaN 在 Prometheus 侧不产生有效样本，time() - NaN 恒 false，告警不会误响；写成 0 则会恒真。
@@ -672,12 +673,14 @@ class ReleaseReportIntegrationTest {
         assertTrue(hit.contains("\"known\":1"), "revision 7 发过，那次算命中：" + hit);
         assertTrue(hit.contains("\"unknown\":1"), "41 没发过，那次算查不到：" + hit);
         assertTrue(hit.contains("\"unfilled\":1"), "第三条没填目标，单独记在 unfilled：" + hit);
+        assertFalse(hit.contains("\"lastUnfilledAt\":null"), "漏填那次要留下时间：" + hit);
         assertTrue(hit.contains("\"hitRate\":0.5"), hit);
         assertFalse(hit.contains("\"lastUnknownAt\":null"), "查不到的那次要留下时间：" + hit);
 
         String unchecked = rowOf(json, "unchecked-only-service");
         assertTrue(unchecked.contains("\"checked\":0"), unchecked);
         assertTrue(unchecked.contains("\"unfilled\":1"), "这条只撤了一次、没填目标：" + unchecked);
+        assertFalse(unchecked.contains("\"lastUnfilledAt\":null"), "它只有那一次，就是最近一次：" + unchecked);
         assertTrue(unchecked.contains("\"hitRate\":null"), "没核对过就没有命中率：" + unchecked);
 
         assertTrue(json.indexOf("miss-only-service") < json.indexOf("target-check-service"),
@@ -707,6 +710,8 @@ class ReleaseReportIntegrationTest {
                 "64 撤到 62 跳过了 63：" + rowOf(json, "span-service"));
         assertTrue(rowOf(json, "no-span-service").contains("\"maxHops\":null"),
                 "99 没发过，算不出跨度：" + rowOf(json, "no-span-service"));
+        assertTrue(rowOf(json, "span-service").contains("\"lastUnfilledAt\":null"),
+                "回滚都填了目标，没有漏填时间：" + rowOf(json, "span-service"));
     }
 
     @Test
@@ -760,7 +765,7 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("统计里能看出「那版活了多久」：配不上前一版的回滚只算次数、不算样本")
     void statsCarriesRollbackGaps() {
-        postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:00:00Z"));
+        postReport("order-service", report(true, 11, 0, "1001", at(2, 9, 0)));
         postRollback("order-service", null, "registry/athena/order:1.3.0");
 
         String stats = get("/release/stats?application=order-service&days=7");
@@ -784,7 +789,7 @@ class ReleaseReportIntegrationTest {
     @DisplayName("回滚单上能直接读出「撤的是哪一版」：镜像与 revision 就是被撤那次发布的")
     void rollbackDetailCarriesSource() {
         long releaseId = idOf(postReport("order-service", "logs/ticket.md",
-                "registry/athena/order:1.4.0", "43", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));
+                "registry/athena/order:1.4.0", "43", report(true, 11, 0, "1001", at(2, 9, 30))));
         long rollbackId = idOf(postRollback("order-service", "logs/ticket-rollback.md",
                 "registry/athena/order:1.3.0", "registry/athena/order:1.3.0", "41"));
 
@@ -804,8 +809,8 @@ class ReleaseReportIntegrationTest {
     @Test
     @DisplayName("中间又发了一版时，回滚单只算在最近那一版头上")
     void rollbackRefBelongsToLatestRelease() {
-        long first = idOf(postReport("order-service", report(true, 11, 0, "1001", "2026-12-14T09:30:12Z")));
-        long second = idOf(postReport("order-service", report(true, 12, 0, "1002", "2026-12-14T09:40:12Z")));
+        long first = idOf(postReport("order-service", report(true, 11, 0, "1001", at(2, 9, 30))));
+        long second = idOf(postReport("order-service", report(true, 12, 0, "1002", at(2, 9, 40))));
         long rollbackId = idOf(postRollback("order-service", null, "registry/athena/order:1.2.0"));
 
         assertTrue(get("/release/record?id=" + first).contains("\"rolledBackBy\":null"),
@@ -828,9 +833,9 @@ class ReleaseReportIntegrationTest {
     void rejectsBadInput() {
         assertTrue(get("/release/last?application=order-service").contains("\"code\":\"404\""));
 
-        assertTrue(postReport("order service", report(true, 1, 0, "1", "2026-12-13T12:00:00Z"))
+        assertTrue(postReport("order service", report(true, 1, 0, "1", at(3, 12, 0)))
                 .contains("\"code\":\"400\""));
-        String oversized = "{\"ok\":true,\"finishedAt\":\"2026-12-13T12:00:00Z\","
+        String oversized = "{\"ok\":true,\"finishedAt\":\"" + at(3, 12, 0) + "\","
                 + "\"assertions\":{\"failed\":0},\"pad\":\"" + "x".repeat(70 * 1024) + "\"}";
         assertTrue(postReport("order-service", oversized).contains("\"code\":\"400\""));
         assertEquals(0, count("SELECT COUNT(*) FROM release_record"));
@@ -1128,13 +1133,26 @@ class ReleaseReportIntegrationTest {
         return report(ok, passed, failed, orderId, "smoke-1", finishedAt);
     }
 
+    /**
+     * 相对现在造时间：{@code daysAgo} 天前的 HH:mm（UTC）。
+     * <p>
+     * 不写死日期：{@code /release/versions}、{@code /release/stats} 默认按 7 天窗口过滤，
+     * 写死的「某天 12:00」会随日子推移滑出窗口——2026-12-20 那天 12-13 12:00 的数据就整批查不到了，
+     * 两条测试一起红，看着像功能坏了，其实只是日期过期。
+     */
+    private static String at(int daysAgo, int hour, int minute) {
+        return Instant.now().atZone(ZoneOffset.UTC).minusDays(daysAgo)
+                .withHour(hour).withMinute(minute).withSecond(0).withNano(0)
+                .format(DateTimeFormatter.ISO_INSTANT);
+    }
+
     private static String report(boolean ok, int passed, int failed, String orderId, String requestNo,
                                  String finishedAt) {
         return """
-                {"startedAt":"2026-12-13T11:59:57Z","finishedAt":"%s","requestNo":"%s","orderId":"%s",
+                {"startedAt":"%s","finishedAt":"%s","requestNo":"%s","orderId":"%s",
                  "assertions":{"passed":%d,"failed":%d},"ok":%s,
                  "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
-                .formatted(finishedAt, requestNo, orderId, passed, failed, ok);
+                .formatted(at(3, 11, 59), finishedAt, requestNo, orderId, passed, failed, ok);
     }
 
     // ---- schema ----
