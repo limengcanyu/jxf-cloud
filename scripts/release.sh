@@ -56,6 +56,7 @@
 #   退了几版也写进回滚单「回滚跨度」一行（见 docs/design/rollback-span-ticket.md）。
 #   配不上就写「算不出（原因）」，不拿别人的发布时间凑数；失败只 [warn]，不改回滚结论。
 #   发布单把 revision 差解读成「中间隔了几次发布」（见 docs/design/release-revision-gap.md）。
+#   中间那几次是谁、成没成也列在单子上（见 docs/design/release-gap-detail.md）。
 #          回执带自增主键（data.id）时打印 GET /release/record?id= 这种精确地址并写进发布单，
 #          回执没带（驱动不给主键）就退回 /release/last——地址失效不会让脚本失败。
 # 操作人留痕（见 docs/design/release-operator.md）：
@@ -113,6 +114,8 @@ DEPLOY_REVISION_BEFORE=""
 VERSION_STATE="未比较"
 # 发布单的「版本跨度」：revision 差 > 1 才写，回滚不写
 VERSION_GAP_STATE=""
+# 发布单的「中间的发布」：只在版本跨度成立时查，列出区间内的记录
+GAP_DETAIL_STATE=""
 ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
@@ -246,6 +249,7 @@ write_ticket() {
     echo "- 版本：$(version_line)"
     echo "- 版本变化：${VERSION_STATE}"
     [ -n "$VERSION_GAP_STATE" ] && echo "- 版本跨度：${VERSION_GAP_STATE}"
+    [ -n "$GAP_DETAIL_STATE" ] && echo "- 中间的发布：${GAP_DETAIL_STATE}"
     echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     [ -n "$SPAN_STATE" ] && echo "- 回滚跨度：${SPAN_STATE}"
@@ -370,6 +374,67 @@ revision_gap_text() {
   gap=$((after - before))
   [ "$gap" -gt 1 ] || return 0
   echo "中间隔了 $((gap - 1)) 次发布（revision ${before} → ${after}）"
+}
+
+# 中间那几次发布：只列 revision 严格落在 (before, after) 之间的记录。
+# 只在「版本跨度」成立（差 > 1）时才查——正常连续发版一次请求都不多发。
+describe_skipped_releases() {
+  GAP_DETAIL_STATE=""
+  [ -n "$VERSION_GAP_STATE" ] || return 0
+  local before="$DEPLOY_REVISION_BEFORE" after="$DEPLOY_REVISION" low high
+  [ -n "$before" ] && [ -n "$after" ] || return 0
+  case "$before$after" in *[!0-9]*) return 0 ;; esac
+  if [ "$before" -lt "$after" ]; then
+    low=$((before + 1)); high=$((after - 1))
+  else
+    low=$((after + 1)); high=$((before - 1))
+  fi
+  [ "$low" -le "$high" ] || return 0
+  if [ -z "$ALERT_URL" ]; then
+    GAP_DETAIL_STATE="查不到（没配 --alert-url，监控里没有中间那几次）"
+    return 0
+  fi
+  local url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=20"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "   [dry-run] $CURL -sS --max-time 5 $url"
+    return 0
+  fi
+  local out hit
+  if ! out="$("$CURL" -sS --max-time 5 "$url" 2>&1)"; then
+    GAP_DETAIL_STATE="查不到（读不到 /release/history）"
+    echo "   [warn] 中间那几次发布没查成（读不到 /release/history）：${out:-无输出}" >&2
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) GAP_DETAIL_STATE="查不到（alert-service 返回异常）"; return 0 ;;
+  esac
+  # 记录是倒序的（最新在前），只留区间内的；一条都不留也要说清，那说明中间几次没走这套脚本
+  hit="$(printf '%s' "$out" | sed 's/},{/}\n{/g' | awk -v low="$low" -v high="$high" '
+    BEGIN { part = ""; n = 0 }
+    {
+      if (!match($0, /"revision":"[0-9]+"/)) next
+      rev = substr($0, RSTART + 12, RLENGTH - 13)
+      if (rev + 0 < low + 0 || rev + 0 > high + 0) next
+      ok = index($0, "\"ok\":true") ? "成功" : "失败"
+      img = ""
+      if (match($0, /"imageTag":"[^"]*"/)) {
+        img = substr($0, RSTART + 12, RLENGTH - 13)
+        sub(/.*\//, "", img)
+      }
+      n++
+      if (n <= 5) part = part (part == "" ? "" : "｜") rev " " ok (img == "" ? "" : "（" img "）")
+    }
+    END {
+      if (n > 5) part = part "｜…还有 " (n - 5) " 条"
+      if (n > 0) printf "%s", part
+    }')"
+  if [ -n "$hit" ]; then
+    GAP_DETAIL_STATE="$hit"
+    echo "   中间的发布：$hit"
+    return 0
+  fi
+  GAP_DETAIL_STATE="查不到（监控里没有 revision ${low}~${high} 的记录）"
 }
 
 # 前后一比，出「版本变化」的文案。存档信息，不改结论、不改退出码
@@ -833,6 +898,8 @@ run_release() {
   upload_report
   end_step "$UPLOAD_STATE"
 
+  describe_skipped_releases
+
   step "6/6 撤静默 $APPLICATION"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $SILENCE_CMD stop $APPLICATION"
@@ -1127,7 +1194,13 @@ case "$*" in
   *"/release/history"*)
     # 回滚单的「存活时长」：最近一条发布记录。默认给「5 分钟前、同镜像」以外的中性值——
     # 用 FAKE_RELEASE_FINISHED 直接给 ISO 时间，FAKE_RELEASE_IMAGE 给镜像 tag。
-    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${FAKE_RELEASE_FINISHED-}\",\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\"}]}"
+    # FAKE_HISTORY_GAP=1 演「中间那几次发布有记录」：42 是这次、40 失败、41 成功，
+    # 只有 40/41 落在 39 → 42 之间，42 与 39 是两端不该被列进来。
+    if [ -n "${FAKE_HISTORY_GAP-}" ]; then
+      echo '{"code":"0","message":"ok","data":[{"id":42,"application":"order-service","kind":"release","finishedAt":"2026-12-19T12:00:00Z","ok":true,"imageTag":"registry/athena/order:1.4.0","revision":"42"},{"id":9,"application":"order-service","kind":"release","finishedAt":"2026-12-19T10:20:00Z","ok":true,"imageTag":"registry/athena/order:1.3.1","revision":"41"},{"id":8,"application":"order-service","kind":"release","finishedAt":"2026-12-19T09:05:00Z","ok":false,"imageTag":"registry/athena/order:1.3.0","revision":"40"}]}' 
+    else
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${FAKE_RELEASE_FINISHED-}\",\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\"}]}"
+    fi
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
     echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
@@ -1164,6 +1237,7 @@ FAKE
     >"$tmp/a.out" 2>&1 || code=$?
   assert_eq "全绿退出码" "$code" "0"
   assert_eq "连续发布不写版本跨度（没有噪音）" "$(grep -c '版本跨度' "$tmp/ticket-a.md")" "0"
+  assert_eq "连续发布不多查一次 history" "$(grep -c '/release/history' "$log_a")" "0"
   assert_contains "空着就明说" "$tmp/a.out" "没有别的发布在滚"
   assert_contains "建了静默" "$log_a" "silence start order-service --for 30m"
   assert_contains "滚动重启" "$log_a" "rollout restart deployment/athena-order"
@@ -1429,7 +1503,7 @@ FAKE
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
     CURL="$fakes/curl" FAKE_LOG="$log_k" \
-    FAKE_IMAGE_BEFORE="registry/athena/order:1.2.0" FAKE_REVISION_BEFORE="39" \
+    FAKE_IMAGE_BEFORE="registry/athena/order:1.2.0" FAKE_REVISION_BEFORE="39" FAKE_HISTORY_GAP=1 \
     "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
     --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-k.md" \
     >"$tmp/k.out" 2>&1 || code=$?
@@ -1439,6 +1513,25 @@ FAKE
   assert_eq "滚动前问过镜像" "$(grep -c 'containers\[0\].image' "$log_k")" "2"
   assert_contains "跳版上线要说清中间隔了几次" "$tmp/ticket-k.md" \
     "- 版本跨度：中间隔了 2 次发布（revision 39 → 42）"
+  assert_contains "中间那几次也列在单子上" "$tmp/ticket-k.md" \
+    "- 中间的发布：41 成功（order:1.3.1）｜40 失败（order:1.3.0）"
+  assert_contains "查的是这个服务的发布记录" "$log_k" \
+    "/release/history?application=order-service&kind=release&limit=20"
+
+  # 中间那几次没走这套脚本：单子要说明「查不到」，不能空着让人以为没发过
+  # 用独立日志：镜像/revision 的「第一次问给 before」标记记在 $FAKE_LOG.seen-* 上，共用会被上次残留带跑
+  log_k2="$tmp/k2.log"
+  : > "$log_k2"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_k2" \
+    FAKE_IMAGE_BEFORE="registry/athena/order:1.2.0" FAKE_REVISION_BEFORE="39" \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-k2.md" \
+    >"$tmp/k2.out" 2>&1 || code=$?
+  assert_eq "查不到中间记录也不影响发布" "$code" "0"
+  assert_contains "中间记录查不到就明说" "$tmp/ticket-k2.md" \
+    "- 中间的发布：查不到（监控里没有 revision 40~41 的记录）"
 
   echo "== 自检 12/22：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
   log_l="$tmp/l.log"
