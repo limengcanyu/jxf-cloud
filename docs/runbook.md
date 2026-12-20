@@ -543,6 +543,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 「undo 落点」，写集群里那一版的镜像与 revision，并核对它跟台账最近候选、回滚后实读是否一致——
 不一致时（手工 `set image`、候选超出保留数）它会直说，别照着候选猜 undo 会退到哪
 （见 [undo 落点](design/rollback-undo-target.md)）。
+回滚单还会核对「滚回记录」：`--rolled-back-to` 手填的值与落点对不上时直说，
+并提醒上报已经发出、改不了——它在 `/release/rollback-targets` 里会计成核对过的错误版本
+（见 [滚回记录核对](design/rollback-record-match.md)）。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（滚到了台账里查不到的版本）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt`，按 `unknown` 倒序、查不到次数相同按名字，
