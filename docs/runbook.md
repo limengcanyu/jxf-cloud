@@ -546,6 +546,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 回滚单还会核对「滚回记录」：`--rolled-back-to` 手填的值与落点对不上时直说，
 并提醒上报已经发出、改不了——它在 `/release/rollback-targets` 里会计成核对过的错误版本
 （见 [滚回记录核对](design/rollback-record-match.md)）。
+没填 `--rolled-back-to` 的回滚，收尾时会在 stderr 提一句（核对率的分母不算它，
+长期不填就一直没有样本），见 [没填目标当场提一句](design/rollback-unfilled-hint.md)。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt`，按 `unknown` 倒序、查不到次数相同按名字，
