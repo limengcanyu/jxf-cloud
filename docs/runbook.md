@@ -559,6 +559,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `/release/history?kind=rollback&image=`，数这版历史上被退回来过几次。它专治「反复横跳」——
 1.3.1 与 1.4.0 两边都「上次成功」，只看「退回去的版本」会一直以为是新问题；本次这条按「10 分钟内」排掉，
 第一次退回来时整行不写（见 [以前退回来过](design/rollback-history-repeat.md)）。
+同一个数也用在发布单的「若回滚」上：冒烟失败时先看候选版那一次成没成，再补一句「这版以前也被退回来过 N 次」——
+反复横跳时两边都「上次成功」，只看单次成绩会把一个已经被打回过好几次的版本推荐出去
+（见 [若回滚看横跳史](design/release-rollback-option-history.md)）。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt` / `lastUnfilledAt`，按 `unknown` 倒序、查不到次数相同按名字，
