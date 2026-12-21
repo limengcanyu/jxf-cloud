@@ -17,7 +17,7 @@
 
 ## 怎么挑
 
-`GET /release/history?application=X&kind=release&limit=20`，只留 `revision` 严格落在
+`GET /release/history?application=X&kind=release&limit=20&environment=<kubectl context>`，只留 `revision` 严格落在
 `(before, after)` 开区间里的记录——两端是这次发布与上一次发布，本身不用重复列。
 
 - 一条都没对上：写 `查不到（监控里没有 revision 40~41 的记录）`。这本身有价值：说明中间那几次没走这套脚本。
@@ -30,6 +30,17 @@
 这条接口和本机没有关系，多发一次就多一次超时风险。
 
 回滚单不查：回滚单有「回滚跨度」，`undo` 本身也会推 revision，中间的数字混在一起没有意义。
+
+## 按环境
+
+`revision` 只在一个集群里有先后意义：staging 与 prod 各一套编号，两边的 40、41、42 互相无关。
+不分环境读这段记录，会把另一个集群的 41 当成「这次跳过的中间那一版」列进来——它的镜像、它的成败
+都是那台机器的事，写在本单上会把人引到错的方向（尤其是两端 revision 数字碰巧一样的时候）。
+
+所以这次读也拼 `env_param`：读得到 context 就只看这个集群；读不到（`未知`）就不拼——拼了会一条都
+对不上，单子会从「列出中间几次」变成「查不到（监控里没有 revision 40~41 的记录）」，那是在说反话。
+
+`--skip-rollout` 下没有 revision 差，本来就不查；回滚单仍然不查（见下）。
 
 ## 失败怎么办
 

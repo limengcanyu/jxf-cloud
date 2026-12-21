@@ -498,7 +498,9 @@ describe_skipped_releases() {
     GAP_DETAIL_STATE="查不到（没配 --alert-url，监控里没有中间那几次）"
     return 0
   fi
-  local url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=20"
+  # 按环境读：revision 只在同一个集群里有先后意义。两台机器各一套编号时，另一个集群的 41 会被当成
+  # 「这次跳过的中间那一版」列进来——它的镜像、成败都是那台机器的事，写在本单上会把人引到错的方向。
+  local url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=20$(env_param)"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 $url"
     return 0
@@ -2536,8 +2538,8 @@ FAKE
     "- 版本跨度：中间隔了 2 次发布（revision 39 → 42）"
   assert_contains "中间那几次也列在单子上" "$tmp/ticket-k.md" \
     "- 中间的发布：41 成功（order:1.3.1）｜40 失败（order:1.3.0）"
-  assert_contains "查的是这个服务的发布记录" "$log_k" \
-    "/release/history?application=order-service&kind=release&limit=20"
+  assert_contains "查的是这个服务、这个环境的发布记录" "$log_k" \
+    "/release/history?application=order-service&kind=release&limit=20&environment=athena-prod"
 
   # 中间那几次没走这套脚本：单子要说明「查不到」，不能空着让人以为没发过
   # 用独立日志：镜像/revision 的「第一次问给 before」标记记在 $FAKE_LOG.seen-* 上，共用会被上次残留带跑
@@ -3939,6 +3941,31 @@ FAKE
     "$(grep -c '&environment=' "$tmp/ticket-env43b.md")" "0"
   assert_eq "链接照旧指到最近一条" \
     "$(grep -c 'release/last?application=order-service' "$tmp/ticket-env43b.md")" "1"
+
+  echo "== 自检 44/44：中间的发布也按环境读（revision 只在同一个集群里有先后）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-gap1.log" FAKE_HISTORY_GAP=1 FAKE_STATS_RELEASES=3 \
+    FAKE_IMAGE_BEFORE="registry/athena/order:1.2.0" FAKE_REVISION_BEFORE=39 \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$tmp/reports-env44" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env44.md" >"$tmp/env-gap1.out" 2>&1 || code=$?
+  assert_eq "中间的发布按环境剧本退出 0" "$code" "0"
+  assert_eq "中间的发布按环境读（limit=20）" \
+    "$(grep -c 'release/history?application=order-service&kind=release&limit=20&environment=athena-prod' "$tmp/env-gap1.log")" "1"
+  assert_contains "段内的照样列出来" "$tmp/ticket-env44.md" \
+    "- 中间的发布：41 成功（order:1.3.1）｜40 失败（order:1.3.0）"
+  # 读不到 context 就不加条件：加了会一条都查不到，单子会写「监控里没有 revision 40~41 的记录」
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-gap2.log" FAKE_CONTEXT="" FAKE_HISTORY_GAP=1 \
+    FAKE_STATS_RELEASES=3 FAKE_IMAGE_BEFORE="registry/athena/order:1.2.0" FAKE_REVISION_BEFORE=39 \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$tmp/reports-env44" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env44b.md" >"$tmp/env-gap2.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-gap2.log")" "0"
+  assert_contains "照样列得出中间那几次" "$tmp/ticket-env44b.md" "- 中间的发布：41 成功"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
