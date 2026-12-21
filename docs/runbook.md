@@ -585,6 +585,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 冒烟红了先看这一行——一直不稳和这次才坏，处理方式完全不同；样本少于 3 次时不给百分比（`只发了 1 次，没过`），免得 `成功率 0%` 被读成一直失败（见 [近期表现](design/release-recent-stats.md)）。
 近 7 天一条发布都没有时改成 `近 7 天一次没发（最近一次在 23 天前）`——空着分不清是「新服务第一次发」还是「这条线半个月没动、上报早断了」；
 只查最近一条发布（`limit=1`），上次在 7 天内（与 stats 对不上）或读不到就不写（见 [近 7 天没发过时写上次](design/release-recent-gap.md)）。
+发版收尾还会顺手看一眼 `release_record` 攒了多少（`GET /release/retention?olderThanDays=90`）：
+总行数过 5000、或其中能删的过 1000，就往标准错误打一句 `[warn] release_record 攒了 6000 行（超期 4200 行，可删 4200 行）：该清了` 并给出预演命令——
+`release.sh` 只提示不删，`confirm=true` 必须人自己按；这句话只出现在终端、不写进发布单（见 [收尾提一句该清了](design/release-retention-prompt.md)）。
 发布单写不进磁盘（目录不可写、磁盘满）时脚本不会假装写好：打一行 `[warn] 发布单写不进去：<路径>` 并把整份内容打到标准错误，退出码不变（见 [单子写不进去](design/release-ticket-write-fallback.md)）。
 回滚真的发生后，`athena_release_rollback_fast_timestamp` 会记下「发出去不到 30 分钟就被撤」的那一次：
 它一亮就说明冒烟过了但线上不对，`AthenaReleaseRolledBackFast` 会在一小时内持续提醒
