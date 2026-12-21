@@ -1471,6 +1471,10 @@ run_release() {
       describe_smoke_failure
       echo
       echo "   冒烟没过：**静默先留着**，按上面的下一步提示定位。" >&2
+      # 屏幕上也要能一眼看到挂在哪：人正盯着终端，不该为这一句先去开单子或 cat 报告
+      if [ -n "$SMOKE_FAILURE_STATE" ]; then
+        echo "   卡在哪：${SMOKE_FAILURE_STATE}（详见 ${REPORT}）" >&2
+      fi
       echo "   冒烟报告：${REPORT}（和回滚记录放一起）" >&2
       if [ -n "$REPORT_LINK" ]; then
         echo "   报告原文：$REPORT_LINK" >&2
@@ -3445,6 +3449,8 @@ FAKE
   assert_eq "写第一条没过的那句（整行）" \
     "$(grep '^- 卡在哪：' "$tmp/ticket-aa1.md")" \
     "- 卡在哪：下单 code 期望 0，实际 500（第 2 条断言，共 2 条没过）"
+  assert_contains "屏幕上先说卡在哪（不用开单子）" "$tmp/aa1.out" \
+    "卡在哪：下单 code 期望 0，实际 500（第 2 条断言，共 2 条没过）（详见 "
 
   # B：只有一条没过 → 不写「共 1 条」（废话）
   code=0
@@ -3466,6 +3472,7 @@ FAKE
     >"$tmp/aa3.out" 2>&1 || code=$?
   assert_eq "报告里没有失败行也退出 1" "$code" "1"
   assert_eq "没有失败行就不写「卡在哪」" "$(grep -c '^- 卡在哪：' "$tmp/ticket-aa3.md")" "0"
+  assert_eq "屏幕上也不提卡在哪" "$(grep -c '卡在哪' "$tmp/aa3.out")" "0"
 
   # D：报告根本没落盘（磁盘满 / 目录不可写）→ 不写、结论与退出码都不变
   code=0
@@ -3476,6 +3483,7 @@ FAKE
     >"$tmp/aa4.out" 2>&1 || code=$?
   assert_eq "报告没落盘也退出 1" "$code" "1"
   assert_eq "读不到报告就不写「卡在哪」" "$(grep -c '^- 卡在哪：' "$tmp/ticket-aa4.md")" "0"
+  assert_eq "报告没落盘时屏幕上也不提" "$(grep -c '卡在哪' "$tmp/aa4.out")" "0"
   assert_contains "结论不受影响" "$tmp/ticket-aa4.md" "结论：冒烟没过（静默保留中）"
 
   rm -rf "$tmp"
