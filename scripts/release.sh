@@ -1122,6 +1122,28 @@ measure_survival() {
   return 0
 }
 
+# 近 7 天一条发布都没有时，补一句「上一次是什么时候」。
+# 单子上空着，看的人分不清「新服务第一次发」和「这条线半个月没动了（上报可能早断了）」。
+# 只在 releases=0 时调，正常发版不多一次请求；7 天内有记录却查不到发布，说明 stats 与 history
+# 对不上，宁可不写也不猜。
+last_release_gap_text() {
+  local url out finished epoch now days
+  url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1"
+  out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) return 0 ;;
+  esac
+  finished="$(printf '%s' "$out" | sed -n 's/.*"finishedAt":"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$finished" ] || return 0
+  epoch="$(iso_to_epoch "$finished")"
+  [ -n "$epoch" ] || return 0
+  now="$(date -u +%s)"
+  days=$(( (now - epoch) / 86400 ))
+  [ "$days" -ge 7 ] || return 0
+  echo "近 7 天一次没发（最近一次在 ${days} 天前）"
+}
+
 # 单子上的「近期表现」：这个服务近 7 天发了多少次、几次没过。
 # 传 no-rollback 时不写「撤过 N 次」：回滚单上「核对习惯」已经在讲这件事，
 # 两行都写会像两个数打架（一个按发布记录窗口、一个按回滚记录窗口）。
@@ -1148,8 +1170,11 @@ read_recent_stats() {
   rollbacks="$(printf '%s' "$out" | sed -n 's/.*"rollbacks":\([0-9][0-9]*\).*/\1/p' | head -1)"
   reboots="$(printf '%s' "$out" | sed -n 's/.*"reboots":\([0-9][0-9]*\).*/\1/p' | head -1)"
   case "$total" in ''|*[!0-9]*) return 0 ;; esac
-  # 一次没发过就没有「近期」可言：写「发了 0 次」只是噪音
-  [ "$total" -gt 0 ] || return 0
+  # 窗口里一条发布都没有：不写「发了 0 次」（那是噪音），但补一句「上次是什么时候」
+  if [ "$total" -eq 0 ]; then
+    RECENT_STATE="$(last_release_gap_text)"
+    return 0
+  fi
   case "$failed" in ''|*[!0-9]*) failed=0 ;; esac
   [ "$failed" -le "$total" ] || failed="$total"
   # 样本少于 3 次不给百分比：`发了 1 次，1 次没过（成功率 0%）` 读起来像这服务从没成功过，
@@ -1690,6 +1715,11 @@ case "$*" in
     fi
     exit "${FAKE_VERSIONS_CURL_EXIT:-0}" ;;
   *"/release/history"*)
+    # FAKE_RELEASE_FINISHED=23d 演「上次发布在 23 天前」：写死日期过几天就成了别的天数
+    fin="${FAKE_RELEASE_FINISHED-}"
+    case "$fin" in
+      *d) fin="$(TZ=UTC date -u -v-"${fin%d}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || TZ=UTC date -u -d "${fin%d} days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" ;;
+    esac
     # 回滚单的「存活时长」：最近一条发布记录。默认给「5 分钟前、同镜像」以外的中性值——
     # 用 FAKE_RELEASE_FINISHED 直接给 ISO 时间，FAKE_RELEASE_IMAGE 给镜像 tag。
     # FAKE_HISTORY_GAP=1 演「中间那几次发布有记录」：42 是这次、40 失败、41 成功，
@@ -1697,7 +1727,7 @@ case "$*" in
     if [ -n "${FAKE_HISTORY_GAP-}" ]; then
       echo '{"code":"0","message":"ok","data":[{"id":42,"application":"order-service","kind":"release","finishedAt":"2026-12-19T12:00:00Z","ok":true,"imageTag":"registry/athena/order:1.4.0","revision":"42"},{"id":9,"application":"order-service","kind":"release","finishedAt":"2026-12-19T10:20:00Z","ok":true,"imageTag":"registry/athena/order:1.3.1","revision":"41"},{"id":8,"application":"order-service","kind":"release","finishedAt":"2026-12-19T09:05:00Z","ok":false,"imageTag":"registry/athena/order:1.3.0","revision":"40"}]}' 
     else
-      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${FAKE_RELEASE_FINISHED-}\",\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\"}]}"
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${fin}\",\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\"}]}"
     fi
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
@@ -1754,7 +1784,10 @@ FAKE
     >"$tmp/a.out" 2>&1 || code=$?
   assert_eq "全绿退出码" "$code" "0"
   assert_eq "连续发布不写版本跨度（没有噪音）" "$(grep -c '版本跨度' "$tmp/ticket-a.md")" "0"
-  assert_eq "连续发布不多查一次 history" "$(grep -c '/release/history' "$log_a")" "0"
+  assert_eq "连续发布只查一次 history（近期表现补上次发布）" \
+    "$(grep -c '/release/history' "$log_a")" "1"
+  assert_contains "查的是最近一条发布（limit=1，不是版本跨度那次的 20）" "$log_a" \
+    "/release/history?application=order-service&kind=release&limit=1"
   assert_eq "发布单不查退回去的版本" "$(grep -c '/release/versions' "$log_a")" "0"
   assert_eq "发布单不写退回去的版本" "$(grep -c '退回去的版本' "$tmp/ticket-a.md")" "0"
   assert_eq "发布单不写还能再退" "$(grep -c '还能再退' "$tmp/ticket-a.md")" "0"
@@ -2732,9 +2765,9 @@ FAKE
     --ticket "$tmp/ticket-q3.md" >"$tmp/q3.out" 2>&1 || code=$?
   assert_eq "没发过也退出 0" "$code" "0"
   if grep -q "近期表现" "$tmp/ticket-q3.md"; then
-    echo "   [FAIL] 近 7 天没发过却写了近期表现"; FAIL=$((FAIL + 1))
+    echo "   [FAIL] 一次没发、也查不到上次发布，却写了近期表现"; FAIL=$((FAIL + 1))
   else
-    echo "   [ok] 近 7 天没发过就不写近期表现"; PASS=$((PASS + 1))
+    echo "   [ok] 一次没发、也查不到上次发布就不写"; PASS=$((PASS + 1))
   fi
 
   # D：冒烟没过时也要写（「它本来就不稳」比「这次坏了」更该先看见），退出码仍是 1
@@ -2924,6 +2957,51 @@ FAKE
     --ticket "$tmp/ticket-qa.md" >"$tmp/qa.out" 2>&1 || code=$?
   assert_contains "只发过一次通过：不说「都」" "$tmp/ticket-qa.md" \
     "- 近期表现：近 7 天只发了 1 次，通过了"
+
+
+  # K：近 7 天一条没有，但台账里上次是 23 天前 → 写出来（空着分不清是新服务还是这条线停了）
+  log_qb="$tmp/qb.log"
+  : > "$log_qb"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_qb" FAKE_STATS_RELEASES=0 FAKE_RELEASE_FINISHED=23d \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-qb.md" >"$tmp/qb.out" 2>&1 || code=$?
+  assert_eq "上次发布很久以前也退出 0" "$code" "0"
+  assert_contains "窗口空着就说上次是几天前" "$tmp/ticket-qb.md" \
+    "- 近期表现：近 7 天一次没发（最近一次在 23 天前）"
+
+  # L：stats 说 7 天没有、history 说 2 天前有 → 两个口径对不上，不猜
+  log_qc="$tmp/qc.log"
+  : > "$log_qc"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_qc" FAKE_STATS_RELEASES=0 FAKE_RELEASE_FINISHED=2d \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-qc.md" >"$tmp/qc.out" 2>&1 || code=$?
+  if grep -q "近期表现" "$tmp/ticket-qc.md"; then
+    echo "   [FAIL] stats 与 history 对不上却写了「一次没发」"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 两个口径对不上就不写（不猜）"; PASS=$((PASS + 1))
+  fi
+
+  # M：连 history 都读不到 → 不写，照常发布
+  log_qd="$tmp/qd.log"
+  : > "$log_qd"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_qd" FAKE_STATS_RELEASES=0 FAKE_HISTORY_CURL_EXIT=1 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-qd.md" >"$tmp/qd.out" 2>&1 || code=$?
+  assert_eq "读不到上次发布也退出 0" "$code" "0"
+  if grep -q "近期表现" "$tmp/ticket-qd.md"; then
+    echo "   [FAIL] 读不到 history 却写了近期表现"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 读不到 history 就不写"; PASS=$((PASS + 1))
+  fi
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

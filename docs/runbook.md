@@ -583,6 +583,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 发布单 / 回滚单里有一行「操作人」，格式是 `名字（来源）`：`--operator` 与环境变量 `ATHENA_RELEASE_OPERATOR` 是声明，`git config user.name` 与 `whoami` 只是这台机器的身份，共用跳板机或 CI runner 上别把它当成人（见 [谁发的](design/release-operator.md)）。
 「操作人」下面还有一行「近期表现」，抄的是这个服务近 7 天的发布读数（`近 7 天发了 5 次，2 次没过（成功率 60%），撤过 1 次，2 次同镜像重启`，后两个数大于 0 才写）：
 冒烟红了先看这一行——一直不稳和这次才坏，处理方式完全不同；样本少于 3 次时不给百分比（`只发了 1 次，没过`），免得 `成功率 0%` 被读成一直失败（见 [近期表现](design/release-recent-stats.md)）。
+近 7 天一条发布都没有时改成 `近 7 天一次没发（最近一次在 23 天前）`——空着分不清是「新服务第一次发」还是「这条线半个月没动、上报早断了」；
+只查最近一条发布（`limit=1`），上次在 7 天内（与 stats 对不上）或读不到就不写（见 [近 7 天没发过时写上次](design/release-recent-gap.md)）。
 发布单写不进磁盘（目录不可写、磁盘满）时脚本不会假装写好：打一行 `[warn] 发布单写不进去：<路径>` 并把整份内容打到标准错误，退出码不变（见 [单子写不进去](design/release-ticket-write-fallback.md)）。
 回滚真的发生后，`athena_release_rollback_fast_timestamp` 会记下「发出去不到 30 分钟就被撤」的那一次：
 它一亮就说明冒烟过了但线上不对，`AthenaReleaseRolledBackFast` 会在一小时内持续提醒
