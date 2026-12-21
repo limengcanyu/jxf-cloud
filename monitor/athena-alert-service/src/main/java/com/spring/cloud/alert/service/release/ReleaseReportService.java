@@ -659,13 +659,19 @@ public class ReleaseReportService {
         Instant cutoff = Instant.now().minus(Duration.ofDays(days));
         List<ReleaseRetentionItem> items = plan(repository.summarize(app, cutoff), cutoff);
         int wouldDelete = items.stream().mapToInt(ReleaseRetentionItem::wouldDelete).sum();
+        // 删之前问一次「会删哪段」：cutoff 只是闸门，被删的行可能全落在它之前的某几天里。
+        // 预演时问的是同一件事——「点了 confirm 会消失的是这段」。
+        ReleaseRetentionRemoved removed = repository.removedRange(app, cutoff);
+        if (removed == null) {
+            removed = ReleaseRetentionRemoved.none();
+        }
         if (!confirm) {
-            return new ReleaseRetentionCleanup(true, days, cutoff, wouldDelete, 0, items);
+            return new ReleaseRetentionCleanup(true, days, cutoff, wouldDelete, 0, removed, items);
         }
         int deleted = repository.deleteOlderThan(app, cutoff);
-        log.warn("清理发布记录：olderThanDays={}、application={}、wouldDelete={}、deleted={}、cutoff={}",
-                days, app == null ? "*" : app, wouldDelete, deleted, cutoff);
-        return new ReleaseRetentionCleanup(false, days, cutoff, wouldDelete, deleted, items);
+        log.warn("清理发布记录：olderThanDays={}、application={}、wouldDelete={}、deleted={}、cutoff={}、removed={}~{}",
+                days, app == null ? "*" : app, wouldDelete, deleted, cutoff, removed.oldest(), removed.newest());
+        return new ReleaseRetentionCleanup(false, days, cutoff, wouldDelete, deleted, removed, items);
     }
 
     /**

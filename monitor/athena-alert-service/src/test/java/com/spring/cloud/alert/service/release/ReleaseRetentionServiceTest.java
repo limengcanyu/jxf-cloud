@@ -4,6 +4,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -11,12 +12,14 @@ import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -141,6 +144,58 @@ class ReleaseRetentionServiceTest {
                 () -> service.retention("order service", 90));
         assertEquals("400", fromSummary.code());
         assertThrows(ReleaseReportException.class, () -> service.cleanup("order service", 90, false));
+    }
+
+
+    @Test
+    @DisplayName("预演也说清「会删掉哪段」：cutoff 只是闸门，被删的行可能都在它之前")
+    void cleanupPreviewReportsRange() {
+        Instant oldest = Instant.now().minus(Duration.ofDays(200));
+        Instant newest = Instant.now().minus(Duration.ofDays(150));
+        when(repository.summarize(isNull(), any())).thenReturn(List.of(
+                new ReleaseRetentionItem("order-service", 4, 3, 0, oldest,
+                        Instant.now().minus(Duration.ofHours(1)), false)));
+        when(repository.removedRange(isNull(), any())).thenReturn(new ReleaseRetentionRemoved(oldest, newest));
+
+        ReleaseRetentionCleanup cleanup = service.cleanup(null, null, false);
+
+        assertEquals(oldest, cleanup.removed().oldest(), "预演要给「将会删掉」的那段");
+        assertEquals(newest, cleanup.removed().newest());
+        verify(repository, never()).deleteOlderThan(any(), any());
+    }
+
+    @Test
+    @DisplayName("真删的区间在删之前取：删完就查不到了")
+    void cleanupConfirmedRangeTakenBeforeDelete() {
+        Instant oldest = Instant.now().minus(Duration.ofDays(300));
+        Instant newest = Instant.now().minus(Duration.ofDays(120));
+        when(repository.summarize(any(), any())).thenReturn(List.of(
+                new ReleaseRetentionItem("legacy-service", 5, 5, 0, oldest,
+                        Instant.now().minus(Duration.ofDays(200)), false)));
+        when(repository.removedRange(any(), any())).thenReturn(new ReleaseRetentionRemoved(oldest, newest));
+        when(repository.deleteOlderThan(any(), any())).thenReturn(4);
+
+        ReleaseRetentionCleanup cleanup = service.cleanup(null, null, true);
+
+        assertEquals(4, cleanup.deleted());
+        assertEquals(oldest, cleanup.removed().oldest());
+        assertEquals(newest, cleanup.removed().newest());
+        InOrder order = inOrder(repository);
+        order.verify(repository).removedRange(any(), any());
+        order.verify(repository).deleteOlderThan(any(), any());
+    }
+
+    @Test
+    @DisplayName("仓储没给区间也不炸：兜成空区间，两端 null")
+    void cleanupToleratesMissingRange() {
+        when(repository.summarize(any(), any())).thenReturn(List.of());
+        when(repository.removedRange(any(), any())).thenReturn(null);
+
+        ReleaseRetentionCleanup cleanup = service.cleanup(null, null, false);
+
+        assertNotNull(cleanup.removed(), "区间缺失也要给一个空对象，别让调用方吃 NPE");
+        assertNull(cleanup.removed().oldest());
+        assertNull(cleanup.removed().newest());
     }
 
     @Test

@@ -603,6 +603,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，
 `confirm=true` 才真删，`olderThanDays` 低于 30 天一律 400（见 [发布记录留存](design/release-retention.md)）。
+回执里还有一个 `removed`：这次**会删/已删**的那段记录的时间范围（`{"oldest":…,"newest":…}`）。
+`cutoff` 只是闸门——库里只到 8 月初、闸门在 9 月下旬时 `deleted` 那几十行全在 8 月之前，
+按 `cutoff` 去复盘「哪天的记录没了」会找错方向；没有可删的行时两端是 `null`。
+预演也给这一段，所以「改天数再预演一次」就能看出是不是这一段本来就空
+（见 [清理结果带上删掉的那段](design/release-retention-removed-range.md)）。
 `/release/history` 还接受 `kind`（`release`/`rollback`，大小写不敏感，拼错 400）、`sinceHours`
 （最近 N 小时，`<=0` 不限、上限 720）与 `image`（精确匹配该镜像 tag，大小写敏感、≤512、拒控制字符；
 加列之前的老记录这一列是 NULL，查不到）：「这个服务撤过几次」「这周发过几次」

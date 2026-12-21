@@ -968,11 +968,23 @@ class ReleaseReportIntegrationTest {
         assertTrue(preview.contains("\"dryRun\":true"), preview);
         assertTrue(preview.contains("\"wouldDelete\":2"), preview);
         assertTrue(preview.contains("\"deleted\":0"), preview);
+        // 预演也要说清「会删掉哪段」：cutoff 是闸门，被删的两行都在 100 天前
+        assertTrue(preview.contains("\"removed\":{\"oldest\":\""), "预演要给出「将会删掉」的范围：" + preview);
         assertEquals(5, count("SELECT COUNT(*) FROM release_record"), "预演一行都不许动");
 
         String done = postNoBody("/release/retention/cleanup?olderThanDays=90&confirm=true");
         assertTrue(done.contains("\"dryRun\":false"), done);
         assertTrue(done.contains("\"deleted\":2"), "只有两条超期行可删：" + done);
+        // 删掉的那段要能读出来，且必须早于闸门：库里最老的也就 100 天前
+        Matcher removedAt = Pattern.compile("\"removed\":\\{\"oldest\":\"([^\"]+)\",\"newest\":\"([^\"]+)\"\\}")
+                .matcher(done);
+        assertTrue(removedAt.find(), "清理结果要带「删掉的那段」：" + done);
+        Instant removedOldest = Instant.parse(removedAt.group(1));
+        Instant removedNewest = Instant.parse(removedAt.group(2));
+        assertTrue(removedOldest.isBefore(Instant.now().minus(Duration.ofDays(90))),
+                "删掉的区间必须早于闸门：" + removedAt.group(1));
+        assertTrue(removedNewest.isBefore(removedOldest.plus(Duration.ofDays(1))),
+                "两行几乎同时写入，区间不该跨天：" + removedAt.group(2));
         assertEquals(3, count("SELECT COUNT(*) FROM release_record"));
         assertEquals(1, count("SELECT COUNT(*) FROM release_record WHERE application = 'legacy-service'"),
                 "只有老数据的服务也要留最后一条");
@@ -984,9 +996,11 @@ class ReleaseReportIntegrationTest {
         assertEquals(2, count("SELECT COUNT(*) FROM release_record WHERE finished_at >= NOW() - INTERVAL 90 DAY"),
                 "两个服务的近期记录都还在");
 
-        // 再跑一次：没有可删的了，deleted=0 而不是报错
-        assertTrue(postNoBody("/release/retention/cleanup?olderThanDays=90&confirm=true")
-                .contains("\"deleted\":0"));
+        // 再跑一次：没有可删的了，deleted=0 而不是报错，区间也退化成空
+        String again = postNoBody("/release/retention/cleanup?olderThanDays=90&confirm=true");
+        assertTrue(again.contains("\"deleted\":0"), again);
+        assertTrue(again.contains("\"removed\":{\"oldest\":null,\"newest\":null}"),
+                "没东西可删时区间两端是 null，不是拿上次的数：" + again);
 
         assertTrue(get("/release/retention?olderThanDays=7").contains("\"code\":\"400\""), "低于 30 天必须拒绝");
         assertTrue(postNoBody("/release/retention/cleanup?olderThanDays=7").contains("\"code\":\"400\""));

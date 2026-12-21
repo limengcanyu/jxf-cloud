@@ -595,6 +595,26 @@ public class ReleaseReportRepository {
                 : jdbcTemplate.update(sql, timestamp(cutoff), application);
     }
 
+    /**
+     * 清理会删/已删的那段记录的时间范围，条件与 {@link #deleteOlderThan} 完全一致（同样钉住每个服务最新一条）。
+     * <p>
+     * 必须在删除<b>之前</b>问：删完就查不到了。预演时问一次，得到的就是「将会删掉哪段」。
+     *
+     * @param application 为空表示所有服务
+     * @param cutoff      只算 finished_at 早于它的行
+     */
+    public ReleaseRetentionRemoved removedRange(String application, Instant cutoff) {
+        String sql = "SELECT MIN(finished_at) AS oldest, MAX(finished_at) AS newest FROM release_record "
+                + "WHERE finished_at < ? AND id NOT IN "
+                + "(SELECT id FROM (SELECT MAX(id) AS id FROM release_record GROUP BY application) keep)"
+                + (application == null ? "" : " AND application = ?");
+        RowMapper<ReleaseRetentionRemoved> mapper = (rs, rowNum) -> new ReleaseRetentionRemoved(
+                instant(rs, "oldest"), instant(rs, "newest"));
+        return application == null
+                ? jdbcTemplate.queryForObject(sql, mapper, timestamp(cutoff))
+                : jdbcTemplate.queryForObject(sql, mapper, timestamp(cutoff), application);
+    }
+
     private static ReleaseRecord toRecord(ResultSet rs, int rowNum) throws SQLException {
         return new ReleaseRecord(rs.getLong("id"), rs.getString("application"), rs.getString("kind"),
                 instant(rs, "started_at"),
