@@ -535,6 +535,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `reboots` 是「相邻两次发布用的是同一个镜像」的次数——发版很勤但版本没动，这个数会顶上来
 （见 [同镜像重启计数](design/release-stats-reboots.md)）。
 两个统计端点都认 `&environment=<kubectl context>`：同一服务 staging 与 prod 各一套时，不传是混着算的——一次 staging 冒烟红会把这服务「这周成功率」拉下去，`?environment=athena-prod` 只算这个集群的（`reboots` 与回滚存活同样按这个口径，四条查询一起筛，行内数字不会打架；见 [按环境看统计](design/release-stats-environment.md)）。
+
+`release.sh` 的读口也跟着这个口径：发布单与回滚单的「近期表现」、发布后体检、近 7 天没发过时补的「最近一次」都带 `&environment=<当前 kubectl context>`（读不到就不带，避免筛出 0 条）。所以单子上的「近 7 天发了 5 次」与面板 `?environment=athena-prod` 是同一个数（见 [读口按环境筛](design/release-read-environment.md)）。
 `rollbackSamples` / `avgRollbackAfterMinutes` / `maxRollbackAfterMinutes` 回答的是「撤掉的那版活了多久」：
 「十分钟就被撤」是发布流程漏了检查，「跑了两周才撤」是另一种病，同一个回滚次数分得开（一位小数、
 含回滚自身耗时；配不上前一版的回滚只进 `rollbacks` 不进样本，没有样本时是 `null` 不是 `0`——

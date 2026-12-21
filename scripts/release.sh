@@ -664,6 +664,16 @@ url_encode() {
     || printf '%s' "$1"
 }
 
+# 读口也要按环境筛：单子上「近 7 天发了 5 次」与 /release/stats 面板必须是同一个数，
+# 否则一个含 staging、一个不含，人只会怀疑哪一个在骗他。读不到 context（未知）就不加条件——
+# 加了会永远读到 0 条，比混着算更误导。
+env_param() {
+  prepare_labels
+  if [ -n "$KUBE_CONTEXT" ] && [ "$KUBE_CONTEXT" != "未知" ]; then
+    printf '&environment=%s' "$(url_encode "$KUBE_CONTEXT")"
+  fi
+}
+
 # 报告上传：旁路动作，任何失败都只 warn，不影响发布结论
 upload_report() {
   if [ -z "$ALERT_URL" ]; then
@@ -1290,7 +1300,7 @@ measure_survival() {
 # 对不上，宁可不写也不猜。
 last_release_gap_text() {
   local url out finished epoch now days
-  url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1"
+  url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1$(env_param)"
   out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
@@ -1319,7 +1329,7 @@ read_recent_stats() {
   [ -n "$ALERT_URL" ] || return 0
   [ "$DRY_RUN" -eq 0 ] || return 0
   local url out total failed rate rollbacks reboots
-  url="$ALERT_URL/release/stats?application=$(url_encode "$APPLICATION")&days=7"
+  url="$ALERT_URL/release/stats?application=$(url_encode "$APPLICATION")&days=7$(env_param)"
   out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
@@ -1398,7 +1408,7 @@ warn_retention_pressure() {
 # 判定口径与 alert-service 的 AthenaReleaseRolledBackFast 一致（阈值见那边 FAST_ROLLBACK）。
 hint_fast_rollback() {
   [ -n "$ALERT_URL" ] || return 0
-  local url="$ALERT_URL/release/stats?application=$(url_encode "$APPLICATION")&days=7"
+  local url="$ALERT_URL/release/stats?application=$(url_encode "$APPLICATION")&days=7$(env_param)"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 $url"
     return 0
@@ -3767,6 +3777,38 @@ FAKE
   assert_contains "回滚记录也带环境" "$tmp/up3.log" "&environment=athena-prod"
   assert_contains "回滚记录也带触发（: 也编码）" "$tmp/up3.log" "&trigger=cron%3Anightly"
   assert_eq "回滚不多发一条发布记录" "$(grep -c '/release/report' "$tmp/up3.log")" "0"
+
+  echo "== 自检 39/39：读口也按环境筛（单子上的数与面板同一个口径）"
+  # A：近期表现与发布后体检都读 /release/stats，两处都要带环境
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-read1.log" FAKE_STATS_RELEASES=3 \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    >"$tmp/env-read1.out" 2>&1 || code=$?
+  assert_eq "读口剧本退出 0" "$code" "0"
+  assert_eq "近期表现与体检都按环境读 stats（两处）" \
+    "$(grep -c 'release/stats?application=order-service&days=7&environment=athena-prod' "$tmp/env-read1.log")" "2"
+  # B：近 7 天没发过 → 补「上次」那条 history 也要带环境
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-read2.log" \
+    FAKE_STATS_RELEASES=0 FAKE_RELEASE_FINISHED=23d \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    >"$tmp/env-read2.out" 2>&1 || code=$?
+  assert_eq "补「上次」剧本退出 0" "$code" "0"
+  assert_eq "「上次发布」也按环境读" \
+    "$(grep -c 'release/history?application=order-service&kind=release&limit=1&environment=athena-prod' "$tmp/env-read2.log")" "1"
+  # C：读不到 context 就不加条件（加了会永远读到 0 条，比混着算更误导）
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-read3.log" FAKE_CONTEXT="" FAKE_STATS_RELEASES=3 \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    >"$tmp/env-read3.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-read3.log")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
