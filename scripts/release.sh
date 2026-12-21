@@ -251,7 +251,7 @@ resolve_operator() {
 
 # 发布单：只写事实（结论 / 耗时 / 报告路径 / 上传回执 / 下一步），判断留给看的人
 write_ticket() {
-  local verdict="$1" next="$2" size="" rows="" i=0 dir copy_of="" copy_name=""
+  local verdict="$1" next="$2" size="" rows="" i=0 dir copy_of="" copy_name="" copy_sum=""
   [ -n "$TICKET" ] || return 0
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [skip] --dry-run 不写发布单：什么都没发生，写成记录会误导"
@@ -279,6 +279,9 @@ write_ticket() {
     esac
     if cp -f "$REPORT" "$copy_of" 2>/dev/null; then
       copy_name="$(basename "$copy_of")"
+      # 同一张单子反复发布时副本会被覆盖：给个摘要，人拿两个文件一算就知道是不是同一次
+      copy_sum="$(shasum -a 256 "$copy_of" 2>/dev/null | awk '{print substr($1, 1, 12)}')"
+      [ -n "$copy_sum" ] || copy_sum="$(sha256sum "$copy_of" 2>/dev/null | awk '{print substr($1, 1, 12)}')"
     else
       echo "   [warn] 报告没复制到单子旁边（${copy_of}），单子只写原件路径，结论不变" >&2
     fi
@@ -314,7 +317,13 @@ write_ticket() {
     else
       echo "- 冒烟报告：（本次不产生，最近一次见 GET /release/last）"
     fi
-    [ -n "$copy_name" ] && echo "- 报告副本：${copy_name}（和这张单子放在一起）"
+    if [ -n "$copy_name" ]; then
+      if [ -n "$copy_sum" ]; then
+        echo "- 报告副本：${copy_name}（和这张单子放在一起，sha256 ${copy_sum}）"
+      else
+        echo "- 报告副本：${copy_name}（和这张单子放在一起）"
+      fi
+    fi
     [ -n "$SMOKE_FAILURE_STATE" ] && echo "- 卡在哪：${SMOKE_FAILURE_STATE}"
     echo "- 报告上传：$UPLOAD_STATE"
     echo
@@ -3570,13 +3579,17 @@ FAKE
     >"$tmp/ac1.out" 2>&1 || code=$?
   assert_eq "冒烟没过仍退出 1" "$code" "1"
   assert_contains "单子写出了副本名" "$tmp/ticket-ac1.md" \
-    "- 报告副本：ticket-ac1.smoke.json（和这张单子放在一起）"
+    "- 报告副本：ticket-ac1.smoke.json（和这张单子放在一起，sha256 "
   assert_eq "副本真落在单子旁边" "$([ -f "$tmp/ticket-ac1.smoke.json" ] && echo yes)" "yes"
   # 副本必须与原件一致：拿单子上「冒烟报告」那行的路径逐字节比（不然复制成空文件也算过）
   orig="$(sed -n 's/^- 冒烟报告：//p' "$tmp/ticket-ac1.md")"
   orig="${orig%%（*}"
   assert_eq "副本和原件逐字节相同" \
     "$(cmp -s "$tmp/ticket-ac1.smoke.json" "$orig" && echo same)" "same"
+  # 摘要必须能从副本自己算出来：对不上就说明写的不是这个文件的指纹
+  assert_eq "单子上的摘要与副本对得上" \
+    "$(sed -n 's/^.*sha256 \([0-9a-f]*\)）$/\1/p' "$tmp/ticket-ac1.md")" \
+    "$(shasum -a 256 "$tmp/ticket-ac1.smoke.json" | awk '{print substr($1, 1, 12)}')"
 
   # B：报告没落盘 → 不写副本行、也不留空文件
   code=0
@@ -3598,7 +3611,7 @@ FAKE
     >"$tmp/ac3.out" 2>&1 || code=$?
   assert_eq "自查没过退出 1" "$code" "1"
   assert_contains "回滚单也写副本名" "$tmp/ticket-ac3.md" \
-    "- 报告副本：ticket-ac3.smoke.json（和这张单子放在一起）"
+    "- 报告副本：ticket-ac3.smoke.json（和这张单子放在一起，sha256 "
   assert_eq "回滚的副本也在" "$([ -f "$tmp/ticket-ac3.smoke.json" ] && echo yes)" "yes"
 
   rm -rf "$tmp"
