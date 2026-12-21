@@ -1152,8 +1152,22 @@ read_recent_stats() {
   [ "$total" -gt 0 ] || return 0
   case "$failed" in ''|*[!0-9]*) failed=0 ;; esac
   [ "$failed" -le "$total" ] || failed="$total"
+  # 样本少于 3 次不给百分比：`发了 1 次，1 次没过（成功率 0%）` 读起来像这服务从没成功过，
+  # 其实只是最近这一次没成。一次说「只发了 1 次」，两次全败说「都没过」，都是人话。
   if [ "$failed" -eq 0 ]; then
-    RECENT_STATE="近 7 天发了 ${total} 次，都通过了"
+    if [ "$total" -eq 1 ]; then
+      RECENT_STATE="近 7 天只发了 1 次，通过了"
+    else
+      RECENT_STATE="近 7 天发了 ${total} 次，都通过了"
+    fi
+  elif [ "$total" -eq 1 ]; then
+    RECENT_STATE="近 7 天只发了 1 次，没过"
+  elif [ "$total" -eq 2 ]; then
+    if [ "$failed" -eq 2 ]; then
+      RECENT_STATE="近 7 天发了 2 次，都没过"
+    else
+      RECENT_STATE="近 7 天发了 2 次，${failed} 次没过"
+    fi
   else
     rate="$(awk -v t="$total" -v f="$failed" 'BEGIN { printf "%d", (t - f) * 100 / t }')"
     RECENT_STATE="近 7 天发了 ${total} 次，${failed} 次没过（成功率 ${rate}%）"
@@ -2855,6 +2869,61 @@ FAKE
   assert_contains "撤静默失败的单子结论没变" "$tmp/ticket-r5.md" "结论：回滚完成但撤静默失败"
   assert_contains "撤静默失败也写了近期表现" "$tmp/ticket-r5.md" \
     "- 近期表现：近 7 天发了 4 次，1 次没过（成功率 75%）"
+
+
+  # G：只发过 1 次且没过 → 说「只发了 1 次」，不给 0%
+  log_q7="$tmp/q7.log"
+  : > "$log_q7"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q7" FAKE_STATS_RELEASES=1 FAKE_STATS_FAILED=1 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q7.md" >"$tmp/q7.out" 2>&1 || code=$?
+  assert_contains "只发过一次没过：不给百分比" "$tmp/ticket-q7.md" \
+    "- 近期表现：近 7 天只发了 1 次，没过"
+  assert_eq "只发过一次没过：单子上没有「成功率」" \
+    "$(grep -c '成功率' "$tmp/ticket-q7.md")" "0"
+
+  # H：发过 2 次都没过 → 说「都没过」，也不给百分比
+  log_q8="$tmp/q8.log"
+  : > "$log_q8"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q8" FAKE_STATS_RELEASES=2 FAKE_STATS_FAILED=2 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q8.md" >"$tmp/q8.out" 2>&1 || code=$?
+  assert_contains "两次都没过：不给百分比" "$tmp/ticket-q8.md" \
+    "- 近期表现：近 7 天发了 2 次，都没过"
+  assert_eq "两次都没过：单子上没有「成功率」" \
+    "$(grep -c '成功率' "$tmp/ticket-q8.md")" "0"
+
+  # I：发过 2 次 1 次没过 → 报次数就够了
+  log_q9="$tmp/q9.log"
+  : > "$log_q9"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q9" FAKE_STATS_RELEASES=2 FAKE_STATS_FAILED=1 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q9.md" >"$tmp/q9.out" 2>&1 || code=$?
+  assert_contains "两次一次没过：报次数不给百分比" "$tmp/ticket-q9.md" \
+    "- 近期表现：近 7 天发了 2 次，1 次没过"
+  assert_eq "两次一次没过：单子上没有「成功率」" \
+    "$(grep -c '成功率' "$tmp/ticket-q9.md")" "0"
+
+  # J：只发过 1 次且过了 → 「只发了 1 次，通过了」（「都通过了」在单样本上不成立）
+  log_qa="$tmp/qa.log"
+  : > "$log_qa"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_qa" FAKE_STATS_RELEASES=1 FAKE_STATS_FAILED=0 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-qa.md" >"$tmp/qa.out" 2>&1 || code=$?
+  assert_contains "只发过一次通过：不说「都」" "$tmp/ticket-qa.md" \
+    "- 近期表现：近 7 天只发了 1 次，通过了"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
