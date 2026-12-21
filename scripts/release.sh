@@ -9,10 +9,12 @@
 #       [--stock http://127.0.0.1:8031] [--prometheus http://127.0.0.1:9090] \
 #       [--gateway http://127.0.0.1:8091] [--report-dir logs] \
 #       [--alert-url http://127.0.0.1:8085] [--ticket logs/release-order-service.md] \
-#       [--operator zhang.san] [--skip-rollout] [--skip-silence] [--force] [--dry-run]
+#       [--operator zhang.san] [--trigger 'ci/gitlab#1234'] \
+#       [--skip-rollout] [--skip-silence] [--force] [--dry-run]
 #   ./scripts/release.sh --application order-service --rollback [--deploy athena-order] \
 #       [--namespace athena] [--timeout 300s] [--ticket logs/rollback-order-service.md] \
 #       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085] [--operator zhang.san] \
+#       [--trigger cron] \
 #       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check] [--force]
 #   ./scripts/release.sh --self-check        # 用假实现把二十一种剧本跑一遍（不需要集群）
 #
@@ -151,6 +153,8 @@ ROLLBACK=0
 ROLLED_BACK_TO=""
 TICKET=""
 TICKET_TITLE="发布单"
+TRIGGER=""
+TRIGGER_STATE=""
 SILENCE_STATE="未启用"
 CHECK_FAILED=0
 UPLOAD_STATE="没配 --alert-url（报告只在本地）"
@@ -187,6 +191,7 @@ while [ $# -gt 0 ]; do
     --alert-url) ALERT_URL="${2:?--alert-url 需要一个地址}"; shift 2 ;;
     --ticket) TICKET="${2:?--ticket 需要一个路径}"; shift 2 ;;
     --operator) OPERATOR="${2:?--operator 需要一个名字}"; shift 2 ;;
+    --trigger) TRIGGER="${2:?--trigger 需要一句说明（谁/什么发起的）}"; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
     --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
@@ -273,6 +278,12 @@ write_ticket() {
     KUBE_CONTEXT="$("$KUBECTL" config current-context 2>/dev/null || true)"
     [ -n "$KUBE_CONTEXT" ] || KUBE_CONTEXT="未知"
   fi
+  # --trigger 是自由文本（CI 变量、cron 名、一条命令）：换行会把单子结构打乱，
+  # 连续空格与首尾空白也只会让这行难读，所以先压成一行；太长截断，别让一行挤满屏。
+  if [ -n "$TRIGGER" ]; then
+    TRIGGER_STATE="$(printf '%s' "$TRIGGER" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ *//; s/ *$//')"
+    [ "${#TRIGGER_STATE}" -gt 120 ] && TRIGGER_STATE="${TRIGGER_STATE:0:120}…"
+  fi
   ADVICE_STATE="$(advice_text)"
   ROLLBACK_MATCH_STATE="$(rolled_back_match_text)"
   dir="$(dirname "$TICKET")"
@@ -309,6 +320,7 @@ write_ticket() {
     [ -n "$VERSION_GAP_STATE" ] && echo "- 版本跨度：${VERSION_GAP_STATE}"
     [ -n "$GAP_DETAIL_STATE" ] && echo "- 中间的发布：${GAP_DETAIL_STATE}"
     echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
+    [ -n "$TRIGGER_STATE" ] && echo "- 触发：${TRIGGER_STATE}"
     [ -n "$RECENT_STATE" ] && echo "- 近期表现：${RECENT_STATE}"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     [ -n "$TARGET_RELEASE_STATE" ] && echo "- 退回去的版本：${TARGET_RELEASE_STATE}"
@@ -3652,6 +3664,53 @@ FAKE
   assert_eq "读不到 context 也退出 0" "$code" "0"
   assert_eq "读不到就写未知、ns 跟着 --namespace" \
     "$(grep '^- 环境：' "$tmp/ticket-env2.md")" "- 环境：未知（ns=athena-staging）"
+
+  echo "== 自检 37/37：单子写清这次是怎么发起的"
+  # A：显式 --trigger → 整行固定，且排在「操作人」之后（谁 + 什么发起的挨着看）
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/tr1.log" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-tr1.md" \
+    --operator zhang.san --trigger 'ci/gitlab#1234' \
+    >"$tmp/tr1.out" 2>&1 || code=$?
+  assert_eq "触发剧本退出 0" "$code" "0"
+  assert_eq "单子写清触发来源" \
+    "$(grep '^- 触发：' "$tmp/ticket-tr1.md")" "- 触发：ci/gitlab#1234"
+  assert_eq "触发排在操作人之后" \
+    "$(awk '/^- 操作人：/ { o = NR } /^- 触发：/ { t = NR } END { print (o && t && o < t) ? "yes" : "no" }' "$tmp/ticket-tr1.md")" "yes"
+  # B：不给 --trigger 就不写这行（不是所有人都有 CI，空的「触发：」只是噪音）
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/tr2.log" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-tr2.md" \
+    >"$tmp/tr2.out" 2>&1 || code=$?
+  assert_eq "不给 --trigger 也退出 0" "$code" "0"
+  assert_eq "不给 --trigger 就不写这行" "$(grep -c '^- 触发：' "$tmp/ticket-tr2.md")" "0"
+  # C：自由文本先压成一行（换行/制表/连续空格），太长截断——CI 变量常常是一整段
+  long="$(printf 'a%.0s' $(seq 1 140))"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/tr3.log" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-tr3.md" \
+    --trigger "$(printf 'ci\n\t run   #12')" \
+    >"$tmp/tr3.out" 2>&1 || code=$?
+  assert_eq "换行与连续空格压成一行" \
+    "$(grep '^- 触发：' "$tmp/ticket-tr3.md")" "- 触发：ci run #12"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/tr4.log" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-tr4.md" \
+    --trigger "$long" \
+    >"$tmp/tr4.out" 2>&1 || code=$?
+  # 不数字符总长（awk 的 length 按字节算，「…」会算 3），直接数 a 的个数：截断保留 120 个
+  assert_eq "过长的触发说明截到 120 字" \
+    "$(grep '^- 触发：' "$tmp/ticket-tr4.md" | tr -cd 'a' | wc -c | tr -d ' ')" "120"
+  assert_eq "截断处带省略号" \
+    "$(grep -c '^- 触发：a\{120\}…$' "$tmp/ticket-tr4.md")" "1"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
