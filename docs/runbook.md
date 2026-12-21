@@ -548,6 +548,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 （见 [滚回记录核对](design/rollback-record-match.md)）。
 没填 `--rolled-back-to` 的回滚，收尾时会在 stderr 提一句（核对率的分母不算它，
 长期不填就一直没有样本），见 [没填目标当场提一句](design/rollback-unfilled-hint.md)。
+回滚单上还有一行「核对习惯」，抄的是这个服务近 7 天的读数（`近 7 天撤过 5 次，3 次填了目标（上次漏填 2 天前）`）：
+这一次的事在 stderr 当场说，一直填不填写进单子留给下一个人和复盘；这次没上报（或读不到端点）就整行不写，
+见 [回滚单写核对习惯](design/rollback-check-habit.md)。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt` / `lastUnfilledAt`，按 `unknown` 倒序、查不到次数相同按名字，
