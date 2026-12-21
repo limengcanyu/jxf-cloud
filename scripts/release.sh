@@ -1130,7 +1130,7 @@ read_recent_stats() {
   RECENT_STATE=""
   [ -n "$ALERT_URL" ] || return 0
   [ "$DRY_RUN" -eq 0 ] || return 0
-  local url out total failed rate
+  local url out total failed rate rollbacks reboots
   url="$ALERT_URL/release/stats?application=$(url_encode "$APPLICATION")&days=7"
   out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
   case "$out" in
@@ -1139,6 +1139,10 @@ read_recent_stats() {
   esac
   total="$(printf '%s' "$out" | sed -n 's/.*"releases":\([0-9][0-9]*\).*/\1/p' | head -1)"
   failed="$(printf '%s' "$out" | sed -n 's/.*"failed":\([0-9][0-9]*\).*/\1/p' | head -1)"
+  # rollbacks 是「撤过几次」，reboots 是「相邻两次发的是同一个镜像」——版本没动却反复重启，
+  # 值班排障时常有，但它只躺在 /release/stats 里没人看
+  rollbacks="$(printf '%s' "$out" | sed -n 's/.*"rollbacks":\([0-9][0-9]*\).*/\1/p' | head -1)"
+  reboots="$(printf '%s' "$out" | sed -n 's/.*"reboots":\([0-9][0-9]*\).*/\1/p' | head -1)"
   case "$total" in ''|*[!0-9]*) return 0 ;; esac
   # 一次没发过就没有「近期」可言：写「发了 0 次」只是噪音
   [ "$total" -gt 0 ] || return 0
@@ -1146,10 +1150,15 @@ read_recent_stats() {
   [ "$failed" -le "$total" ] || failed="$total"
   if [ "$failed" -eq 0 ]; then
     RECENT_STATE="近 7 天发了 ${total} 次，都通过了"
-    return 0
+  else
+    rate="$(awk -v t="$total" -v f="$failed" 'BEGIN { printf "%d", (t - f) * 100 / t }')"
+    RECENT_STATE="近 7 天发了 ${total} 次，${failed} 次没过（成功率 ${rate}%）"
   fi
-  rate="$(awk -v t="$total" -v f="$failed" 'BEGIN { printf "%d", (t - f) * 100 / t }')"
-  RECENT_STATE="近 7 天发了 ${total} 次，${failed} 次没过（成功率 ${rate}%）"
+  # 为 0 的两项不写：正常服务不该背一串「撤过 0 次、0 次同镜像重启」
+  case "$rollbacks" in ''|*[!0-9]*) rollbacks=0 ;; esac
+  case "$reboots" in ''|*[!0-9]*) reboots=0 ;; esac
+  [ "$rollbacks" -gt 0 ] && RECENT_STATE="${RECENT_STATE}，撤过 ${rollbacks} 次"
+  [ "$reboots" -gt 0 ] && RECENT_STATE="${RECENT_STATE}，${reboots} 次同镜像重启"
 }
 
 # 发布后体检：近 7 天有没有「发出去不到 30 分钟就被撤」的版本。
@@ -1666,7 +1675,7 @@ case "$*" in
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
     # releases / failed 供发布单的「近期表现」；默认 0 次 → 不写那行（老剧本不受影响）
-    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"releases\":${FAKE_STATS_RELEASES-0},\"failed\":${FAKE_STATS_FAILED-0},\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
+    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"releases\":${FAKE_STATS_RELEASES-0},\"failed\":${FAKE_STATS_FAILED-0},\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"reboots\":${FAKE_STATS_REBOOTS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
     exit "${FAKE_STATS_CURL_EXIT:-0}" ;;
   *"/release/rollback-targets"*)
     # 两个用途共用这个端点，按窗口大小分开给数：
@@ -2659,12 +2668,13 @@ FAKE
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
     CURL="$fakes/curl" FAKE_LOG="$log_q1" FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 \
+    FAKE_STATS_ROLLBACKS=1 FAKE_STATS_REBOOTS=2 \
     "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
     --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
     --ticket "$tmp/ticket-q1.md" >"$tmp/q1.out" 2>&1 || code=$?
   assert_eq "近期表现不影响发布结论" "$code" "0"
-  assert_contains "单子记了发了多少次、几次没过" "$tmp/ticket-q1.md" \
-    "- 近期表现：近 7 天发了 5 次，2 次没过（成功率 60%）"
+  assert_contains "单子记了发了多少次、几次没过、撤过、同镜像重启" "$tmp/ticket-q1.md" \
+    "- 近期表现：近 7 天发了 5 次，2 次没过（成功率 60%），撤过 1 次，2 次同镜像重启"
 
   # B：一次没失败 → 说「都通过了」，不写成功率
   log_q2="$tmp/q2.log"
@@ -2678,6 +2688,11 @@ FAKE
   assert_eq "都通过也退出 0" "$code" "0"
   assert_contains "一次没失败就说都通过了" "$tmp/ticket-q2.md" \
     "- 近期表现：近 7 天发了 3 次，都通过了"
+  if grep -q "撤过\|同镜像重启" "$tmp/ticket-q2.md"; then
+    echo "   [FAIL] 没有回滚、没有重启却写了这两项"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 回滚与重启为 0 时不写这两项"; PASS=$((PASS + 1))
+  fi
 
   # C：近 7 天一次没发过（新服务）→ 不写这行，别写成「发了 0 次、成功率 0%」
   log_q3="$tmp/q3.log"
@@ -2724,6 +2739,25 @@ FAKE
     echo "   [FAIL] 读不到却写了近期表现"; FAIL=$((FAIL + 1))
   else
     echo "   [ok] 读不到就不写近期表现"; PASS=$((PASS + 1))
+  fi
+
+  # F：都通过但撤过 2 次 → 只追加回滚那半句（重启为 0 不写）
+  log_q6="$tmp/q6.log"
+  : > "$log_q6"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q6" FAKE_STATS_RELEASES=3 FAKE_STATS_FAILED=0 \
+    FAKE_STATS_ROLLBACKS=2 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q6.md" >"$tmp/q6.out" 2>&1 || code=$?
+  assert_eq "都通过又撤过也退出 0" "$code" "0"
+  assert_contains "全通过 + 撤过两次：只追加回滚那半句" "$tmp/ticket-q6.md" \
+    "- 近期表现：近 7 天发了 3 次，都通过了，撤过 2 次"
+  if grep -q "同镜像重启" "$tmp/ticket-q6.md"; then
+    echo "   [FAIL] 没重启却写了同镜像重启"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 没重启就不写同镜像重启"; PASS=$((PASS + 1))
   fi
 
   rm -rf "$tmp"
