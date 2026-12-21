@@ -43,3 +43,10 @@
 踩过一个坑：截断长度最初用 `awk 'length($0)'` 断言 121，实际得 123——macOS 的 `awk`
 按字节算 `length`，`…` 是 3 字节。改成数 `a` 的个数（`tr -cd 'a' | wc -c`），
 既不依赖 locale，也不依赖省略号的编码宽度。
+
+## 4. 也随上报带上
+
+这一行不只写在单子上：`release.sh` 会把**清洗后**（压成一行、截到 120 字）的值作为 `&trigger=` 拼进
+`/release/report` 与 `/release/rollback`，库里存进 `release_record.trigger_note`，`/release/history?trigger=` 才能筛。
+上报为什么不发原文：服务端对控制字符与超长返回 `400`，会把整条报告挡在门外。详见
+[环境与触发落库](release-environment-trigger-store.md) 第 5 节。

@@ -274,16 +274,7 @@ write_ticket() {
   resolve_operator
   # 同一服务多环境（staging/prod 各一套 --alert-url）时，两份单子长得一样，
   # 只有 deployment 那行不同：把集群记下来，复盘时第一眼就知道这是哪台机器上的事。
-  if [ -z "$KUBE_CONTEXT" ]; then
-    KUBE_CONTEXT="$("$KUBECTL" config current-context 2>/dev/null || true)"
-    [ -n "$KUBE_CONTEXT" ] || KUBE_CONTEXT="未知"
-  fi
-  # --trigger 是自由文本（CI 变量、cron 名、一条命令）：换行会把单子结构打乱，
-  # 连续空格与首尾空白也只会让这行难读，所以先压成一行；太长截断，别让一行挤满屏。
-  if [ -n "$TRIGGER" ]; then
-    TRIGGER_STATE="$(printf '%s' "$TRIGGER" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ *//; s/ *$//')"
-    [ "${#TRIGGER_STATE}" -gt 120 ] && TRIGGER_STATE="${TRIGGER_STATE:0:120}…"
-  fi
+  prepare_labels
   ADVICE_STATE="$(advice_text)"
   ROLLBACK_MATCH_STATE="$(rolled_back_match_text)"
   dir="$(dirname "$TICKET")"
@@ -653,6 +644,21 @@ smoke_args() {
 }
 
 # 查询参数里的路径要转义：中文目录、空格都能被 alert-service 原样收到
+# 环境与触发既写单子、也随上报走：读 context 与清洗触发串各只做一次，谁先要用谁触发（幂等）。
+# 读不到 context 记「未知」，上报时按「未知」处理 = 不传（库里留 null，比攒一列「未知」诚实）。
+prepare_labels() {
+  if [ -z "$KUBE_CONTEXT" ] && [ "$DRY_RUN" -ne 1 ]; then
+    KUBE_CONTEXT="$("$KUBECTL" config current-context 2>/dev/null || true)"
+    [ -n "$KUBE_CONTEXT" ] || KUBE_CONTEXT="未知"
+  fi
+  if [ -z "$TRIGGER_STATE" ] && [ -n "$TRIGGER" ]; then
+    # --trigger 是自由文本（CI 变量、cron 名、一条命令）：换行会把单子与 URL 弄坏，
+    # 连续空格与首尾空白只会让这行难读；超过 120 字截断（服务端列宽 200，留足余量）。
+    TRIGGER_STATE="$(printf '%s' "$TRIGGER" | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ *//; s/ *$//')"
+    [ "${#TRIGGER_STATE}" -gt 120 ] && TRIGGER_STATE="${TRIGGER_STATE:0:120}…"
+  fi
+}
+
 url_encode() {
   python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""), end="")' "$1" 2>/dev/null \
     || printf '%s' "$1"
@@ -679,6 +685,14 @@ upload_report() {
   resolve_operator
   if [ -n "$OPERATOR_NAME" ] && [ "$OPERATOR_NAME" != "未知" ]; then
     url="$url&operator=$(url_encode "$OPERATOR_NAME")"
+  fi
+  # 环境与触发：库里有了这两列，history 才能按「哪个集群、哪条 pipeline」拉一段
+  prepare_labels
+  if [ -n "$KUBE_CONTEXT" ] && [ "$KUBE_CONTEXT" != "未知" ]; then
+    url="$url&environment=$(url_encode "$KUBE_CONTEXT")"
+  fi
+  if [ -n "$TRIGGER_STATE" ]; then
+    url="$url&trigger=$(url_encode "$TRIGGER_STATE")"
   fi
   # dry-run 排在文件检查之前：这时冒烟只是被打印，报告文件本来就不存在
   if [ "$DRY_RUN" -eq 1 ]; then
@@ -1592,6 +1606,13 @@ upload_rollback() {
   resolve_operator
   if [ -n "$OPERATOR_NAME" ] && [ "$OPERATOR_NAME" != "未知" ]; then
     url="$url&operator=$(url_encode "$OPERATOR_NAME")"
+  fi
+  prepare_labels
+  if [ -n "$KUBE_CONTEXT" ] && [ "$KUBE_CONTEXT" != "未知" ]; then
+    url="$url&environment=$(url_encode "$KUBE_CONTEXT")"
+  fi
+  if [ -n "$TRIGGER_STATE" ]; then
+    url="$url&trigger=$(url_encode "$TRIGGER_STATE")"
   fi
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 -X POST $url"
@@ -3711,6 +3732,41 @@ FAKE
     "$(grep '^- 触发：' "$tmp/ticket-tr4.md" | tr -cd 'a' | wc -c | tr -d ' ')" "120"
   assert_eq "截断处带省略号" \
     "$(grep -c '^- 触发：a\{120\}…$' "$tmp/ticket-tr4.md")" "1"
+
+  echo "== 自检 38/38：环境与触发随上报带走（库里才筛得出来）"
+  # A：能读到 context、给了 --trigger → 两项都进上报地址；# 必须编码，否则被当 fragment 截断
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/up1.log" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --operator zhang.san --trigger 'ci/gitlab#1234' \
+    >"$tmp/up1.out" 2>&1 || code=$?
+  assert_eq "上报剧本退出 0" "$code" "0"
+  assert_contains "上报带上了环境（kubectl context）" "$tmp/up1.log" "&environment=athena-prod"
+  assert_contains "上报带上了触发，且 # 已编码" "$tmp/up1.log" "&trigger=ci%2Fgitlab%231234"
+  # B：读不到 context 就不传 environment（库里留 null，别攒一列「未知」）；没给 --trigger 也不传
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/up2.log" FAKE_CONTEXT="" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    >"$tmp/up2.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不传 environment" "$(grep -c '&environment=' "$tmp/up2.log")" "0"
+  assert_eq "没给 --trigger 就不传 trigger" "$(grep -c '&trigger=' "$tmp/up2.log")" "0"
+  # C：回滚记录同样带这两项（撤的时候也要知道在哪个集群、怎么起的），且不多发一条发布记录
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/up3.log" \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --rolled-back-to 41 \
+    --trigger 'cron:nightly' \
+    >"$tmp/up3.out" 2>&1 || code=$?
+  assert_eq "回滚上报退出 0" "$code" "0"
+  assert_contains "回滚记录也带环境" "$tmp/up3.log" "&environment=athena-prod"
+  assert_contains "回滚记录也带触发（: 也编码）" "$tmp/up3.log" "&trigger=cron%3Anightly"
+  assert_eq "回滚不多发一条发布记录" "$(grep -c '/release/report' "$tmp/up3.log")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

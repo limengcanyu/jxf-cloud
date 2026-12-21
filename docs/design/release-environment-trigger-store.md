@@ -62,9 +62,21 @@ ALTER TABLE release_record
 
 加完重启 `athena-alert-service`；老记录的这两列是 `NULL`，读口是 `null`，不影响任何既有查询。
 
-## 5. 还没做（下一件）
+## 5. 脚本侧（同批做完）
 
-脚本侧还没把这两项传上去：`scripts/release.sh` 里拼 `&operator=`、`&image=` 的那几处要补
-`&environment=`（来自 `kubectl config current-context`，读不到就不传）与 `&trigger=`。
-注意 `--trigger` 的自由文本可能含 `#`、`&`、`=`、`?`、`+` 与空格，直接拼进 URL 会被当成 fragment 截断，
-必须先做百分号编码，并补一组自检剧本钉住「带 `#` 的触发在 `/release/history` 里查得回来」。
+`scripts/release.sh` 的 `upload_report` 与 `upload_rollback` 各自在 `&operator=` 之后补两项：
+
+- `&environment=`：取 `kubectl config current-context`，trim 后为空或等于「未知」就**不传**
+  （库里留 `null`，比攒一列「未知」诚实）；`--dry-run` 下不读 context，预演仍然一个外部命令都不执行。
+- `&trigger=`：用单子上那句清洗后的值（换行→空格、压空白、超 120 字截断）。上报用原文是不行的：
+  服务端对控制字符与超长一律 `400`，会把整条报告挡在门外，这个代价比库里字符串短一点大。
+
+两项都过 `url_encode`（`python3 urllib.parse.quote(safe="")`，缺 python3 时退化成不编码）。
+`#` 不编码的后果很具体：`ci/gitlab#1234` 里 `#` 之后会被当成 fragment 截掉，服务端只收到 `ci/gitlab`。
+
+「读 context」与「清洗触发」收在 `prepare_labels`（幂等：有值就不重算），写单子与上报共用同一份，
+不会出现「单子上写 staging、库里记 prod」这种自相矛盾。
+
+自检第 38 种剧本钉住：`&environment=athena-prod`、`&trigger=ci%2Fgitlab%231234` 都在；
+读不到 context 时 `&environment=` 出现 0 次；不给 `--trigger` 时 `&trigger=` 出现 0 次；
+回滚上报同样带这两项，且不多发一条 `/release/report`。
