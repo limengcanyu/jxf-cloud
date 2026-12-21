@@ -207,6 +207,46 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("stats / operator-stats 按环境筛：staging 的红不算进 prod 的成功率")
+    void statsFiltersByEnvironment() {
+        postReport("order-service", null, "registry/athena/order:1.4.0", "42", "zhang.san", "athena-prod",
+                "ci", report(false, 0, 8, "", at(3, 12, 0)));
+        postReport("order-service", null, "registry/athena/order:1.4.1", "43", "li.si", "athena-staging",
+                "ci", report(true, 11, 0, "", at(3, 12, 5)));
+        // 老调用方：没有环境这一项
+        postReport("order-service", report(true, 11, 0, "", at(3, 12, 10)));
+
+        String prod = rowOf(get("/release/stats?application=order-service&days=7&environment=athena-prod"),
+                "order-service");
+        assertTrue(prod.contains("\"releases\":1"), prod);
+        assertTrue(prod.contains("\"failed\":1"), "prod 那次是红的：" + prod);
+        assertTrue(prod.contains("\"successRate\":0.0"), "一次红就 0，不掺 staging 的绿：" + prod);
+
+        String staging = rowOf(get("/release/stats?application=order-service&days=7&environment=athena-staging"),
+                "order-service");
+        assertTrue(staging.contains("\"releases\":1"), staging);
+        assertTrue(staging.contains("\"failed\":0"), staging);
+        assertTrue(staging.contains("\"successRate\":1.0"), staging);
+
+        String all = rowOf(get("/release/stats?application=order-service&days=7"), "order-service");
+        assertTrue(all.contains("\"releases\":3"), "不传环境就是全量：" + all);
+        assertTrue(all.contains("\"failed\":1"), all);
+
+        // 老记录（environment 为 NULL）在任何一个环境条件下都查不到，与 history 同一口径
+        String nobody = get("/release/history?application=order-service&environment=athena-prod");
+        assertEquals(1, occurrences(nobody, "\"application\":\"order-service\""), nobody);
+
+        String ops = get("/release/operator-stats?application=order-service&days=7&environment=athena-prod");
+        assertTrue(ops.contains("\"operator\":\"zhang.san\""), ops);
+        assertFalse(ops.contains("li.si"), "别的环境的人不该出现：" + ops);
+        assertTrue(get("/release/operator-stats?application=order-service&days=7").contains("li.si"),
+                "不传环境时两个人都该在");
+
+        assertTrue(get("/release/stats?application=order-service&days=7&environment=" +
+                "e".repeat(121)).contains("\"code\":\"400\""), "超长照旧 400");
+    }
+
+    @Test
     @DisplayName("/release/history?operator=：只回这个人发的；没传人的记录不算进任何人的账")
     void historyFiltersByOperator() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "42", "zhang.san",

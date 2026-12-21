@@ -414,6 +414,14 @@ public class ReleaseReportRepository {
      * @param since       窗口起点（含），为空不限
      */
     public List<ReleaseStatsItem> countByApplication(String application, Instant since) {
+        return countByApplication(application, since, null);
+    }
+
+    /**
+     * 同上，再按环境筛一层（staging 的红不该算进 prod 的成功率）。{@code environment} 为空不过滤；
+     * 老记录这一列是 {@code NULL}，任何 {@code environment} 条件都匹配不到它们，与 history 同一口径。
+     */
+    public List<ReleaseStatsItem> countByApplication(String application, Instant since, String environment) {
         StringBuilder sql = new StringBuilder("SELECT application, "
                 + "SUM(kind = ?) AS releases, SUM(kind = ? AND smoke_ok = 0) AS failed, "
                 + "SUM(kind = ?) AS rollbacks FROM release_record");
@@ -421,7 +429,7 @@ public class ReleaseReportRepository {
         args.add(ReleaseRecord.KIND_RELEASE);
         args.add(ReleaseRecord.KIND_RELEASE);
         args.add(ReleaseRecord.KIND_ROLLBACK);
-        List<String> conditions = new ArrayList<>(2);
+        List<String> conditions = new ArrayList<>(3);
         if (since != null) {
             conditions.add("finished_at >= ?");
             args.add(timestamp(since));
@@ -429,6 +437,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
         }
         if (!conditions.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", conditions));
@@ -451,6 +463,11 @@ public class ReleaseReportRepository {
      * @param since       窗口起点（含），为空不限
      */
     public List<ReleaseOperatorCount> countByOperator(String application, Instant since) {
+        return countByOperator(application, since, null);
+    }
+
+    /** 同上，再按环境筛一层：只看这个集群里谁发得多、谁老红。 */
+    public List<ReleaseOperatorCount> countByOperator(String application, Instant since, String environment) {
         StringBuilder sql = new StringBuilder("SELECT operator, "
                 + "SUM(kind = ?) AS releases, SUM(kind = ? AND smoke_ok = 0) AS failed, "
                 + "SUM(kind = ?) AS rollbacks, MAX(finished_at) AS last_finished_at FROM release_record");
@@ -458,7 +475,7 @@ public class ReleaseReportRepository {
         args.add(ReleaseRecord.KIND_RELEASE);
         args.add(ReleaseRecord.KIND_RELEASE);
         args.add(ReleaseRecord.KIND_ROLLBACK);
-        List<String> conditions = new ArrayList<>(2);
+        List<String> conditions = new ArrayList<>(3);
         if (since != null) {
             conditions.add("finished_at >= ?");
             args.add(timestamp(since));
@@ -466,6 +483,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
         }
         if (!conditions.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", conditions));
@@ -487,8 +508,17 @@ public class ReleaseReportRepository {
      * @param since       窗口起点（含），只过滤回滚单本身，配出来的发布不受限，为空不限
      */
     public List<ReleaseRollbackRun> findRollbackRuns(String application, Instant since) {
-        List<String> conditions = new ArrayList<>(2);
-        List<Object> args = new ArrayList<>(2);
+        return findRollbackRuns(application, since, null);
+    }
+
+    /**
+     * 同上，再按环境筛一层。只筛回滚单本身（{@code r.environment}）：配对那一侧不加条件——
+     * 老记录的 {@code environment} 是 {@code NULL}，在相关子查询里加等值条件会让「被撤那版」全配不上，
+     * 存活时长整片丢；而这个数回答的是「那版活了多久」，与从哪个集群撤回无关。
+     */
+    public List<ReleaseRollbackRun> findRollbackRuns(String application, Instant since, String environment) {
+        List<String> conditions = new ArrayList<>(3);
+        List<Object> args = new ArrayList<>(3);
         conditions.add("r.kind = ?");
         args.add(ReleaseRecord.KIND_ROLLBACK);
         if (since != null) {
@@ -498,6 +528,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("r.application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("r.environment = ?");
+            args.add(environment);
         }
         String sql = "SELECT r.application, r.finished_at, p.finished_at AS released_at FROM release_record r"
                 + " LEFT JOIN release_record p ON p.id = (SELECT MAX(x.id) FROM release_record x"
@@ -518,8 +552,13 @@ public class ReleaseReportRepository {
      * @param since       窗口起点（含），为空不限
      */
     public List<ReleaseImageRun> findImageRuns(String application, Instant since) {
-        List<String> conditions = new ArrayList<>(3);
-        List<Object> args = new ArrayList<>(3);
+        return findImageRuns(application, since, null);
+    }
+
+    /** 同上，再按环境筛一层：只在同一个集群里比「相邻两次是不是同一个镜像」。 */
+    public List<ReleaseImageRun> findImageRuns(String application, Instant since, String environment) {
+        List<String> conditions = new ArrayList<>(4);
+        List<Object> args = new ArrayList<>(4);
         conditions.add("kind = ?");
         args.add(ReleaseRecord.KIND_RELEASE);
         conditions.add("image_tag IS NOT NULL");
@@ -530,6 +569,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
         }
         String sql = "SELECT application, image_tag FROM release_record WHERE "
                 + String.join(" AND ", conditions)
@@ -547,9 +590,14 @@ public class ReleaseReportRepository {
      * @param since       窗口起点（含），为空不限
      */
     public List<ReleaseRecord> findLatestInWindow(String application, Instant since) {
+        return findLatestInWindow(application, since, null);
+    }
+
+    /** 同上，再按环境筛一层：「最后一条什么性质」要按集群各算各的。 */
+    public List<ReleaseRecord> findLatestInWindow(String application, Instant since, String environment) {
         StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
-        List<Object> args = new ArrayList<>(2);
-        List<String> conditions = new ArrayList<>(2);
+        List<Object> args = new ArrayList<>(3);
+        List<String> conditions = new ArrayList<>(3);
         if (since != null) {
             conditions.add("finished_at >= ?");
             args.add(timestamp(since));
@@ -557,6 +605,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
         }
         if (!conditions.isEmpty()) {
             sql.append(" WHERE ").append(String.join(" AND ", conditions));

@@ -303,12 +303,46 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("stats：环境透传到四条查询，空白当没给，超长 400")
+    void statsFiltersByEnvironment() {
+        when(repository.countByApplication(any(), any(), any())).thenReturn(List.of());
+        when(repository.findLatestInWindow(any(), any(), any())).thenReturn(List.of());
+        when(repository.findImageRuns(any(), any(), any())).thenReturn(List.of());
+        when(repository.findRollbackRuns(any(), any(), any())).thenReturn(List.of());
+
+        service.stats("order-service", 7, " athena-prod ");
+        verify(repository).countByApplication(eq("order-service"), any(), eq("athena-prod"));
+        verify(repository).findLatestInWindow(eq("order-service"), any(), eq("athena-prod"));
+        verify(repository).findImageRuns(eq("order-service"), any(), eq("athena-prod"));
+        verify(repository).findRollbackRuns(eq("order-service"), any(), eq("athena-prod"));
+
+        clearInvocations(repository);
+        service.stats("order-service", 7, "   ");
+        verify(repository).countByApplication(eq("order-service"), any(), isNull());
+
+        assertCode("400", () -> service.stats("order-service", 7,
+                "e".repeat(ReleaseReportService.MAX_ENVIRONMENT_LENGTH + 1)));
+    }
+
+    @Test
+    @DisplayName("operator-stats：环境同样透传，与 stats 一个口径")
+    void operatorStatsFiltersByEnvironment() {
+        when(repository.countByOperator(any(), any(), any())).thenReturn(List.of());
+
+        service.operatorStats("order-service", 7, null, " athena-staging ");
+        verify(repository).countByOperator(eq("order-service"), any(), eq("athena-staging"));
+
+        assertCode("400", () -> service.operatorStats("order-service", 7, null,
+                "e".repeat(ReleaseReportService.MAX_ENVIRONMENT_LENGTH + 1)));
+    }
+
+    @Test
     @DisplayName("统计：次数与「最后一条」按服务合并，成功率两位小数，回滚最后一条也算好")
     void mergesCountsWithLatest() {
         ReleaseStatsItem twiceOneFailed = new ReleaseStatsItem("order-service", 3, 1, 1, 0, 0, null, null, 0.0d,
                 null, true, null);
-        when(repository.countByApplication(any(), any())).thenReturn(List.of(twiceOneFailed));
-        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of(
+        when(repository.countByApplication(any(), any(), any())).thenReturn(List.of(twiceOneFailed));
+        when(repository.findLatestInWindow(any(), any(), any())).thenReturn(List.of(
                 new ReleaseRecord(2L, "order-service", ReleaseRecord.KIND_ROLLBACK, null,
                         Instant.parse("2026-12-14T03:00:00Z"), true, null, null, 0, 0, null, null, null, null, null,
                         null, Instant.parse("2026-12-14T03:00:01Z")),
@@ -333,9 +367,9 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("统计：没有明细时最后一条留空；没有发布时成功率是 0 不是 1")
     void handlesEmptyDetail() {
-        when(repository.countByApplication(any(), any())).thenReturn(List.of(
+        when(repository.countByApplication(any(), any(), any())).thenReturn(List.of(
                 new ReleaseStatsItem("point-service", 0, 0, 2, 0, 0, null, null, 0.0d, null, true, null)));
-        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
+        when(repository.findLatestInWindow(any(), any(), any())).thenReturn(List.of());
 
         ReleaseStatsItem row = service.stats(null, 1).get(0);
 
@@ -377,11 +411,11 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("统计里带上 reboots：按服务取，没记录的服务是 0")
     void statsCarriesReboots() {
-        when(repository.countByApplication(any(), any())).thenReturn(List.of(
+        when(repository.countByApplication(any(), any(), any())).thenReturn(List.of(
                 new ReleaseStatsItem("order-service", 3, 0, 0, 0, 0, null, null, 0.0d, null, true, null),
                 new ReleaseStatsItem("point-service", 1, 0, 0, 0, 0, null, null, 0.0d, null, true, null)));
-        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
-        when(repository.findImageRuns(any(), any())).thenReturn(List.of(
+        when(repository.findLatestInWindow(any(), any(), any())).thenReturn(List.of());
+        when(repository.findImageRuns(any(), any(), any())).thenReturn(List.of(
                 new ReleaseImageRun("order-service", "A"),
                 new ReleaseImageRun("order-service", "A"),
                 new ReleaseImageRun("order-service", "A"),
@@ -430,10 +464,10 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("统计里带上回滚存活：按服务取，没有样本的服务是 0 与 null")
     void statsCarriesRollbackGaps() {
-        when(repository.countByApplication(any(), any())).thenReturn(List.of(
+        when(repository.countByApplication(any(), any(), any())).thenReturn(List.of(
                 new ReleaseStatsItem("order-service", 3, 0, 2, 0, 0, null, null, 0.0d, null, true, null),
                 new ReleaseStatsItem("point-service", 1, 0, 1, 0, 0, null, null, 0.0d, null, true, null)));
-        when(repository.findRollbackRuns(any(), any())).thenReturn(List.of(
+        when(repository.findRollbackRuns(any(), any(), any())).thenReturn(List.of(
                 new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T02:10:00Z"),
                         Instant.parse("2026-12-14T02:00:00Z")),
                 new ReleaseRollbackRun("order-service", Instant.parse("2026-12-14T03:30:00Z"),
@@ -540,8 +574,8 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("统计窗口：null/0/负数按 7 天，超上限夹到 30 天；application 照常校验")
     void clampsStatsDays() {
-        when(repository.countByApplication(any(), any())).thenReturn(List.of());
-        when(repository.findLatestInWindow(any(), any())).thenReturn(List.of());
+        when(repository.countByApplication(any(), any(), any())).thenReturn(List.of());
+        when(repository.findLatestInWindow(any(), any(), any())).thenReturn(List.of());
 
         ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
         Instant before = Instant.now();
@@ -550,7 +584,7 @@ class ReleaseReportServiceTest {
         service.stats(null, -1);
         service.stats(null, 90);
 
-        verify(repository, times(4)).countByApplication(isNull(), captor.capture());
+        verify(repository, times(4)).countByApplication(isNull(), captor.capture(), isNull());
         List<Instant> values = captor.getAllValues();
         for (int i = 0; i < 3; i++) {
             assertTrue(!values.get(i).isAfter(before.minus(Duration.ofDays(7)).plusSeconds(5))
@@ -801,7 +835,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("按人统计：成功率由次数算出，字段原样透传（没记下人的一组 operator 是 null）")
     void operatorStatsCarriesSuccessRate() {
-        when(repository.countByOperator(any(), any())).thenReturn(List.of(
+        when(repository.countByOperator(any(), any(), any())).thenReturn(List.of(
                 new ReleaseOperatorCount("zhang.san", 2, 1, 0, Instant.parse("2026-12-17T03:00:00Z")),
                 new ReleaseOperatorCount(null, 0, 0, 1, Instant.parse("2026-12-16T03:00:00Z"))));
 
@@ -823,7 +857,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("按人统计的窗口：与 stats 同一口径（null/0/负数 7 天、超 30 夹到 30），application 照常校验")
     void clampsOperatorStatsDays() {
-        when(repository.countByOperator(any(), any())).thenReturn(List.of());
+        when(repository.countByOperator(any(), any(), any())).thenReturn(List.of());
 
         ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
         Instant before = Instant.now();
@@ -832,7 +866,7 @@ class ReleaseReportServiceTest {
         service.operatorStats(null, -1);
         service.operatorStats(null, 90);
 
-        verify(repository, times(4)).countByOperator(isNull(), captor.capture());
+        verify(repository, times(4)).countByOperator(isNull(), captor.capture(), isNull());
         List<Instant> values = captor.getAllValues();
         for (int i = 0; i < 3; i++) {
             assertTrue(!values.get(i).isAfter(before.minus(Duration.ofDays(7)).plusSeconds(5))
@@ -858,7 +892,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("按人统计按小时给窗口：24 小时就用 24 小时；0/负数当没给回落 7 天；超上限夹到 720")
     void operatorStatsTakesHoursWindow() {
-        when(repository.countByOperator(any(), any())).thenReturn(List.of());
+        when(repository.countByOperator(any(), any(), any())).thenReturn(List.of());
 
         ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
         Instant before = Instant.now();
@@ -867,7 +901,7 @@ class ReleaseReportServiceTest {
         service.operatorStats(null, null, -1);
         service.operatorStats(null, null, 9999);
 
-        verify(repository, times(4)).countByOperator(isNull(), captor.capture());
+        verify(repository, times(4)).countByOperator(isNull(), captor.capture(), isNull());
         List<Instant> values = captor.getAllValues();
         assertTrue(nearHours(values.get(0), before, 24), "24 小时窗：" + values.get(0));
         assertTrue(nearDays(values.get(1), before, 7), "0 当没给、回落 7 天：" + values.get(1));
@@ -879,7 +913,7 @@ class ReleaseReportServiceTest {
     @DisplayName("按人统计：days 与 sinceHours 同时给就 400，一次都不查库（不静默挑一个）")
     void rejectsBothWindows() {
         assertCode("400", () -> service.operatorStats(null, 7, 6));
-        verify(repository, never()).countByOperator(any(), any());
+        verify(repository, never()).countByOperator(any(), any(), any());
     }
 
     @Test

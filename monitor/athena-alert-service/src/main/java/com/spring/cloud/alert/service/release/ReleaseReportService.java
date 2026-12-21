@@ -389,18 +389,29 @@ public class ReleaseReportService {
      *                    非正数按默认值处理
      */
     public List<ReleaseStatsItem> stats(String application, Integer days) {
+        return stats(application, days, null);
+    }
+
+    /**
+     * 同上，再按环境筛一层：同一服务 staging 与 prod 各一套时，「这周成功率」混着算会被一次 staging
+     * 红拉下去。四条查询（次数、最后一条、重启、存活）必须同一口径，否则同一行里的数字互相对不上。
+     *
+     * @param environment 只看这个集群，可空；精确匹配，校验口径与上报的 {@code environment} 相同
+     */
+    public List<ReleaseStatsItem> stats(String application, Integer days, String environment) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
+        String env = optionalEnvironment(environment);
         Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
-        List<ReleaseStatsItem> counts = repository.countByApplication(app, since);
+        List<ReleaseStatsItem> counts = repository.countByApplication(app, since, env);
         Map<String, ReleaseRecord> latest = new HashMap<>(counts.size() * 2);
-        for (ReleaseRecord record : repository.findLatestInWindow(app, since)) {
+        for (ReleaseRecord record : repository.findLatestInWindow(app, since, env)) {
             latest.putIfAbsent(record.application(), record);
         }
-        Map<String, Integer> reboots = countReboots(repository.findImageRuns(app, since));
-        Map<String, RollbackGaps> gaps = countRollbackGaps(repository.findRollbackRuns(app, since));
+        Map<String, Integer> reboots = countReboots(repository.findImageRuns(app, since, env));
+        Map<String, RollbackGaps> gaps = countRollbackGaps(repository.findRollbackRuns(app, since, env));
         List<ReleaseStatsItem> rows = new ArrayList<>(counts.size());
         for (ReleaseStatsItem count : counts) {
             ReleaseRecord last = latest.get(count.application());
@@ -435,12 +446,24 @@ public class ReleaseReportService {
      * @param sinceHours  按小时算窗口，上限 {@value #MAX_STATS_HOURS}；与 {@code days} 二选一，同时给 400
      */
     public List<ReleaseOperatorStatsItem> operatorStats(String application, Integer days, Integer sinceHours) {
+        return operatorStats(application, days, sinceHours, null);
+    }
+
+    /**
+     * 同上，再按环境筛一层：与 {@link #stats(String, Integer, String)} 同一口径，
+     * 否则「谁老红」和「这周红了几个」会各说各的。
+     *
+     * @param environment 只看这个集群，可空
+     */
+    public List<ReleaseOperatorStatsItem> operatorStats(String application, Integer days, Integer sinceHours,
+                                                        String environment) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
+        String env = optionalEnvironment(environment);
         Instant since = operatorSince(days, sinceHours);
-        List<ReleaseOperatorCount> counts = repository.countByOperator(app, since);
+        List<ReleaseOperatorCount> counts = repository.countByOperator(app, since, env);
         List<ReleaseOperatorStatsItem> rows = new ArrayList<>(counts.size());
         for (ReleaseOperatorCount count : counts) {
             rows.add(new ReleaseOperatorStatsItem(count.operator(), count.releases(), count.failed(),

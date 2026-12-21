@@ -74,9 +74,10 @@ public class ReleaseReportController {
 
     @GetMapping(path = "/release/stats")
     public Result stats(@RequestParam(value = "application", required = false) String application,
-                        @RequestParam(value = "days", required = false) Integer days) {
+                        @RequestParam(value = "days", required = false) Integer days,
+                        @RequestParam(value = "environment", required = false) String environment) {
         try {
-            return success(service.stats(application, days));
+            return success(service.stats(application, days, environment));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
@@ -86,9 +87,10 @@ public class ReleaseReportController {
     @GetMapping(path = "/release/operator-stats")
     public Result operatorStats(@RequestParam(value = "application", required = false) String application,
                                 @RequestParam(value = "days", required = false) Integer days,
-                                @RequestParam(value = "sinceHours", required = false) Integer sinceHours) {
+                                @RequestParam(value = "sinceHours", required = false) Integer sinceHours,
+                                @RequestParam(value = "environment", required = false) String environment) {
         try {
-            return success(service.operatorStats(application, days, sinceHours));
+            return success(service.operatorStats(application, days, sinceHours, environment));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
