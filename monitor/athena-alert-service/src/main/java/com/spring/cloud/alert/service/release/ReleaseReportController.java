@@ -97,11 +97,16 @@ public class ReleaseReportController {
     }
 
     /** 回滚目标核对率：这个服务撤过几次、几次滚到了台账里查不到的版本（与告警同一个判定）。 */
+    /**
+     * 回滚目标核对率 / 跨度：带 {@code environment} 时只算这个集群的回滚记录，跨度位次也按这个集群编
+     * （两个集群的 revision 不是一套，混着算出来的跨度是错的）。
+     */
     @GetMapping(path = "/release/rollback-targets")
     public Result rollbackTargets(@RequestParam(value = "application", required = false) String application,
-                                  @RequestParam(value = "days", required = false) Integer days) {
+                                  @RequestParam(value = "days", required = false) Integer days,
+                                  @RequestParam(value = "environment", required = false) String environment) {
         try {
-            return success(service.rollbackTargets(application, days));
+            return success(service.rollbackTargets(application, days, environment));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

@@ -835,6 +835,41 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/rollback-targets 按环境筛：别的集群漏填不拉低核对率，跨度位次也按这个集群编")
+    void rollbackTargetsFiltersByEnvironment() {
+        postReport("env-target-service", null, "registry/athena/env-target:1.3.0", "50", "zhang.san", "athena-prod",
+                "ci", report(true, 11, 0, "6001", Instant.now().minus(Duration.ofHours(4)).toString()));
+        postReport("env-target-service", null, "registry/athena/env-target:1.4.0", "51", "zhang.san", "athena-prod",
+                "ci", report(true, 11, 0, "6002", Instant.now().minus(Duration.ofHours(3)).toString()));
+        // prod 这次填了目标 → 核对命中、跨度 1
+        postRollback("env-target-service", null, "50", "registry/athena/env-target:1.4.0", "51",
+                "zhang.san", "athena-prod", "ci");
+        // staging 这次没填目标 → 不传环境时会把 unfilled 记到同一行
+        postRollback("env-target-service", null, null, null, null, "li.si", "athena-staging", "ci");
+
+        String all = rowOf(get("/release/rollback-targets?application=env-target-service&days=7"), "env-target-service");
+        assertTrue(all.contains("\"rollbacks\":2"), "不传环境就是两台机器合起来：" + all);
+        assertTrue(all.contains("\"unfilled\":1"), all);
+
+        String prod = rowOf(get("/release/rollback-targets?application=env-target-service&days=7"
+                + "&environment=athena-prod"), "env-target-service");
+        assertTrue(prod.contains("\"rollbacks\":1"), "prod 只撤过一次：" + prod);
+        assertTrue(prod.contains("\"unfilled\":0"), "staging 漏填不算到 prod 头上：" + prod);
+        assertTrue(prod.contains("\"hitRate\":1.0"), prod);
+        assertTrue(prod.contains("\"maxHops\":1"), "退到上一版 = 1 个位次：" + prod);
+
+        String staging = rowOf(get("/release/rollback-targets?application=env-target-service&days=7"
+                + "&environment=athena-staging"), "env-target-service");
+        assertTrue(staging.contains("\"rollbacks\":1"), staging);
+        assertTrue(staging.contains("\"unfilled\":1"), staging);
+        assertTrue(staging.contains("\"hitRate\":null"), "一次都没核对过：" + staging);
+
+        String tooLong = get("/release/rollback-targets?application=env-target-service&environment="
+                + "a".repeat(121));
+        assertTrue(tooLong.contains("\"code\":\"400\""), tooLong);
+    }
+
+    @Test
     @DisplayName("回滚跨度：连发四版后滚回第二版，maxHops 是 2；滚到没发过的版本算不出跨度")
     void rollbackSpansAcrossVersions() {
         String[] revisions = {"61", "62", "63", "64"};

@@ -259,8 +259,19 @@ public class ReleaseReportRepository {
      * 只挑回滚单，按 id 升序——调用方要去重后再核对，顺序稳定才谈得上「同一版只查一次」。
      */
     public List<ReleaseRollbackTarget> findRollbackTargets(String application, Instant since) {
-        List<String> conditions = new ArrayList<>(3);
-        List<Object> args = new ArrayList<>(3);
+        return findRollbackTargets(application, since, null);
+    }
+
+    /**
+     * 窗口内的回滚记录，带上「撤之前那一版」（配对用子查询）。
+     * <p>
+     * 环境条件只加在回滚记录 {@code r} 上，配对子查询 {@code p} <b>不加</b>：加这两列之前的老发布
+     * {@code environment} 是 {@code NULL}，加了会让 {@code from_revision} 整片丢，回滚跨度从「算得出」
+     * 变成「算不出」——那比跨集群混着算更糟。
+     */
+    public List<ReleaseRollbackTarget> findRollbackTargets(String application, Instant since, String environment) {
+        List<String> conditions = new ArrayList<>(4);
+        List<Object> args = new ArrayList<>(4);
         conditions.add("r.kind = ?");
         args.add(ReleaseRecord.KIND_ROLLBACK);
         if (since != null) {
@@ -270,6 +281,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("r.application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("r.environment = ?");
+            args.add(environment);
         }
         String sql = "SELECT r.application, r.finished_at, r.report_json, p.revision AS from_revision,"
                 + " p.image_tag AS from_image FROM release_record r"

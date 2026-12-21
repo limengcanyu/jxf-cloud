@@ -566,15 +566,33 @@ public class ReleaseReportService {
      * @param days 窗口天数，默认 {@value #DEFAULT_STATS_DAYS}、上限 {@value #MAX_STATS_DAYS}
      */
     public List<ReleaseRollbackTargetStatsItem> rollbackTargets(String application, Integer days) {
+        return rollbackTargets(application, days, null);
+    }
+
+    /**
+     * 同上，额外按环境筛：两个集群各跑一套时，staging 漏填 `--rolled-back-to` 会把 prod 的核对率
+     * 一起拉下去，`maxHops` 也会把另一个集群的跨度混进来（那边的 revision 编号与这边不是一套）。
+     * <p>
+     * 「填的目标版本发过没有」仍按全量判（{@link ReleaseReportRepository#hasReleaseWithVersion}）：
+     * 同一镜像 tag 在哪个集群发过都算发过，这不是按集群分的事实。
+     *
+     * @param environment 精确匹配；{@code null} 或 trim 后为空即不过滤
+     */
+    public List<ReleaseRollbackTargetStatsItem> rollbackTargets(String application, Integer days,
+                                                                String environment) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
+        String env = optionalEnvironment(environment);
         Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
-        Map<String, Map<String, Integer>> positions = ReleaseVersionSpans.positions(repository.findReleaseSequence());
+        // 跨度靠 revision 位次：两个集群各有一套 revision，混着编会算错，按环境看时位次也按环境取
+        Map<String, Map<String, Integer>> positions = ReleaseVersionSpans.positions(
+                env == null ? repository.findReleaseSequence() : repository.findReleaseSequence(null, env));
         Map<String, TargetTally> tallies = new LinkedHashMap<>();
         Map<String, Boolean> known = new HashMap<>();
-        for (ReleaseRollbackTarget run : repository.findRollbackTargets(app, since)) {
+        for (ReleaseRollbackTarget run : env == null ? repository.findRollbackTargets(app, since)
+                : repository.findRollbackTargets(app, since, env)) {
             TargetTally tally = tallies.computeIfAbsent(run.application(), key -> new TargetTally());
             tally.rollbacks++;
             if (run.rolledBackTo() == null) {

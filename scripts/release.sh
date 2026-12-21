@@ -1083,7 +1083,7 @@ read_check_habit() {
     *) return 0 ;;
   esac
   local url out row total filled missed last
-  url="$ALERT_URL/release/rollback-targets?application=$(url_encode "$APPLICATION")&days=7"
+  url="$ALERT_URL/release/rollback-targets?application=$(url_encode "$APPLICATION")&days=7$(env_param)"
   out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
@@ -1179,7 +1179,7 @@ hint_rollback_span() {
       SPAN_STATE="算不出（这次回滚记录没进监控，读到的是上一次）"
       return 0 ;;
   esac
-  local url="$ALERT_URL/release/rollback-targets?application=$(url_encode "$APPLICATION")&days=1"
+  local url="$ALERT_URL/release/rollback-targets?application=$(url_encode "$APPLICATION")&days=1$(env_param)"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 $url"
     return 0
@@ -3831,6 +3831,29 @@ FAKE
     --report-dir "$tmp/reports-env40" >"$tmp/env-ver2.out" 2>&1 || code=$?
   assert_eq "台账读不到 context 也退出 0" "$code" "0"
   assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-ver2.log")" "0"
+
+  echo "== 自检 41/41：核对率与跨度也按环境读（这边撤几次、漏没漏填，只算这边）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-tgt1.log" FAKE_TARGET_LAST_HOPS=1 FAKE_REVISION_BEFORE=39 \
+    "$0" --application order-service --rollback --rolled-back-to 41 \
+    --order http://127.0.0.1:1 --alert-url http://127.0.0.1:18085 \
+    --report-dir "$tmp/reports-env41" --ticket "$tmp/ticket-env41.md" \
+    >"$tmp/env-tgt1.out" 2>&1 || code=$?
+  assert_eq "核对率剧本退出 0" "$code" "0"
+  assert_eq "当场报跨度按环境读（days=1）" \
+    "$(grep -c 'rollback-targets?application=order-service&days=1&environment=athena-prod' "$tmp/env-tgt1.log")" "1"
+  assert_eq "核对习惯按环境读（days=7）" \
+    "$(grep -c 'rollback-targets?application=order-service&days=7&environment=athena-prod' "$tmp/env-tgt1.log")" "1"
+  # 读不到 context 就不加条件：加了会把别的集群的漏填算到这张单上
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-tgt2.log" FAKE_CONTEXT="" FAKE_TARGET_LAST_HOPS=1 \
+    FAKE_REVISION_BEFORE=39 "$0" --application order-service --rollback --rolled-back-to 41 \
+    --order http://127.0.0.1:1 --alert-url http://127.0.0.1:18085 \
+    --report-dir "$tmp/reports-env41" >"$tmp/env-tgt2.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-tgt2.log")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

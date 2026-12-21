@@ -659,6 +659,33 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("回滚目标按环境筛：别人的漏填不算你的核对率，跨度位次也按这个集群编")
+    void rollbackTargetsFiltersByEnvironment() {
+        // 目标填的是 revision（`--rolled-back-to` 两种写法都认，这里用 revision 走位次表）
+        when(repository.findRollbackTargets(eq("order-service"), any(), eq("athena-prod"))).thenReturn(List.of(
+                new ReleaseRollbackTarget("order-service", "50", Instant.parse("2026-12-17T07:00:00Z"),
+                        "51", "registry/athena/order:1.4.0")));
+        // 位次只按 athena-prod 编：1.4.0 是第 1 位、1.3.0 是第 0 位 → 退一版
+        when(repository.findReleaseSequence(null, "athena-prod")).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "50", "registry/athena/order:1.3.0"),
+                new ReleaseVersionEntry("order-service", "51", "registry/athena/order:1.4.0")));
+        when(repository.hasReleaseWithVersion("order-service", "50")).thenReturn(true);
+
+        ReleaseRollbackTargetStatsItem row =
+                service.rollbackTargets("order-service", 7, "athena-prod").get(0);
+
+        assertEquals(1, row.rollbacks(), "staging 那次不算进来");
+        assertEquals(1, row.checked());
+        assertEquals(0, row.unfilled(), "别的集群漏填不该算到这张表上");
+        assertEquals(1, row.known());
+        assertEquals(1.0d, row.hitRate());
+        assertEquals(1, row.maxHops(), "退到上一版 = 1 个位次");
+        verify(repository).findReleaseSequence(null, "athena-prod");
+        verify(repository, never()).findRollbackTargets(any(), any());
+        verify(repository, never()).findReleaseSequence();
+    }
+
+    @Test
     @DisplayName("同一个目标版本被回滚两次：只查一次库（去重后按版本核对）")
     void rollbackTargetsQueriesEachVersionOnce() {
         when(repository.findRollbackTargets(any(), any())).thenReturn(List.of(

@@ -583,6 +583,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt` / `lastUnfilledAt`，按 `unknown` 倒序、查不到次数相同按名字，
 最不可信的服务排最前（见 [回滚目标核对率](design/release-rollback-target-check.md)）。
+
+带 `&environment=<kubectl context>` 时只算这个集群的回滚：staging 漏填 `--rolled-back-to` 不会再拉低 prod 的
+`hitRate`，`maxHops` 也只在同一套 revision 里比（两个集群各有一套编号，混着算出来的跨度不是任何一边的真实距离）；
+配对子查询（撤之前那一版）不加环境条件，否则老记录的 `NULL` 会让跨度从「算得出」变「算不出」
+（见 [核对率与跨度也按环境看](design/rollback-targets-environment.md)）。
 `lastUnknownAt` 与 `lastUnfilledAt` 都是「最近一次」的时间，和累计数配对看：`unfilled` 攒了 20 次，可能是三个月前的老账，
 也可能是昨天又漏了两次——看 `lastUnfilledAt` 就知道还在不在漏，不用去翻单子
 （见 [漏填还在不在继续](design/rollback-last-unfilled.md)）。
