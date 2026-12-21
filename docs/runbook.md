@@ -555,6 +555,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 那件事交给「核对习惯」，两个数按不同窗口算（发布记录 / 回滚记录），并排会像打架。
 退一版救不了本来就不稳的服务，所以回滚单上这行比发布单更该先看，
 见 [回滚单写近期表现](design/rollback-recent-stats.md)。
+回滚单在「退回去的版本」下面还有一行「以前退回来过」（`2 次（最近一次 3 天前）`）：拿回滚后实读的镜像翻
+`/release/history?kind=rollback&image=`，数这版历史上被退回来过几次。它专治「反复横跳」——
+1.3.1 与 1.4.0 两边都「上次成功」，只看「退回去的版本」会一直以为是新问题；本次这条按「10 分钟内」排掉，
+第一次退回来时整行不写（见 [以前退回来过](design/rollback-history-repeat.md)）。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt` / `lastUnfilledAt`，按 `unknown` 倒序、查不到次数相同按名字，
