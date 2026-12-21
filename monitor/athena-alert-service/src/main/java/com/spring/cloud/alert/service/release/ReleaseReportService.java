@@ -80,6 +80,9 @@ public class ReleaseReportService {
     /** 订单号上限：等于 {@code order_id VARCHAR(64)} 的列宽——它没有查询入口，但照样进列。 */
     static final int MAX_ORDER_ID_LENGTH = 64;
 
+    /** 留存视图的参考档位：窗口调成这样，各能清掉多少——固定四档，不跟请求里的 olderThanDays 走。 */
+    private static final int[] RETENTION_TIER_DAYS = {30, 90, 180, 365};
+
     private static final Pattern APPLICATION_PATTERN = Pattern.compile("[A-Za-z0-9._-]+");
 
     /** 路径里出现换行/制表符只可能是拼错或注入，直接拒。 */
@@ -619,6 +622,7 @@ public class ReleaseReportService {
         int days = retentionDays(olderThanDays);
         Instant cutoff = Instant.now().minus(Duration.ofDays(days));
         List<ReleaseRetentionItem> items = plan(repository.summarize(app, cutoff), cutoff);
+        List<ReleaseRetentionTier> tiers = retentionTiers(app);
         int total = 0;
         int older = 0;
         int wouldDelete = 0;
@@ -637,7 +641,8 @@ public class ReleaseReportService {
                 newest = item.newestFinishedAt();
             }
         }
-        return new ReleaseRetentionSummary(days, cutoff, total, older, wouldDelete, pinned, oldest, newest, items);
+        return new ReleaseRetentionSummary(days, cutoff, total, older, wouldDelete, pinned, tiers,
+                oldest, newest, items);
     }
 
     /**
@@ -680,6 +685,36 @@ public class ReleaseReportService {
      * 留最新一条不是洁癖：{@code /release/last} 和重启后回填三个 Gauge 都只认它，
      * 删空会让接口变 404、指标凭空消失。
      */
+    /**
+     * 四档参考读数：同一时刻减出四个 cutoff，一次查回来再按档汇总。
+     *
+     * @param app 服务名，null 表示全部
+     * @return 固定四档，顺序与 {@link #RETENTION_TIER_DAYS} 一致
+     */
+    private List<ReleaseRetentionTier> retentionTiers(String app) {
+        Instant now = Instant.now();
+        List<Instant> cutoffs = new ArrayList<>(RETENTION_TIER_DAYS.length);
+        for (int days : RETENTION_TIER_DAYS) {
+            cutoffs.add(now.minus(Duration.ofDays(days)));
+        }
+        List<ReleaseRetentionTierRow> rows = repository.summarizeTiers(app, cutoffs);
+        List<ReleaseRetentionTier> tiers = new ArrayList<>(RETENTION_TIER_DAYS.length);
+        for (int i = 0; i < RETENTION_TIER_DAYS.length; i++) {
+            Instant tierCutoff = cutoffs.get(i);
+            int older = 0;
+            int pinned = 0;
+            for (ReleaseRetentionTierRow row : rows) {
+                older += row.olderAt(i);
+                if (row.newestFinishedAt() != null && row.newestFinishedAt().isBefore(tierCutoff)) {
+                    pinned++;
+                }
+            }
+            tiers.add(new ReleaseRetentionTier(RETENTION_TIER_DAYS[i], tierCutoff, older,
+                    Math.max(0, older - pinned), pinned));
+        }
+        return tiers;
+    }
+
     private static List<ReleaseRetentionItem> plan(List<ReleaseRetentionItem> rows, Instant cutoff) {
         List<ReleaseRetentionItem> items = new ArrayList<>(rows.size());
         for (ReleaseRetentionItem row : rows) {

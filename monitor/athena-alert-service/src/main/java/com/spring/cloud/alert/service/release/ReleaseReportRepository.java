@@ -561,6 +561,42 @@ public class ReleaseReportRepository {
      * @param application 为空表示所有服务
      * @param cutoff      超期分界：finished_at 早于它的算超期
      */
+    /**
+     * 一次扫表算多个窗口：每行给 {@code older[i]}（第 i 个 cutoff 之前的行数）与该服务最新一条时间。
+     * <p>
+     * 四个窗口用条件聚合一条 SQL 算完——循环调四次 {@link #summarize} 会扫四遍表，而且四次之间
+     * {@code Instant.now()} 有毫秒差，跨档数字可能不单调。
+     *
+     * @param application 服务名，null 表示全部
+     * @param cutoffs     各档截止时刻，顺序即返回的 older 下标顺序
+     * @return 每个服务一行，按服务名排序
+     */
+    public List<ReleaseRetentionTierRow> summarizeTiers(String application, List<Instant> cutoffs) {
+        StringBuilder sql = new StringBuilder("SELECT application, COUNT(*) AS total");
+        for (int i = 0; i < cutoffs.size(); i++) {
+            sql.append(", SUM(finished_at < ?) AS older").append(i);
+        }
+        sql.append(", MAX(finished_at) AS newest FROM release_record");
+        List<Object> args = new ArrayList<>(cutoffs.size() + 1);
+        for (Instant cutoff : cutoffs) {
+            args.add(timestamp(cutoff));
+        }
+        if (application != null) {
+            sql.append(" WHERE application = ?");
+            args.add(application);
+        }
+        sql.append(" GROUP BY application ORDER BY application");
+        int tiers = cutoffs.size();
+        return jdbcTemplate.query(sql.toString(), (rs, rowNum) -> {
+            int[] older = new int[tiers];
+            for (int i = 0; i < tiers; i++) {
+                older[i] = rs.getInt("older" + i);
+            }
+            return new ReleaseRetentionTierRow(rs.getString("application"), rs.getInt("total"), older,
+                    instant(rs, "newest"));
+        }, args.toArray());
+    }
+
     public List<ReleaseRetentionItem> summarize(String application, Instant cutoff) {
         StringBuilder sql = new StringBuilder("SELECT application, COUNT(*) AS total, "
                 + "SUM(finished_at < ?) AS older, MIN(finished_at) AS oldest, MAX(finished_at) AS newest "

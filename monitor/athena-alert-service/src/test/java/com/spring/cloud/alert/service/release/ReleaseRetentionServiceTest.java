@@ -71,6 +71,59 @@ class ReleaseRetentionServiceTest {
     }
 
     @Test
+    @DisplayName("按窗口分档：四档分别汇总超期行数，并扣掉各档被钉住的服务")
+    void tiersGroupByWindow() {
+        Instant now = Instant.now();
+        when(repository.summarizeTiers(isNull(), any())).thenReturn(List.of(
+                // 只有老数据：最新一条在 200 天前，30/90/180 三档都要留住一行，365 档只算 400 天前那一行
+                new ReleaseRetentionTierRow("legacy-service", 5, new int[]{5, 5, 5, 1},
+                        now.minus(Duration.ofDays(200))),
+                // 有近期数据：最新一条 2 小时前，任何档都不钉它
+                new ReleaseRetentionTierRow("order-service", 3, new int[]{0, 0, 0, 0},
+                        now.minus(Duration.ofHours(2)))));
+
+        ReleaseRetentionSummary summary = service.retention(null, null);
+
+        List<ReleaseRetentionTier> tiers = summary.tiers();
+        assertEquals(4, tiers.size(), "固定四档");
+        assertEquals(List.of(30, 90, 180, 365), tiers.stream().map(ReleaseRetentionTier::days).toList());
+        assertEquals(List.of(5, 5, 5, 1), tiers.stream().map(ReleaseRetentionTier::older).toList(),
+                "四档超期行数分别汇总");
+        assertEquals(List.of(1, 1, 1, 0), tiers.stream().map(ReleaseRetentionTier::pinned).toList(),
+                "只有 legacy 在 30/90/180 三档被钉住");
+        assertEquals(List.of(4, 4, 4, 1), tiers.stream().map(ReleaseRetentionTier::wouldDelete).toList(),
+                "被钉住的那一行不算待删");
+        for (ReleaseRetentionTier tier : tiers) {
+            assertTrue(tier.cutoff().isBefore(now), "每档的 cutoff 都在当前时刻之前");
+        }
+    }
+
+    @Test
+    @DisplayName("按窗口分档：请求里的 olderThanDays 不影响四档，空表时四档全 0")
+    void tiersIgnoreRequestWindowAndTolerateEmpty() {
+        ReleaseRetentionSummary empty = service.retention(null, 45);
+
+        assertEquals(45, empty.olderThanDays(), "主字段仍按请求的窗口");
+        assertEquals(0, empty.total());
+        assertEquals(4, empty.tiers().size());
+        for (ReleaseRetentionTier tier : empty.tiers()) {
+            assertEquals(0, tier.older(), "空表没有超期行");
+            assertEquals(0, tier.wouldDelete());
+            assertEquals(0, tier.pinned());
+            assertNotNull(tier.cutoff(), "空表也要给 cutoff，否则看不出按哪一刻算的");
+        }
+    }
+
+    @Test
+    @DisplayName("按窗口分档：application 过滤要一路透传到仓储")
+    void tiersScopedByApplication() {
+        service.retention("order-service", null);
+
+        verify(repository).summarizeTiers(eq("order-service"), any());
+        verify(repository, never()).summarizeTiers(isNull(), any());
+    }
+
+    @Test
     @DisplayName("截止时刻按天数换算：默认 90 天，传 30 天就用 30 天")
     void cutoffFollowsDays() {
         when(repository.summarize(any(), any())).thenReturn(List.of());

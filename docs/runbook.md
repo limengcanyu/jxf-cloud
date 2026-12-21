@@ -611,6 +611,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 按 `cutoff` 去复盘「哪天的记录没了」会找错方向；没有可删的行时两端是 `null`。
 预演也给这一段，所以「改天数再预演一次」就能看出是不是这一段本来就空
 （见 [清理结果带上删掉的那段](design/release-retention-removed-range.md)）。
+同一个响应里还有 `tiers`：固定四档 `30 / 90 / 180 / 365` 天，每档 `older`（该窗口之前的行数）、`pinned`、`wouldDelete`——
+「该清了」之后拿它挑窗口：横着看四档的数字，就知道清 90 天与清 180 天各能少多少行。
+四档与请求里的 `olderThanDays` 无关（传 45 也还是这四档，主字段才按 45 算），是调参参考表（见 [按窗口分档](design/release-retention-tiers.md)）。
 `/release/history` 还接受 `kind`（`release`/`rollback`，大小写不敏感，拼错 400）、`sinceHours`
 （最近 N 小时，`<=0` 不限、上限 720）与 `image`（精确匹配该镜像 tag，大小写敏感、≤512、拒控制字符；
 加列之前的老记录这一列是 NULL，查不到）：「这个服务撤过几次」「这周发过几次」

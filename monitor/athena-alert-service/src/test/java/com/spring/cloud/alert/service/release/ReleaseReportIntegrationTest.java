@@ -961,6 +961,12 @@ class ReleaseReportIntegrationTest {
         assertTrue(view.contains("\"pinned\":1"), view);
         assertTrue(view.contains("\"application\":\"legacy-service\"") && view.contains("\"pinned\":true"), view);
 
+        // 分档参考表：legacy-service 最新一条在 100 天前，30/90 两档都要留住它
+        assertTrue(Pattern.compile("\"days\":30,\"cutoff\":\"[^\"]+\",\"older\":3,\"wouldDelete\":2,\"pinned\":1")
+                .matcher(view).find(), "30 天档该是 3 行超期、钉住 1 行：" + view);
+        assertTrue(Pattern.compile("\"days\":90,\"cutoff\":\"[^\"]+\",\"older\":3,\"wouldDelete\":2,\"pinned\":1")
+                .matcher(view).find(), "90 天档与主字段口径一致：" + view);
+
         String scoped = get("/release/retention?application=legacy-service&olderThanDays=90");
         assertTrue(scoped.contains("\"total\":1") && scoped.contains("\"wouldDelete\":0"), scoped);
 
@@ -1005,6 +1011,37 @@ class ReleaseReportIntegrationTest {
         assertTrue(get("/release/retention?olderThanDays=7").contains("\"code\":\"400\""), "低于 30 天必须拒绝");
         assertTrue(postNoBody("/release/retention/cleanup?olderThanDays=7").contains("\"code\":\"400\""));
         assertTrue(get("/release/retention?application=order service").contains("\"code\":\"400\""));
+    }
+
+    @Test
+    @DisplayName("留存视图的按窗口分档：30/90/180/365 各剩多少超期行、真清会少多少")
+    void retentionTiersByWindow() {
+        postReport("order-service", report(true, 11, 0, "2001",
+                Instant.now().minus(Duration.ofDays(400)).toString()));
+        postReport("order-service", report(true, 11, 0, "2002",
+                Instant.now().minus(Duration.ofDays(200)).toString()));
+        postReport("order-service", report(true, 11, 0, "2003",
+                Instant.now().minus(Duration.ofDays(40)).toString()));
+        postReport("order-service", report(true, 11, 0, "2004",
+                Instant.now().minus(Duration.ofHours(1)).toString()));
+
+        String view = get("/release/retention?olderThanDays=90");
+        // 最新一条 1 小时前 → 任何档都不钉住；400/200/40 三天前 + 1 小时前 → 四档依次 3/2/2/1
+        assertTier(view, 30, 3, 3, 0);
+        assertTier(view, 90, 2, 2, 0);
+        assertTier(view, 180, 2, 2, 0);
+        assertTier(view, 365, 1, 1, 0);
+        // 四档是「调参参考表」，不跟请求窗口走：传 45 天，四档仍是 30/90/180/365
+        String other = get("/release/retention?olderThanDays=45");
+        assertTier(other, 30, 3, 3, 0);
+        assertTier(other, 365, 1, 1, 0);
+    }
+
+    private void assertTier(String view, int days, int older, int wouldDelete, int pinned) {
+        String pattern = "\"days\":" + days + ",\"cutoff\":\"[^\"]+\",\"older\":" + older
+                + ",\"wouldDelete\":" + wouldDelete + ",\"pinned\":" + pinned;
+        assertTrue(Pattern.compile(pattern).matcher(view).find(),
+                days + " 天档该是 older=" + older + ",wouldDelete=" + wouldDelete + ",pinned=" + pinned + "：" + view);
     }
 
     private String postNoBody(String path) {

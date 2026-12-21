@@ -12,10 +12,12 @@ import java.util.List;
  * @param older            超期行数
  * @param wouldDelete      真删会消失的行数（扣掉每个服务被钉住的最新一条）
  * @param pinned           最新一条也超期的服务数
+ * @param tiers            按窗口分档的参考表（固定 30/90/180/365 天），与本次的 olderThanDays 无关
  * @param oldestFinishedAt 最老一条的结束时间，没有记录时为 null
  * @param newestFinishedAt 最新一条的结束时间，没有记录时为 null
  */
 public record ReleaseRetentionSummary(int olderThanDays, Instant cutoff, int total, int older, int wouldDelete,
-                                      int pinned, Instant oldestFinishedAt, Instant newestFinishedAt,
+                                      int pinned, List<ReleaseRetentionTier> tiers,
+                                      Instant oldestFinishedAt, Instant newestFinishedAt,
                                       List<ReleaseRetentionItem> applications) {
 }
