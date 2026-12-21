@@ -59,8 +59,7 @@ prod 1.4.0 的 earlier：全量算 2（1.3.5、1.3.0），按 prod 算 1（只�
 - 指标（`ReleaseReportMetrics`）同样不动：它是全局面板，看的是所有集群。
 - 老记录 `environment` 为 `NULL`，任何环境条件都查不到——按环境看时它们不出现在台账里，
   与 `history`、`stats` 一个口径。
-- 脚本侧暂不传 `environment`：`release.sh` 读 `/release/versions` 的三处（退回去的版本、
-  还能再退、若回滚）目前仍是全量。这是下一件，先把服务端能筛这件事做完。
+- 脚本侧读台账的那一路（`versions_hit`）同样带 `environment`，见第 6 节。
 
 ## 5. 测试
 
@@ -74,3 +73,32 @@ prod 1.4.0 的 earlier：全量算 2（1.3.5、1.3.0），按 prod 算 1（只�
 
 有效性实测：把位次那行改回 `repository.findReleaseSequence()`（只筛行不筛位次）→ IT 的
 `earlier` 变 2，`位次按 prod 的序列算` 那条红；还原后单测 102 条、IT 45 条全绿。
+
+## 6. 脚本侧
+
+`release.sh` 读 `/release/versions` 只有一个入口 `versions_hit()`——回滚单的「退回去的版本」
+「还能再退」「候选版本」「处置建议」，以及发布失败时的「若回滚」，都从它拿 `HIT`：
+
+```bash
+local url="$ALERT_URL/release/versions?application=$(url_encode "$APPLICATION")&days=30$(env_param)"
+```
+
+`env_param` 与「近期表现」那几个读口是同一个（[读口也按环境筛](release-read-environment.md)）：
+读不到 context 就什么都不拼——拼了会按 `environment = '未知'` 查，永远 0 条，单子会写
+「监控里没有这个镜像的发布记录」，把一次正常发布写成「这版从没发过」。
+
+`--dry-run` 那支仍只打印 URL；`prepare_labels` 在 dry-run 下不读 context，所以打印出来的
+地址不带 `&environment=`，与「预演一个外部命令都不执行」一致。
+
+## 7. 脚本自检
+
+第 40 种剧本（5 条断言）：
+
+- A：默认 `FAKE_CONTEXT=athena-prod` 跑一次 `--rollback --rolled-back-to 41` →
+  假 curl 日志里 `release/versions?application=order-service&days=30&environment=athena-prod` 出现 1 次，
+  且回滚单里真写上了 `- 退回去的版本：order:1.4.0`（证明参数拼在「已经能读到数」的那条路上）。
+- B：`FAKE_CONTEXT=""` → 整份日志里 `&environment=` 出现 0 次，退出码仍 0。
+
+有效性实测：去掉 `$(env_param)` → A 组「期望 1，实际 0」红（363 通过 1 失败）；还原后 364 条全绿。
+
+自检 359 → 364 条、39 → 40 种剧本。

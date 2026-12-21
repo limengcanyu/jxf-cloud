@@ -817,7 +817,7 @@ versions_hit() {
     PROBE_ERROR="没配 --alert-url"
     return 0
   fi
-  local url="$ALERT_URL/release/versions?application=$(url_encode "$APPLICATION")&days=30"
+  local url="$ALERT_URL/release/versions?application=$(url_encode "$APPLICATION")&days=30$(env_param)"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 $url"
     PROBE_ERROR="dry-run"
@@ -3809,6 +3809,28 @@ FAKE
     >"$tmp/env-read3.out" 2>&1 || code=$?
   assert_eq "读不到 context 也退出 0" "$code" "0"
   assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-read3.log")" "0"
+
+  echo "== 自检 40/40：台账也按环境读（回滚单的「退回去的版本」不分两台机器）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-ver1.log" FAKE_TARGET_LAST_HOPS=1 FAKE_REVISION_BEFORE=39 \
+    "$0" --application order-service --rollback --rolled-back-to 41 \
+    --order http://127.0.0.1:1 --alert-url http://127.0.0.1:18085 \
+    --report-dir "$tmp/reports-env40" --ticket "$tmp/ticket-env40.md" \
+    >"$tmp/env-ver1.out" 2>&1 || code=$?
+  assert_eq "台账剧本退出 0" "$code" "0"
+  assert_eq "退回去的版本按环境查台账" \
+    "$(grep -c 'release/versions?application=order-service&days=30&environment=athena-prod' "$tmp/env-ver1.log")" "1"
+  assert_contains "单子上真读到了那一版" "$tmp/ticket-env40.md" "- 退回去的版本：order:1.4.0"
+  # 读不到 context 就不加条件：加了会永远查到 0 条，单子会写「没发过这一版」
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-ver2.log" FAKE_CONTEXT="" FAKE_TARGET_LAST_HOPS=1 \
+    FAKE_REVISION_BEFORE=39 "$0" --application order-service --rollback --rolled-back-to 41 \
+    --order http://127.0.0.1:1 --alert-url http://127.0.0.1:18085 \
+    --report-dir "$tmp/reports-env40" >"$tmp/env-ver2.out" 2>&1 || code=$?
+  assert_eq "台账读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-ver2.log")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
