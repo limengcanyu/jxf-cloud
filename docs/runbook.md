@@ -551,6 +551,10 @@ curl -s -X POST -H 'Content-Type: application/json' \
 回滚单上还有一行「核对习惯」，抄的是这个服务近 7 天的读数（`近 7 天撤过 5 次，3 次填了目标（上次漏填 2 天前）`）：
 这一次的事在 stderr 当场说，一直填不填写进单子留给下一个人和复盘；这次没上报（或读不到端点）就整行不写，
 见 [回滚单写核对习惯](design/rollback-check-habit.md)。
+回滚单也有发布单那行「近期表现」（发了几次、几次没过、几次同镜像重启），但**不写「撤过 N 次」**——
+那件事交给「核对习惯」，两个数按不同窗口算（发布记录 / 回滚记录），并排会像打架。
+退一版救不了本来就不稳的服务，所以回滚单上这行比发布单更该先看，
+见 [回滚单写近期表现](design/rollback-recent-stats.md)。
 `/release/rollback-targets?application=&days=` 是回滚目标的核对率：每个服务一行给 `rollbacks`（撤过几次）/
 `checked`（其中填了目标、真核对过的）/ `known`（滚回发过的版本）/ `unknown`（填了目标但台账里查不到）/ `unfilled`（压根没填 `--rolled-back-to`，无从核对）/ `hitRate`
 （`known/checked`，两位小数；`checked=0` 时是 `null`——0 是「全没命中」的意思）/ `lastUnknownAt` / `lastUnfilledAt`，按 `unknown` 倒序、查不到次数相同按名字，
