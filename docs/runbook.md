@@ -406,7 +406,10 @@ curl -s "$ALERTMANAGER_URL/api/v2/status" | head -c 120
 先修第一个，后面的多是它的连锁反应；同一句也打在现场屏幕上（紧跟「冒烟没过：静默先留着」、带「详见 报告路径」），
 不用为这一句先去开单子。回滚后自查（`--rollback --order …`）也落报告（`release-<app>-rollback-<ts>.json`），
 自查未通过时回滚单与屏幕同样是这套「卡在哪」。带 `--ticket` 时报告会复制一份到单子旁边
-（`<单子名>.smoke.json`），单子里写 `- 报告副本：…`——贴单子时把两个一起带走，报告才不会被清掉
+（`<单子名>.smoke.json`），单子里写 `- 报告副本：…（…，sha256 <前 12 位>）`——贴单子时把两个一起带走，
+报告才不会被清掉，两个文件各算一遍 sha256 就能确认是不是同一次。
+单子头部（「时间」之下）还有一行 `- 环境：<kubectl context>（ns=…）`，
+staging 与 prod 的单子因此一眼能分开，读不到就写「未知」（见 [环境写进单子](design/release-ticket-environment.md)）
 （见 [冒烟没过写卡在哪](design/smoke-failure-pinpoint.md)、[报告跟着单子走](design/ticket-report-copy.md)）。配了 `--alert-url` 就把这份报告 POST 给 alert-service（成功失败都传），面板与告警因此能看到「最近一次发布」的结论；上传失败只会打 `[warn] 报告没进监控`，不改变发布结论（见 [最近一次发布](design/release-record.md)）。
 如果冒烟没过要回滚，**先回滚再 `stop`**：静默留到回滚结束，否则回滚过程中的真异常也被吞掉。
 静默到期时间到了会自动失效，忘了 `stop` 也只是最多多静 4 小时。

@@ -82,6 +82,7 @@ CURL="${CURL:-curl}"
 APPLICATION=""
 DEPLOY=""
 NAMESPACE="athena"
+KUBE_CONTEXT=""
 DURATION="30m"
 TIMEOUT="300s"
 ORDER_BASE=""
@@ -266,6 +267,12 @@ write_ticket() {
   [ -n "$rows" ] || rows="| （还没走到任何步骤） | 0s | — |
 "
   resolve_operator
+  # 同一服务多环境（staging/prod 各一套 --alert-url）时，两份单子长得一样，
+  # 只有 deployment 那行不同：把集群记下来，复盘时第一眼就知道这是哪台机器上的事。
+  if [ -z "$KUBE_CONTEXT" ]; then
+    KUBE_CONTEXT="$("$KUBECTL" config current-context 2>/dev/null || true)"
+    [ -n "$KUBE_CONTEXT" ] || KUBE_CONTEXT="未知"
+  fi
   ADVICE_STATE="$(advice_text)"
   ROLLBACK_MATCH_STATE="$(rolled_back_match_text)"
   dir="$(dirname "$TICKET")"
@@ -292,6 +299,7 @@ write_ticket() {
     echo "# ${TICKET_TITLE}：$APPLICATION"
     echo
     echo "- 时间：$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    echo "- 环境：${KUBE_CONTEXT}（ns=${NAMESPACE}）"
     echo "- 结论：$verdict"
     [ -n "$ADVICE_STATE" ] && echo "- 处置建议：${ADVICE_STATE}"
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
@@ -1774,6 +1782,10 @@ fi
 # 想演「读不到版本」就显式给空的 FAKE_IMAGE="" FAKE_REVISION=""（:- 会把空当没设，所以用 -）。
 # 镜像与 revision 各被问两次（滚动前 / 滚动后）：第一次给 FAKE_*_BEFORE，第二次给 FAKE_*。
 case "$*" in
+  *"config current-context"*)
+    # 单子的「环境」行：默认 athena-prod；FAKE_CONTEXT="" 演「没配 kubeconfig / 没权限」
+    echo "${FAKE_CONTEXT-athena-prod}"
+    exit 0 ;;
   *"get rs"*)
     # 回滚单的「undo 落点」：每行 owner|revision|镜像。默认上一版 revision 40、镜像 1.3.1
     # （正好等于台账最近候选，演「三边一致」）；FAKE_PREV_IMAGE 换上一版镜像；
@@ -3592,11 +3604,14 @@ FAKE
     "$(shasum -a 256 "$tmp/ticket-ac1.smoke.json" | awk '{print substr($1, 1, 12)}')"
 
   # B：报告没落盘 → 不写副本行、也不留空文件
+  # 报告目录必须和 A 分开：报告名的时间戳只到秒，同一秒里 B 会读到 A 留下的文件，
+  # 「没有报告」这条就偶发变红（实测撞到过一次）。
+  mkdir -p "$tmp/reports-b"
   code=0
   KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
     CURL="$fakes/curl" FAKE_LOG="$tmp/ac2.log" FAKE_SMOKE_EXIT=1 FAKE_SMOKE_REPORT=none \
     "$0" --application order-service --order http://127.0.0.1:1 \
-    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-ac2.md" \
+    --report-dir "$tmp/reports-b" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-ac2.md" \
     >"$tmp/ac2.out" 2>&1 || code=$?
   assert_eq "报告没落盘也退出 1" "$code" "1"
   assert_eq "没有报告就不写副本行" "$(grep -c '^- 报告副本：' "$tmp/ticket-ac2.md")" "0"
@@ -3613,6 +3628,30 @@ FAKE
   assert_contains "回滚单也写副本名" "$tmp/ticket-ac3.md" \
     "- 报告副本：ticket-ac3.smoke.json（和这张单子放在一起，sha256 "
   assert_eq "回滚的副本也在" "$([ -f "$tmp/ticket-ac3.smoke.json" ] && echo yes)" "yes"
+
+  echo "== 自检 36/36：单子写清是哪个环境"
+  # A：默认 context → 整行固定，且排在「结论」之前（先看哪台机器，再读成没成）
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env1.log" \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-env1.md" \
+    >"$tmp/env1.out" 2>&1 || code=$?
+  assert_eq "环境剧本退出 0" "$code" "0"
+  assert_eq "单子写清环境与命名空间" \
+    "$(grep '^- 环境：' "$tmp/ticket-env1.md")" "- 环境：athena-prod（ns=athena）"
+  assert_eq "环境排在结论之前" \
+    "$(awk '/^- 环境：/ { e = NR } /^- 结论：/ { c = NR } END { print (e && c && e < c) ? "yes" : "no" }' "$tmp/ticket-env1.md")" "yes"
+  # B：读不到 context（没权限/没配 kubeconfig）不猜，写「未知」；ns 跟着 --namespace 走
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env2.log" FAKE_CONTEXT="" \
+    "$0" --application order-service --namespace athena-staging --order http://127.0.0.1:1 \
+    --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-env2.md" \
+    >"$tmp/env2.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到就写未知、ns 跟着 --namespace" \
+    "$(grep '^- 环境：' "$tmp/ticket-env2.md")" "- 环境：未知（ns=athena-staging）"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
