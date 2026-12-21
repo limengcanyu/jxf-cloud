@@ -27,9 +27,12 @@ public class ReleaseReportController {
                          @RequestParam(value = "image", required = false) String image,
                          @RequestParam(value = "revision", required = false) String revision,
                          @RequestParam(value = "operator", required = false) String operator,
+                         @RequestParam(value = "environment", required = false) String environment,
+                         @RequestParam(value = "trigger", required = false) String trigger,
                          @RequestBody(required = false) String body) {
         try {
-            return success(service.record(application, ticketPath, image, revision, operator, body));
+            return success(service.record(application, ticketPath, image, revision, operator, environment, trigger,
+                    body));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
@@ -41,9 +44,12 @@ public class ReleaseReportController {
                            @RequestParam(value = "rolledBackTo", required = false) String rolledBackTo,
                            @RequestParam(value = "image", required = false) String image,
                            @RequestParam(value = "revision", required = false) String revision,
-                           @RequestParam(value = "operator", required = false) String operator) {
+                           @RequestParam(value = "operator", required = false) String operator,
+                           @RequestParam(value = "environment", required = false) String environment,
+                           @RequestParam(value = "trigger", required = false) String trigger) {
         try {
-            return success(service.recordRollback(application, ticketPath, rolledBackTo, image, revision, operator));
+            return success(service.recordRollback(application, ticketPath, rolledBackTo, image, revision, operator,
+                    environment, trigger));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
@@ -55,9 +61,12 @@ public class ReleaseReportController {
                           @RequestParam(value = "kind", required = false) String kind,
                           @RequestParam(value = "sinceHours", required = false) Integer sinceHours,
                           @RequestParam(value = "image", required = false) String image,
-                          @RequestParam(value = "operator", required = false) String operator) {
+                          @RequestParam(value = "operator", required = false) String operator,
+                          @RequestParam(value = "environment", required = false) String environment,
+                          @RequestParam(value = "trigger", required = false) String trigger) {
         try {
-            return success(service.history(application, limit, kind, sinceHours, image, operator));
+            return success(service.history(application, limit, kind, sinceHours, image, operator, environment,
+                    trigger));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

@@ -13,6 +13,8 @@ import java.time.Instant;
  * @param imageTag   实际运行的镜像，可空
  * @param revision   deployment revision，可空
  * @param operator   发版/回滚的人，可空
+ * @param environment 哪个集群，可空（加这一列之前的老记录没有）
+ * @param trigger    这次是怎么发起的，可空
  * @param rolledBackBy 这条发布后来被哪张回滚单滚掉了；没被回滚、或中间又发过一版时为 null。
  *                     回滚记录自己永远是 null（回滚不会「被回滚」）
  * @param rolledBackFrom 这是一张回滚单时：它撤掉的是哪一版；发布记录上永远是 null
@@ -21,6 +23,7 @@ import java.time.Instant;
 public record ReleaseRecordDetail(long id, String application, String kind, Instant startedAt, Instant finishedAt,
                                   boolean ok, String requestNo, String orderId, int passed, int failed,
                                   String ticketPath, String imageTag, String revision, String operator,
+                                  String environment, String trigger,
                                   Instant receivedAt,
                                   ReleaseRollbackRef rolledBackBy, ReleaseRollbackSource rolledBackFrom,
                                   String reportJson) {
@@ -32,7 +35,8 @@ public record ReleaseRecordDetail(long id, String application, String kind, Inst
      */
     public ReleaseRecordDetail withRolledBackBy(ReleaseRollbackRef ref) {
         return new ReleaseRecordDetail(id, application, kind, startedAt, finishedAt, ok, requestNo, orderId, passed,
-                failed, ticketPath, imageTag, revision, operator, receivedAt, ref, rolledBackFrom, reportJson);
+                failed, ticketPath, imageTag, revision, operator, environment, trigger, receivedAt,
+                ref, rolledBackFrom, reportJson);
     }
 
     /**
@@ -42,6 +46,7 @@ public record ReleaseRecordDetail(long id, String application, String kind, Inst
      */
     public ReleaseRecordDetail withRolledBackFrom(ReleaseRollbackSource source) {
         return new ReleaseRecordDetail(id, application, kind, startedAt, finishedAt, ok, requestNo, orderId, passed,
-                failed, ticketPath, imageTag, revision, operator, receivedAt, rolledBackBy, source, reportJson);
+                failed, ticketPath, imageTag, revision, operator, environment, trigger, receivedAt,
+                rolledBackBy, source, reportJson);
     }
 }

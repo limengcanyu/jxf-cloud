@@ -74,6 +74,12 @@ public class ReleaseReportService {
     /** 操作人上限：等于 {@code operator VARCHAR(128)} 的列宽，超了就是 Data too long。 */
     static final int MAX_OPERATOR_LENGTH = 128;
 
+    /** 环境上限：等于 {@code environment VARCHAR(120)} 的列宽——超一位就是 MySQL 的 Data too long。 */
+    static final int MAX_ENVIRONMENT_LENGTH = 120;
+
+    /** 触发说明上限：等于 {@code trigger_note VARCHAR(200)} 的列宽（脚本侧还会先截到 120）。 */
+    static final int MAX_TRIGGER_LENGTH = 200;
+
     /** 请求号上限：等于 {@code request_no VARCHAR(128)} 的列宽，写入与查询共用这一档。 */
     static final int MAX_REQUEST_NO_LENGTH = 128;
 
@@ -120,11 +126,23 @@ public class ReleaseReportService {
      */
     public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
                                 String operator, String body) {
+        return record(application, ticketPath, imageTag, revision, operator, null, null, body);
+    }
+
+    /**
+     * @param environment 发布所在的集群（kubectl context 名），可空；不传与老调用方完全一样
+     * @param trigger     这次是怎么发起的（CI pipeline / cron / 一条命令），可空
+     * @see #record(String, String, String, String, String, String)
+     */
+    public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
+                                String operator, String environment, String trigger, String body) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
         String image = optionalImage(imageTag);
         String rev = optionalRevisionField(revision);
         String op = optionalOperator(operator);
+        String env = optionalEnvironment(environment);
+        String trg = optionalTrigger(trigger);
         if (body == null || body.isBlank()) {
             throw new ReleaseReportException("400", "请求体不能为空：应为 smoke.sh --report 输出的 JSON");
         }
@@ -148,11 +166,11 @@ public class ReleaseReportService {
         String requestNo = optionalRequestNo(report.requestNo());
         String orderId = optionalOrderId(report.orderId());
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op, env, trg,
                 body, Instant.now());
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op, env, trg,
                 write.receivedAt());
         metrics.record(record);
         return record;
@@ -188,12 +206,24 @@ public class ReleaseReportService {
      */
     public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo, String imageTag,
                                         String newRevision, String operator) {
+        return recordRollback(application, ticketPath, rolledBackTo, imageTag, newRevision, operator, null, null);
+    }
+
+    /**
+     * @param environment 回滚所在集群，可空
+     * @param trigger     这次回滚是怎么发起的，可空
+     * @see #recordRollback(String, String, String, String, String, String)
+     */
+    public ReleaseRecord recordRollback(String application, String ticketPath, String rolledBackTo, String imageTag,
+                                        String newRevision, String operator, String environment, String trigger) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
         String rolledBackToValue = optionalRevision(rolledBackTo);
         String image = optionalImage(imageTag);
         String rev = optionalRevisionField(newRevision);
         String op = optionalOperator(operator);
+        String env = optionalEnvironment(environment);
+        String trg = optionalTrigger(trigger);
         Instant finishedAt = Instant.now();
         JSONObject payload = new JSONObject();
         payload.put("kind", ReleaseRecord.KIND_ROLLBACK);
@@ -202,10 +232,10 @@ public class ReleaseReportService {
         }
         String body = payload.toJSONString();
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, image, rev, op, body, finishedAt);
+                null, null, 0, 0, ticket, image, rev, op, env, trg, body, finishedAt);
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, image, rev, op, write.receivedAt());
+                null, null, 0, 0, ticket, image, rev, op, env, trg, write.receivedAt());
         metrics.record(record);
         // 「撤的是哪一版」查一次，快速回滚与回滚跨度都用它：两次查同一行只是多一次往返
         Optional<ReleaseRollbackSource> released = repository.findReleaseBefore(app, id);
@@ -326,12 +356,26 @@ public class ReleaseReportService {
      */
     public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours,
                                            String image, String operator) {
+        return history(application, limit, kind, sinceHours, image, operator, null, null);
+    }
+
+    /**
+     * 历史摘要，倒序（可按镜像、操作人、环境、触发各筛一层）。
+     *
+     * @param environment 只看这个集群的记录，可空；精确匹配，校验口径与上报的 {@code environment} 相同
+     * @param trigger     只看这种起法的记录，可空；精确匹配（`ci/gitlab#1234` 这种带特殊字符的值也能命中，
+     *                    前提是调用方按 URL 规则编码过）
+     * @see #history(String, Integer, String, Integer, String, String)
+     */
+    public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours,
+                                           String image, String operator, String environment, String trigger) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
         return repository.findHistory(app, optionalKind(kind), cutoff(sinceHours), clamp(limit),
-                optionalImage(image), optionalOperator(operator));
+                optionalImage(image), optionalOperator(operator), optionalEnvironment(environment),
+                optionalTrigger(trigger));
     }
 
     /**
@@ -902,6 +946,34 @@ public class ReleaseReportService {
         }
         if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
             throw new ReleaseReportException("400", "operator 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
+    private static String optionalEnvironment(String environment) {
+        String value = trim(environment);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_ENVIRONMENT_LENGTH) {
+            throw new ReleaseReportException("400", "environment 超过 " + MAX_ENVIRONMENT_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "environment 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
+    private static String optionalTrigger(String trigger) {
+        String value = trim(trigger);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_TRIGGER_LENGTH) {
+            throw new ReleaseReportException("400", "trigger 超过 " + MAX_TRIGGER_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "trigger 不允许控制字符（换行、制表符等）");
         }
         return value;
     }

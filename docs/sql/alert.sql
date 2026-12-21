@@ -49,6 +49,8 @@ CREATE TABLE IF NOT EXISTS release_record (
   image_tag VARCHAR(512) NULL COMMENT '发布出去/回滚后实际运行的镜像（containers[0].image 原样）',
   revision VARCHAR(64) NULL COMMENT 'deployment revision（回滚记录里是回滚后的）',
   operator VARCHAR(128) NULL COMMENT '发版/回滚的人（release.sh 解析后的名字），可空',
+  environment VARCHAR(120) NULL COMMENT '发布/回滚所在环境（kubectl context 名），可空',
+  trigger_note VARCHAR(200) NULL COMMENT '这次是怎么发起的（CI pipeline / cron / 一条命令），可空',
   received_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间',
   KEY idx_release_app_finished (application, finished_at DESC),
   KEY idx_release_finished (finished_at DESC)

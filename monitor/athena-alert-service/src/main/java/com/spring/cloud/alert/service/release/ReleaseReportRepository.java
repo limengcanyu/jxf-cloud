@@ -27,16 +27,17 @@ public class ReleaseReportRepository {
 
     private static final String INSERT = """
             INSERT INTO release_record (application, kind, started_at, finished_at, smoke_ok, request_no, order_id,
-                                        passed, failed, ticket_path, image_tag, revision, operator, report_json,
-                                        received_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        passed, failed, ticket_path, image_tag, revision, operator, environment,
+                                        trigger_note, report_json, received_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     /**
      * 第一列就是 id：报表/历史/详情都要能被单独点名，不加 id 就只能靠 application + 时间碰运气。
      */
     private static final String COLUMNS = "id, application, kind, started_at, finished_at, smoke_ok, request_no, "
-            + "order_id, passed, failed, ticket_path, image_tag, revision, operator, received_at";
+            + "order_id, passed, failed, ticket_path, image_tag, revision, operator, environment, trigger_note, "
+            + "received_at";
 
     private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
 
@@ -88,8 +89,10 @@ public class ReleaseReportRepository {
             statement.setString(11, write.imageTag());
             statement.setString(12, write.revision());
             statement.setString(13, write.operator());
-            statement.setString(14, write.reportJson());
-            statement.setTimestamp(15, timestamp(write.receivedAt()));
+            statement.setString(14, write.environment());
+            statement.setString(15, write.trigger());
+            statement.setString(16, write.reportJson());
+            statement.setTimestamp(17, timestamp(write.receivedAt()));
             return statement;
         }, keyHolder);
         Number key = keyHolder.getKey();
@@ -322,8 +325,20 @@ public class ReleaseReportRepository {
      */
     public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
                                                 String image, String operator) {
-        List<String> conditions = new ArrayList<>(5);
-        List<Object> args = new ArrayList<>(6);
+        return findHistory(application, kind, finishedSince, limit, image, operator, null, null);
+    }
+
+    /**
+     * 同上，再多环境与触发两个条件：都精确匹配（{@code environment} / {@code trigger_note}）。
+     * 加这两列之前的老记录这两列是 {@code NULL}，任何条件都匹配不到它们。
+     *
+     * @param environment 为空表示不限环境
+     * @param trigger     为空表示不限触发方式
+     */
+    public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
+                                                String image, String operator, String environment, String trigger) {
+        List<String> conditions = new ArrayList<>(7);
+        List<Object> args = new ArrayList<>(8);
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
@@ -343,6 +358,14 @@ public class ReleaseReportRepository {
         if (operator != null) {
             conditions.add("operator = ?");
             args.add(operator);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
+        }
+        if (trigger != null) {
+            conditions.add("trigger_note = ?");
+            args.add(trigger);
         }
         StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
         if (!conditions.isEmpty()) {
@@ -657,7 +680,8 @@ public class ReleaseReportRepository {
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), rs.getString("image_tag"), rs.getString("revision"),
-                rs.getString("operator"), instant(rs, "received_at"));
+                rs.getString("operator"), rs.getString("environment"), rs.getString("trigger_note"),
+                instant(rs, "received_at"));
     }
 
     private static ReleaseRecordDetail toDetail(ResultSet rs, int rowNum) throws SQLException {
@@ -666,7 +690,8 @@ public class ReleaseReportRepository {
                 instant(rs, "started_at"), instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"),
                 rs.getString("order_id"), rs.getInt("passed"), rs.getInt("failed"),
                 rs.getString("ticket_path"), rs.getString("image_tag"), rs.getString("revision"),
-                rs.getString("operator"), instant(rs, "received_at"), null, null, rs.getString("report_json"));
+                rs.getString("operator"), rs.getString("environment"), rs.getString("trigger_note"),
+                instant(rs, "received_at"), null, null, rs.getString("report_json"));
     }
 
     private static ReleaseHistoryItem toHistoryItem(ResultSet rs, int rowNum) throws SQLException {
@@ -674,7 +699,7 @@ public class ReleaseReportRepository {
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
                 rs.getInt("passed"), rs.getInt("failed"), rs.getString("ticket_path"),
                 rs.getString("image_tag"), rs.getString("revision"), rs.getString("operator"),
-                instant(rs, "received_at"));
+                rs.getString("environment"), rs.getString("trigger_note"), instant(rs, "received_at"));
     }
 
     private static Timestamp timestamp(Instant instant) {

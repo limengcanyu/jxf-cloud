@@ -141,6 +141,72 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("environment / trigger 贯通：库里、record、history 都看得到，回滚单也带")
+    void environmentAndTriggerRoundTrip() {
+        String with = postReport("order-service", "logs/ticket.md", "registry/athena/order:1.4.0", "42",
+                "zhang.san", " athena-prod ", " ci/gitlab#1234 ",
+                report(true, 11, 0, "1001", at(3, 12, 0)));
+        assertEquals("athena-prod",
+                jdbcTemplate.queryForObject("SELECT environment FROM release_record", String.class), with);
+        assertEquals("ci/gitlab#1234",
+                jdbcTemplate.queryForObject("SELECT trigger_note FROM release_record", String.class), with);
+
+        long id = idOf(with);
+        String detail = get("/release/record?id=" + id);
+        assertTrue(detail.contains("\"environment\":\"athena-prod\""), detail);
+        assertTrue(detail.contains("\"trigger\":\"ci/gitlab#1234\""), "带 # 的值要原样回读：" + detail);
+        assertTrue(get("/release/history?application=order-service").contains("\"trigger\":\"ci/gitlab#1234\""),
+                "history 每一行也要带，不然筛的时候就不知道筛的是什么");
+
+        // 回滚单同样带：撤的时候也得知道是在哪个集群、怎么起的
+        postRollback("order-service", null, "40", null, null, "zhang.san", "athena-staging", "cron");
+        assertEquals("athena-staging", jdbcTemplate.queryForObject(
+                "SELECT environment FROM release_record ORDER BY id DESC LIMIT 1", String.class));
+        assertEquals("cron", jdbcTemplate.queryForObject(
+                "SELECT trigger_note FROM release_record ORDER BY id DESC LIMIT 1", String.class));
+
+        // 老调用方：不传这两项，读口是 null，而不是空串或「未知」
+        postReport("point-service", report(true, 4, 0, "", at(3, 12, 10)));
+        String last = getLast("point-service");
+        assertTrue(last.contains("\"environment\":null"), last);
+        assertTrue(last.contains("\"trigger\":null"), last);
+        assertNull(jdbcTemplate.queryForObject(
+                "SELECT environment FROM release_record WHERE application = 'point-service'", String.class));
+    }
+
+    @Test
+    @DisplayName("/release/history?environment= / ?trigger=：各筛一层，空值不过滤，两个一起用要都对上")
+    void historyFiltersByEnvironmentAndTrigger() {
+        postReport("order-service", null, "registry/athena/order:1.4.0", "42", "zhang.san", "athena-prod",
+                "ci/gitlab#1234", report(true, 11, 0, "1001", at(3, 12, 0)));
+        postReport("order-service", null, "registry/athena/order:1.4.1", "43", "ci.bot", "athena-staging",
+                "cron", report(true, 11, 0, "1002", at(3, 12, 5)));
+        // 老调用方：这两项都没有
+        postReport("order-service", report(true, 11, 0, "1003", at(3, 12, 10)));
+
+        String prod = getWithEnvTrigger("/release/history?application=order-service", "athena-prod", null);
+        assertEquals(1, occurrences(prod, "\"application\":\"order-service\""), "按环境筛只该剩一条：" + prod);
+        assertTrue(prod.contains("\"environment\":\"athena-prod\""), prod);
+        assertFalse(prod.contains("athena-staging"), "别的集群不该被带出来：" + prod);
+
+        String ci = getWithEnvTrigger("/release/history?application=order-service", null, "ci/gitlab#1234");
+        assertEquals(1, occurrences(ci, "\"application\":\"order-service\""),
+                "带 # 的触发也要能精确命中：" + ci);
+        assertTrue(ci.contains("\"trigger\":\"ci/gitlab#1234\""), ci);
+
+        // 空值就是不过滤：三条都回来
+        assertEquals(3, occurrences(get("/release/history?application=order-service&environment="),
+                "\"application\":\"order-service\""), "空 environment 不过滤");
+        assertEquals(3, occurrences(get("/release/history?application=order-service&trigger="),
+                "\"application\":\"order-service\""), "空 trigger 不过滤");
+
+        // 两个条件一起用：环境和触发对不上就是 0 条
+        String both = getWithEnvTrigger("/release/history?application=order-service", "athena-prod", "cron");
+        assertEquals(0, occurrences(both, "\"application\":\"order-service\""),
+                "环境对、触发不对，就不该有任何一条：" + both);
+    }
+
+    @Test
     @DisplayName("/release/history?operator=：只回这个人发的；没传人的记录不算进任何人的账")
     void historyFiltersByOperator() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "42", "zhang.san",
@@ -1065,6 +1131,11 @@ class ReleaseReportIntegrationTest {
 
     private String postReport(String application, String ticketPath, String image, String revision, String operator,
                               String json) {
+        return postReport(application, ticketPath, image, revision, operator, null, null, json);
+    }
+
+    private String postReport(String application, String ticketPath, String image, String revision, String operator,
+                              String environment, String trigger, String json) {
         // 用 URI 对象而不是字符串：RestClient 对字符串会再编码一次，%2F 会变成 %252F
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + "/release/report")
@@ -1080,6 +1151,12 @@ class ReleaseReportIntegrationTest {
         }
         if (operator != null) {
             builder.queryParam("operator", operator);
+        }
+        if (environment != null) {
+            builder.queryParam("environment", environment);
+        }
+        if (trigger != null) {
+            builder.queryParam("trigger", trigger);
         }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())
@@ -1122,6 +1199,11 @@ class ReleaseReportIntegrationTest {
 
     private String postRollback(String application, String ticketPath, String rolledBackTo, String image,
                                 String revision, String operator) {
+        return postRollback(application, ticketPath, rolledBackTo, image, revision, operator, null, null);
+    }
+
+    private String postRollback(String application, String ticketPath, String rolledBackTo, String image,
+                                String revision, String operator, String environment, String trigger) {
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + "/release/rollback")
                 .queryParam("application", application);
@@ -1140,6 +1222,12 @@ class ReleaseReportIntegrationTest {
         if (operator != null) {
             builder.queryParam("operator", operator);
         }
+        if (environment != null) {
+            builder.queryParam("environment", environment);
+        }
+        if (trigger != null) {
+            builder.queryParam("trigger", trigger);
+        }
         return RestClient.create()
                 .post().uri(builder.encode().build().toUri())
                 .retrieve()
@@ -1150,6 +1238,21 @@ class ReleaseReportIntegrationTest {
         UriComponentsBuilder builder = UriComponentsBuilder
                 .fromUriString("http://127.0.0.1:" + port + path)
                 .queryParam("image", image);
+        return RestClient.create()
+                .get().uri(builder.encode().build().toUri())
+                .retrieve()
+                .body(String.class);
+    }
+
+    private String getWithEnvTrigger(String path, String environment, String trigger) {
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromUriString("http://127.0.0.1:" + port + path);
+        if (environment != null) {
+            builder.queryParam("environment", environment);
+        }
+        if (trigger != null) {
+            builder.queryParam("trigger", trigger);
+        }
         return RestClient.create()
                 .get().uri(builder.encode().build().toUri())
                 .retrieve()

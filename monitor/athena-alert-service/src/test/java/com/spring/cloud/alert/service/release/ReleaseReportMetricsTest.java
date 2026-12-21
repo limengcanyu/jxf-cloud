@@ -270,6 +270,6 @@ class ReleaseReportMetricsTest {
 
     private static ReleaseRecord rollback(long id, Instant finishedAt) {
         return new ReleaseRecord(id, "order-service", ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, null, null, null, null, finishedAt);
+                null, null, 0, 0, null, null, null, null, null, null, finishedAt);
     }
 }
