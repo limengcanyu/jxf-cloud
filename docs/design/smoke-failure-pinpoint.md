@@ -67,7 +67,27 @@
 - 回滚单：`smoke.sh --rollback-check` 不落报告（`--report` 只给发布那条），所以回滚单没有这行；
   要看回滚后自查卡在哪，去跑一次冒烟。
 
-## 5. 自检
+## 5. 回滚后自查也落报告
+
+`--rollback --order …` 的回滚后自查（`smoke.sh --rollback-check`）原来不落报告，自查未通过时
+回滚单只写一句「自查未通过」，屏幕上也只有「看 /actuator/health 与启动日志」。同一个问题
+（旧版本也报错）在发布侧能说清挂在哪，在回滚侧说不清。
+
+现在自查调用也带 `--report`：
+
+- 路径 `release-<app>-rollback-<ts>.json`，**文件名带 rollback**：这份报告读的是退回后的旧版本，
+  和发布那次冒烟的报告不是一回事，混成一份会让人按新版本的失败去查旧版本。
+- 没给 `--report-dir` 时和发布路径一样兜到 `<repo>/logs`。不给兜底的话 `REPORT` 会变成
+  根目录下的 `/release-….json`，写不进去还看不出来（这是实现时踩到的：第一版漏了这个兜底，
+  自检 A 组立刻红了）。
+- 回滚单「冒烟报告」行因此不再写「（本次不产生，最近一次见 GET /release/last）」——只在
+  没跑自查（`--skip-check` 或没给 `--order`）时还这么写。
+- 自查未通过时，`describe_smoke_failure` 与发布侧同一套逻辑，回滚单和屏幕都写「卡在哪」。
+
+`--report` 追加在参数末尾（`--prometheus` 之后），不打断既有 dry-run 断言里
+`--rollback-check --order … --prometheus …` 那串连续文本。
+
+## 6. 自检
 
 第 33 种剧本四组，桩 `FAKE_SMOKE_REPORT=fail2|fail1|none` 按真实 `indent=2` 形状写报告：
 
