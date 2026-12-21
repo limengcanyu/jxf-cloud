@@ -1042,12 +1042,18 @@ describe_undo_target() {
 # 某个镜像历史上被退回来过几次：读 /release/history?kind=rollback&image=（只读，读不到返回空）。
 # $1 镜像、$2 = 1 表示「本次回滚刚落库、倒序第一，按 10 分钟内跳掉」（回滚单用），0 表示不跳（发布单用，
 # 那时本次还没写回滚记录）。输出「N 次（最近一次 N 天前）」；一次都没有或读不到就给空串。
+# 查的是**入参那一版**，不是 deployment 现在跑的那版：回滚单问「刚退回去的这版」，
+# 发布单的「若回滚」问「候选那版」——拿错版本会数出另一版的横跳史（第一版就是这么错的：
+# 传了候选镜像，URL 里拼的却是 $DEPLOY_IMAGE，函数里那个 `image` 变量从头到尾没人用）。
+# 这一处**故意不按环境筛**：被打回的次数是「这个镜像」的属性，同名镜像在哪个集群跑都是同一份代码；
+# 另一个集群把它退回来过，同样是「别急着用它」的证据。与「存活时长」按环境不同——那个问的是
+# 「这台机器上这版活了多久」，跨集群读没有意义。改这一处之前先想清楚要的是哪一个问题。
 rollback_history_text() {
   [ -n "$ALERT_URL" ] || return 0
   [ -n "$1" ] || return 0
   [ "$DRY_RUN" -eq 0 ] || return 0
   local image="$1" skip_recent="${2:-1}" url out times now first_epoch last_epoch count days
-  url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=rollback&image=$(url_encode "$DEPLOY_IMAGE")&limit=5"
+  url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=rollback&image=$(url_encode "$image")&limit=5"
   out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
@@ -3966,6 +3972,36 @@ FAKE
   assert_eq "读不到 context 也退出 0" "$code" "0"
   assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-gap2.log")" "0"
   assert_contains "照样列得出中间那几次" "$tmp/ticket-env44b.md" "- 中间的发布：41 成功"
+
+  echo "== 自检 45/45：横跳史查的是「那一版」，不是当前这版；也故意不按环境筛"
+  # A：发布冒烟失败时，「若回滚」讲的是候选版 —— 翻的必须是候选版的回滚历史
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/hist-cand.log" FAKE_SMOKE_EXIT=1 FAKE_ROLLBACK_REPEAT=2 \
+    "$0" --application order-service --order http://127.0.0.1:1 \
+    --report-dir "$tmp/reports-env45" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env45.md" >"$tmp/hist-cand.out" 2>&1 || code=$?
+  assert_eq "候选横跳史剧本退出 1（冒烟没过）" "$code" "1"
+  assert_eq "翻的是候选那一版（1.3.1）的回滚历史" \
+    "$(grep -c 'history?application=order-service&kind=rollback&image=registry%2Fathena%2Forder%3A1.3.1&limit=5' "$tmp/hist-cand.log")" "1"
+  assert_eq "不是当前这版（1.4.0）的" \
+    "$(grep -c 'kind=rollback&image=registry%2Fathena%2Forder%3A1.4.0' "$tmp/hist-cand.log")" "0"
+  assert_contains "单子把两个事实写在同一句" "$tmp/ticket-env45.md" \
+    "- 若回滚：order:1.3.1（它上次是成功的）；这版以前也被退回来过 2 次"
+  # B：回滚单讲的是「刚退回去的那版」，翻的必须是它
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/hist-back.log" FAKE_ROLLBACK_REPEAT=2 \
+    "$0" --application order-service --rollback --skip-check --for 30m \
+    --report-dir "$tmp/reports-env45" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env45b.md" >"$tmp/hist-back.out" 2>&1 || code=$?
+  assert_eq "回滚单横跳史剧本退出 0" "$code" "0"
+  assert_eq "回滚单翻的是退回去那一版（1.4.0）" \
+    "$(grep -c 'kind=rollback&image=registry%2Fathena%2Forder%3A1.4.0&limit=5' "$tmp/hist-back.log")" "1"
+  # C：这一处故意不按环境筛（被打回次数是「这个镜像」的属性，跨集群同样是证据）。
+  #    谁要是顺手拼上 env_param，这条会红——先想清楚要回答的是哪个问题再改
+  assert_eq "横跳史故意不带环境条件" \
+    "$(grep -c 'kind=rollback&image=registry%2Fathena%2Forder%3A1.3.1&limit=5&environment=' "$tmp/hist-cand.log")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
