@@ -741,7 +741,9 @@ upload_report() {
         UPLOAD_STATE="已进监控（id=${id}）"
         echo "   [ok] 报告已进监控（id=${id}）：$REPORT_LINK"
       else
-        REPORT_LINK="$ALERT_URL/release/last?application=$APPLICATION"
+        # 带上环境：这个链接只给「这一份报告」，不分环境就是「这个服务最近一条」——
+        # staging 的单子点开看到 prod 的报告，等于没链接
+        REPORT_LINK="$ALERT_URL/release/last?application=$APPLICATION$(env_param)"
         UPLOAD_STATE="已进监控（回执没带 id，退回最近一条）"
         echo "   [ok] 报告已进监控：$REPORT_LINK"
       fi ;;
@@ -2580,7 +2582,7 @@ FAKE
     >"$tmp/m.out" 2>&1 || code=$?
   assert_eq "没带 id 也退出 0" "$code" "0"
   assert_contains "退回最近一条" "$tmp/m.out" \
-    "[ok] 报告已进监控：http://127.0.0.1:18085/release/last?application=order-service"
+    "[ok] 报告已进监控：http://127.0.0.1:18085/release/last?application=order-service&environment=athena-prod"
   assert_contains "单子里说清是退回" "$tmp/ticket-m.md" "报告上传：已进监控（回执没带 id，退回最近一条）"
   if grep -q "/release/record?id=" "$tmp/m.out" "$tmp/ticket-m.md"; then
     echo "   [FAIL] 没带 id 却硬拼了详情地址"; FAIL=$((FAIL + 1))
@@ -3913,6 +3915,30 @@ FAKE
   assert_eq "读不到 context 也退出 0" "$code" "0"
   assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-sur3.log")" "0"
   assert_contains "退回老说法" "$tmp/ticket-env42c.md" "- 存活时长：算不出（监控里没有发布记录）"
+
+  echo "== 自检 43/43：报告链接也按环境（staging 的单子不许点开 prod 的报告）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-last1.log" FAKE_REPORT_ID="" FAKE_STATS_RELEASES=3 \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$tmp/reports-env43" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env43.md" >"$tmp/env-last1.out" 2>&1 || code=$?
+  assert_eq "报告链接按环境剧本退出 0" "$code" "0"
+  assert_eq "单子上的报告原文带环境" \
+    "$(grep -c 'release/last?application=order-service&environment=athena-prod' "$tmp/ticket-env43.md")" "1"
+  # 读不到 context 就不加条件：加了永远 404，链接反而点不开了
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-last2.log" FAKE_REPORT_ID="" FAKE_CONTEXT="" \
+    FAKE_STATS_RELEASES=3 \
+    "$0" --application order-service --order http://127.0.0.1:1 --for 30m \
+    --report-dir "$tmp/reports-env43" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env43b.md" >"$tmp/env-last2.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不加环境条件" \
+    "$(grep -c '&environment=' "$tmp/ticket-env43b.md")" "0"
+  assert_eq "链接照旧指到最近一条" \
+    "$(grep -c 'release/last?application=order-service' "$tmp/ticket-env43b.md")" "1"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

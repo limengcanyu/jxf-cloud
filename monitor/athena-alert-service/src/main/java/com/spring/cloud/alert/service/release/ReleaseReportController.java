@@ -166,10 +166,12 @@ public class ReleaseReportController {
         }
     }
 
+    /** 最近一条（含报告原文）；{@code environment} 只看这个集群，脚本回执没带主键时拼上它。 */
     @GetMapping(path = "/release/last")
-    public Result last(@RequestParam(value = "application", required = false) String application) {
+    public Result last(@RequestParam(value = "application", required = false) String application,
+                       @RequestParam(value = "environment", required = false) String environment) {
         try {
-            return success(service.latest(application));
+            return success(service.latest(application, environment));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

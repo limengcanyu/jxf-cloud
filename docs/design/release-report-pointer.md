@@ -63,7 +63,27 @@
   否则 bash 会把全角字符吃进变量名（`id： unbound variable`）。
 - 自检：假 `curl` 按 `FAKE_REPORT_ID`（默认 42）返回带 id 的回执，`FAKE_REPORT_ID=""` 演「驱动不给主键」。
 
-## 5. 验收清单
+## 5. 按环境：退路也别指到另一个集群
+
+`/release/last` 一开始只认 `application`。两个集群各发各的时，这条退路会把发布单指到另一台机器的记录上：
+
+- staging 刚发完、prod 上一版是三小时前 —— staging 的单子点开**正好**是自己那条，看不出问题；
+- prod 刚发完、staging 又发了一版 —— prod 的单子点开是 **staging 的报告**。链接在，指的是别人那一份，
+  比没有链接更坏：值班会照着别人的断言去排障。
+
+所以：
+
+- `GET /release/last` 加可选 `environment`（校验口径与上报的 `environment` 相同：空白不过滤、超长/控制字符 400）；
+  仓储 `findLatestDetail(app)` 扩一档，旧签名委托 `null`，两个条件都拼进同一条 `WHERE`，仍按
+  `finished_at DESC, id DESC` 取第一条（补传的报告不会被误取，这条口径没变）。
+- `release.sh` 的 `REPORT_LINK` 退路拼 `env_param`；读不到 context（`未知`）就不拼——拼了会永远 404，
+  链接反而点不开。
+- **筛完查不到就 404，不退回「全局最近一条」**：加 `environment` 这列之前的老记录是 `NULL`，
+  按环境筛必然匹配不到；这时宁可让人知道自己这台机器没有记录，也不要给一份别的集群的报告。
+
+`/release/record?id=` 那条路不受影响：主键是唯一的，本来就不分环境。
+
+## 6. 验收清单
 
 1. `ReleaseReportServiceTest`：`insert` 返回 42 → `record.id()==42`；回滚记录同理（43）。
 2. `ReleaseReportIntegrationTest`：POST 回执里的 `id` 在库里查得到、就是刚落库那行，

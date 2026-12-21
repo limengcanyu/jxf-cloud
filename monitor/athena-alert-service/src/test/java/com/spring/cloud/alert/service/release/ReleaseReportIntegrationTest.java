@@ -302,6 +302,40 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/last?environment=：发布单的「报告原文」不会指到另一个集群那条记录")
+    void latestFiltersByEnvironment() {
+        // 同一服务两台机器各发一次：prod 早、staging 晚。不筛环境时「最近一条」永远是 staging 的，
+        // 于是 prod 的单子点开看到的是 staging 的报告——链接在，但指的是别人那一份。
+        postReport("order-service", null, "registry/athena/order:1.3.0", "50", "zhang.san", "athena-prod",
+                "ci", report(true, 5, 0, "", at(3, 12, 0)));
+        postReport("order-service", null, "registry/athena/order:1.4.0", "51", "li.si", "athena-staging",
+                "ci", report(false, 3, 2, "", at(3, 12, 5)));
+
+        String last = getLast("order-service");
+        assertTrue(last.contains("\"imageTag\":\"registry/athena/order:1.4.0\""),
+                "不传环境仍是全局最近一条：" + last);
+
+        String prod = get("/release/last?application=order-service&environment=athena-prod");
+        assertTrue(prod.contains("\"imageTag\":\"registry/athena/order:1.3.0\""),
+                "prod 只该看到自己那条：" + prod);
+        assertTrue(prod.contains("\"ok\":true"), prod);
+        assertFalse(prod.contains("order:1.4.0"), "不能把 staging 的记录带出来：" + prod);
+
+        String staging = get("/release/last?application=order-service&environment=athena-staging");
+        assertTrue(staging.contains("\"imageTag\":\"registry/athena/order:1.4.0\""), staging);
+
+        // 老调用方没传环境（库里是 NULL）：按环境筛就是查不到，给 404 ——
+        // 宁可让人知道自己这台机器没有记录，也不要给一份别的集群的报告
+        postReport("point-service", report(true, 4, 0, "", at(3, 12, 9)));
+        String none = get("/release/last?application=point-service&environment=athena-prod");
+        assertTrue(none.contains("\"code\":\"404\""), "NULL 环境的记录匹配不到环境条件：" + none);
+
+        // 上限仍是 400，在查库之前拦下
+        String tooLong = get("/release/last?application=order-service&environment=" + "a".repeat(121));
+        assertTrue(tooLong.contains("\"code\":\"400\""), tooLong);
+    }
+
+    @Test
     @DisplayName("/release/last 带报告原文：值班能直接看是哪几条断言红了")
     void latestCarriesReportJson() {
         postReport("order-service", report(false, 9, 2, "", at(3, 12, 0)));

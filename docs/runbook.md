@@ -631,6 +631,9 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `/release/record?id=` 打印出来、写进发布单，冒烟失败时那一行 `报告原文：<地址>` 直接点开就是这次的红在哪；
 回执没带 `id`（驱动不给主键）才退回 `/release/last`——两者的区别在补传：`last` 按 `finished_at` 排序，
 补一份时间早的报告时它指向的是别人（见 [报告原文的地址](design/release-report-pointer.md)）。
+`/release/last` 也认 `&environment=<kubectl context>`（`release.sh` 的退路自己会拼）：staging 与 prod 各发各的时，
+不带这个条件，prod 的单子点开会是 staging 的报告；按环境筛完查不到就给 `404`，不退回「全局最近一条」——
+老记录的 `environment` 是 `NULL`，宁可让人知道自己这台机器没有记录。
 `/release/retention` 是容量视图：`total` / `older` / `wouldDelete` / `pinned` 与每个服务一行，
 `wouldDelete` 已经扣掉「每个服务最新一条」——那条永远不删（`/release/last` 与重启后回填 Gauge 都靠它），
 最新一条也超期的服务标 `pinned: true`；`POST /release/retention/cleanup` 默认只预演，

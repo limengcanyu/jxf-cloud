@@ -117,11 +117,34 @@ public class ReleaseReportRepository {
      * @param application 为空表示不限服务
      */
     public Optional<ReleaseRecordDetail> findLatestDetail(String application) {
-        List<ReleaseRecordDetail> rows = application == null
-                ? jdbcTemplate.query("SELECT " + DETAIL_COLUMNS + " FROM release_record "
-                        + "ORDER BY finished_at DESC, id DESC LIMIT 1", DETAIL_MAPPER)
-                : jdbcTemplate.query("SELECT " + DETAIL_COLUMNS + " FROM release_record WHERE application = ? "
-                        + "ORDER BY finished_at DESC, id DESC LIMIT 1", DETAIL_MAPPER, application);
+        return findLatestDetail(application, null);
+    }
+
+    /**
+     * 同上，再按环境筛一层。
+     * <p>
+     * 这条查询背后是发布单上的「报告原文」那一行：回执没带主键时脚本只能退回 {@code /release/last}，
+     * 不分环境就会把 staging 的单子指到 prod 的记录上——点开是别人的报告，等于没链接。
+     * <p>
+     * 加 {@code environment} 这列之前的老记录是 {@code NULL}，任何环境条件都匹配不到它们：
+     * 那时 {@code /release/last} 会 404，人至少知道自己手上这台机器没有记录，而不是看到另一台机器的报告。
+     *
+     * @param environment 只看这个集群，可空；精确匹配，校验口径与上报的 {@code environment} 相同
+     */
+    public Optional<ReleaseRecordDetail> findLatestDetail(String application, String environment) {
+        List<String> conditions = new ArrayList<>(2);
+        List<Object> args = new ArrayList<>(2);
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
+        }
+        String where = conditions.isEmpty() ? "" : " WHERE " + String.join(" AND ", conditions);
+        List<ReleaseRecordDetail> rows = jdbcTemplate.query("SELECT " + DETAIL_COLUMNS + " FROM release_record"
+                + where + " ORDER BY finished_at DESC, id DESC LIMIT 1", DETAIL_MAPPER, args.toArray());
         return rows.stream().findFirst();
     }
 

@@ -118,7 +118,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("没有记录：404")
     void latestMissing() {
-        when(repository.findLatestDetail("order-service")).thenReturn(Optional.empty());
+        when(repository.findLatestDetail("order-service", null)).thenReturn(Optional.empty());
 
         assertCode("404", () -> service.latest("order-service"));
     }
@@ -129,9 +129,34 @@ class ReleaseReportServiceTest {
         ReleaseRecordDetail record = new ReleaseRecordDetail(7L, "order-service", ReleaseRecord.KIND_RELEASE, null,
                 Instant.now(), true, "r", "1", 1, 0, null, null, null, null, null, null, Instant.now(), null, null,
                 "{}");
-        when(repository.findLatestDetail(null)).thenReturn(Optional.of(record));
+        when(repository.findLatestDetail(null, null)).thenReturn(Optional.of(record));
 
         assertEquals(record, service.latest(" "));
+    }
+
+    @Test
+    @DisplayName("latest 按环境筛：只查这个集群的最近一条")
+    void latestFiltersByEnvironment() {
+        ReleaseRecordDetail prod = new ReleaseRecordDetail(7L, "order-service", ReleaseRecord.KIND_RELEASE, null,
+                Instant.now(), true, "r", "1", 1, 0, null, null, null, null, null, null, Instant.now(), null, null,
+                "{}");
+        when(repository.findLatestDetail("order-service", "athena-prod")).thenReturn(Optional.of(prod));
+
+        assertEquals(prod, service.latest("order-service", "athena-prod"));
+        verify(repository).findLatestDetail("order-service", "athena-prod");
+        verify(repository, never()).findLatestDetail("order-service", null);
+    }
+
+    @Test
+    @DisplayName("latest 的环境值也受上限与字符集约束：空串不过滤，超长与控制字符 400")
+    void latestRejectsBadEnvironment() {
+        when(repository.findLatestDetail(any(), any())).thenReturn(Optional.empty());
+
+        assertCode("404", () -> service.latest("order-service", "  "));
+        verify(repository).findLatestDetail("order-service", null);
+
+        assertCode("400", () -> service.latest("order-service", "a".repeat(121)));
+        assertCode("400", () -> service.latest("order-service", "athena" + (char) 0 + "prod"));
     }
 
     @Test
@@ -1072,7 +1097,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("最近一次带报告原文：值班不用去构建机翻 logs")
     void latestCarriesReportJson() {
-        when(repository.findLatestDetail("order-service")).thenReturn(Optional.of(
+        when(repository.findLatestDetail("order-service", null)).thenReturn(Optional.of(
                 new ReleaseRecordDetail(9L, "order-service", ReleaseRecord.KIND_RELEASE,
                         Instant.parse("2026-12-13T11:59:57Z"), Instant.parse("2026-12-13T12:00:00Z"),
                         true, "smoke-1", "1001", 11, 0, "logs/ticket.md",
@@ -1230,7 +1255,7 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("latest 也带这个字段；回滚单没写 rolledBackTo 时仍给 id，只是版本未知")
     void latestCarriesRollbackRefWithoutTarget() {
-        when(repository.findLatestDetail("order-service")).thenReturn(Optional.of(release(9L, "order-service")));
+        when(repository.findLatestDetail("order-service", null)).thenReturn(Optional.of(release(9L, "order-service")));
         when(repository.findRollbackAfter("order-service", 9L))
                 .thenReturn(Optional.of(new ReleaseRollbackRef(99L, Instant.parse("2026-12-14T10:02:00Z"), null)));
 

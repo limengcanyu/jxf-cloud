@@ -252,11 +252,24 @@ public class ReleaseReportService {
      * @param application 为空取全局最近一条
      */
     public ReleaseRecordDetail latest(String application) {
+        return latest(application, null);
+    }
+
+    /**
+     * 同上，再按环境筛一层：这个地址只用在发布单的「报告原文」上（回执没带主键时的退路），
+     * 不分环境就会把 staging 的单子指到 prod 那条记录上——点开是别人的报告，等于没链接。
+     * <p>
+     * 筛完查不到就 404（不是「退回全局最近一条」）：宁可让人知道自己这台机器没有记录，
+     * 也不要给一份别的集群的报告。
+     *
+     * @param environment 只看这个集群，可空；精确匹配，校验口径与上报的 {@code environment} 相同
+     */
+    public ReleaseRecordDetail latest(String application, String environment) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
-        return withRollbackLinks(repository.findLatestDetail(app)
+        return withRollbackLinks(repository.findLatestDetail(app, optionalEnvironment(environment))
                 .orElseThrow(() -> new ReleaseReportException("404", "还没有发布记录")));
     }
 
