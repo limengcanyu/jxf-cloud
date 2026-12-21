@@ -403,6 +403,16 @@ PYRUNBOOK
   python3 "$ROOT_DIR/scripts/check_doc_numbers.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
+check_scripts() {
+  # 脚本参数守护：`local x="$1"` 收了位置参数，函数体里就得用它。第 118 件修的那个 bug 就是这一类——
+  # 收了 `$1` 存进 `image`，URL 里却拼了全局的 `$DEPLOY_IMAGE`，「候选版被打回过几次」数成了
+  # 当前这版的回滚历史。bash 不为这种改写报错，`bash -n` 也照样通过，只能靠静态对账。
+  if ! python3 "$ROOT_DIR/scripts/check_release_params.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_release_params.py" --root "$ROOT_DIR" --selftest || return 1
+}
+
 check_alertmanager() {
   local dir="$ROOT_DIR/deploy/monitoring/alertmanager"
   if [ ! -d "$dir" ]; then
@@ -737,6 +747,7 @@ check_release() {
 check_packaging || STATUS=1
 check_monitoring || STATUS=1
 check_runbook || STATUS=1
+check_scripts || STATUS=1
 check_prometheus || STATUS=1
 check_alertmanager || STATUS=1
 check_silence || STATUS=1

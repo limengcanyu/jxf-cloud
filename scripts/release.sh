@@ -758,7 +758,7 @@ upload_report() {
 # ISO-8601（带不带 Z、带不带小数秒都吃）→ epoch 秒。必须按 UTC 解释：
 # 后端给的是 Instant，裸时间串按本地时区解会整体偏掉一个时区（本机 UTC+8 就差 8 小时）。
 iso_to_epoch() {
-  local ts="$1" base="${1%%.*}"
+  local base="${1%%.*}"
   base="${base%Z}"
   TZ=UTC date -j -f "%Y-%m-%dT%H:%M:%S" "$base" +%s 2>/dev/null && return 0
   TZ=UTC date -d "${base}" +%s 2>/dev/null
