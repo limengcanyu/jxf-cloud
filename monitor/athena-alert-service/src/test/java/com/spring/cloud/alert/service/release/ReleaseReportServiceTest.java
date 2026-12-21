@@ -551,6 +551,39 @@ class ReleaseReportServiceTest {
     }
 
     @Test
+    @DisplayName("版本台账按环境筛：只这个集群的行，位次也按这个集群编")
+    void versionsFiltersByEnvironment() {
+        // 位次只按 athena-prod 编：staging 发过的 1.3.0 不占格，prod 的 1.4.0 前面只有 1.3.9 一个
+        when(repository.findReleaseSequence(null, "athena-prod")).thenReturn(List.of(
+                new ReleaseVersionEntry("order-service", "50", "order:1.3.9"),
+                new ReleaseVersionEntry("order-service", "51", "order:1.4.0")));
+        when(repository.findVersionRuns(eq("order-service"), any(), eq("athena-prod"))).thenReturn(List.of(
+                new ReleaseVersionRun("order-service", "order:1.4.0", "51", true,
+                        Instant.parse("2026-12-13T02:00:00Z"))));
+
+        List<ReleaseVersionItem> rows = service.versions("order-service", 7, "athena-prod");
+
+        assertEquals(1, rows.size(), rows.toString());
+        assertEquals(1, rows.get(0).releases(), "不是两台机器合起来的 2 次");
+        assertEquals(1, rows.get(0).earlier(), "位次按同环境的序列算");
+        verify(repository).findReleaseSequence(null, "athena-prod");
+        verify(repository, never()).findReleaseSequence();
+        verify(repository, never()).findVersionRuns(any(), any());
+    }
+
+    @Test
+    @DisplayName("版本台账的环境值也受上限与字符集约束：空串不过滤，超长与控制字符 400")
+    void versionsRejectsBadEnvironment() {
+        when(repository.findVersionRuns(any(), any(), any())).thenReturn(List.of());
+
+        service.versions(null, 7, "  ");
+        verify(repository, never()).findReleaseSequence(null, "  ");
+
+        assertCode("400", () -> service.versions(null, 7, "a".repeat(121)));
+        assertCode("400", () -> service.versions(null, 7, "athena" + (char) 0 + "prod"));
+    }
+
+    @Test
     @DisplayName("版本台账窗口：null/0/负数按 7 天，超上限夹到 30 天；application 照常校验")
     void clampsVersionDays() {
         when(repository.findVersionRuns(any(), any())).thenReturn(List.of());

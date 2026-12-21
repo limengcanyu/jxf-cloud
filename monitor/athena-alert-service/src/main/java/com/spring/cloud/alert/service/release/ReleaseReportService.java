@@ -630,16 +630,30 @@ public class ReleaseReportService {
      *                    非正数按默认值处理
      */
     public List<ReleaseVersionItem> versions(String application, Integer days) {
+        return versions(application, days, null);
+    }
+
+    /**
+     * 同上，额外按环境筛：同一镜像在 staging 与 prod 各发过一次时，「发过 2 次、1 次失败」是两个集群
+     * 加起来的账，而「上次成功 / 还能再退几个」会被另一个集群的记录带偏。
+     *
+     * @param environment 精确匹配；{@code null} 或 trim 后为空即不过滤。超长（120）与含控制字符是
+     *                    {@code 400}，在查库之前拦下
+     */
+    public List<ReleaseVersionItem> versions(String application, Integer days, String environment) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
+        String env = optionalEnvironment(environment);
         Instant since = Instant.now().minus(Duration.ofDays(clampDays(days)));
-        // 位次按镜像编：同一镜像重发不该让后面的版本挪位（与回滚跨度的 revision 编号是两回事）
+        // 位次按镜像编：同一镜像重发不该让后面的版本挪位（与回滚跨度的 revision 编号是两回事）；
+        // 按环境看台账时位次也按环境编，否则别的集群发过的镜像会白占一格
         Map<String, Map<String, Integer>> imagePositions = ReleaseVersionSpans.imagePositions(
-                repository.findReleaseSequence());
+                env == null ? repository.findReleaseSequence() : repository.findReleaseSequence(null, env));
         Map<String, ReleaseVersionItem> merged = new LinkedHashMap<>();
-        for (ReleaseVersionRun run : repository.findVersionRuns(app, since)) {
+        for (ReleaseVersionRun run : env == null ? repository.findVersionRuns(app, since)
+                : repository.findVersionRuns(app, since, env)) {
             if (run.application() == null || run.imageTag() == null) {
                 continue;
             }

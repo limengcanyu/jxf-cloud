@@ -552,7 +552,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 （revision 可直接喂 `--rolled-back-to`），再给 `earlier`：这一版前面还发过几个别的版本（按镜像认，
 同一镜像重发不改这个数；全历史口径，不受 `days` 影响），按末次时间倒序——「这周 6 次发布是 3 个版本各两次，
 还是同一版折腾了 6 次」一眼看出来（见 [发布版本台账](design/release-version-ledger.md)）。
-`earlier` 就是回滚单「还能再退：N 个版本」的来源；它是台账口径，不等于 k8s 还留着几个 `ReplicaSet`
+
+带 `&environment=<kubectl context>` 时只算这个集群的行，`earlier` 的位次也按这个集群的序列编（不传是全量，也不受 `NULL` 的老记录影响）：两个集群各跑一套时，staging 发过的镜像会白占一格，「还能再退 2 个」实际只退得动 1 个。`earlier` 就是回滚单「还能再退：N 个版本」的来源；它是台账口径，不等于 k8s 还留着几个 `ReplicaSet`
 （`rollout undo` 只退得动 `revisionHistoryLimit` 以内、默认 10 个），所以超过 10 时单子上会补一句提示
 （见 [还能再退几个版本](design/release-version-earlier.md)）。
 台账和集群是两套账：`rollout undo` 退的是集群里上一个 `ReplicaSet`，所以回滚单另有一行

@@ -197,17 +197,37 @@ public class ReleaseReportRepository {
      * 窗口外的那几版一旦缺席，跨度就会凭空变小。
      */
     public List<ReleaseVersionEntry> findReleaseSequence(String application) {
-        return jdbcTemplate.query("SELECT application, revision, image_tag FROM release_record"
-                        + " WHERE kind = ? AND application = ? ORDER BY id",
-                (rs, rowNum) -> new ReleaseVersionEntry(rs.getString("application"), rs.getString("revision"),
-                        rs.getString("image_tag")), ReleaseRecord.KIND_RELEASE, application);
+        return findReleaseSequence(application, null);
     }
 
     public List<ReleaseVersionEntry> findReleaseSequence() {
-        return jdbcTemplate.query("SELECT application, revision, image_tag FROM release_record"
-                        + " WHERE kind = ? ORDER BY application, id",
+        return findReleaseSequence((String) null, null);
+    }
+
+    /**
+     * 发布序列，可按服务、按环境筛（两个都为 {@code null} 即全量）；同一投影、同样按 id 升序。
+     * <p>
+     * 台账的「还能再退几个版本」靠这张序列算位次：只筛台账的行、不筛位次用的序列，别的集群发过的
+     * 镜像会白占一格，「前面还有 2 个」就被多算了——所以按环境看台账时，位次也用同条件的序列。
+     */
+    public List<ReleaseVersionEntry> findReleaseSequence(String application, String environment) {
+        List<String> conditions = new ArrayList<>(3);
+        List<Object> args = new ArrayList<>(3);
+        conditions.add("kind = ?");
+        args.add(ReleaseRecord.KIND_RELEASE);
+        if (application != null) {
+            conditions.add("application = ?");
+            args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
+        }
+        String order = application == null ? "application, id" : "id";
+        return jdbcTemplate.query("SELECT application, revision, image_tag FROM release_record WHERE "
+                        + String.join(" AND ", conditions) + " ORDER BY " + order,
                 (rs, rowNum) -> new ReleaseVersionEntry(rs.getString("application"), rs.getString("revision"),
-                        rs.getString("image_tag")), ReleaseRecord.KIND_RELEASE);
+                        rs.getString("image_tag")), args.toArray());
     }
 
     /**
@@ -386,8 +406,18 @@ public class ReleaseReportRepository {
      * @param since       窗口起点（含），为空不限
      */
     public List<ReleaseVersionRun> findVersionRuns(String application, Instant since) {
-        List<String> conditions = new ArrayList<>(4);
-        List<Object> args = new ArrayList<>(3);
+        return findVersionRuns(application, since, null);
+    }
+
+    /**
+     * 台账的原始行：可按服务、按环境筛（{@code null} 不过滤）。
+     * <p>
+     * 环境条件加在这里而不是在 Service 里过一遍：同一镜像在两个集群各发过一次时，
+     * 「发过 2 次、1 次失败」是两台机器的账，混着算会把 staging 那次红记到 prod 这版头上。
+     */
+    public List<ReleaseVersionRun> findVersionRuns(String application, Instant since, String environment) {
+        List<String> conditions = new ArrayList<>(5);
+        List<Object> args = new ArrayList<>(4);
         conditions.add("kind = ?");
         args.add(ReleaseRecord.KIND_RELEASE);
         conditions.add("image_tag IS NOT NULL");
@@ -398,6 +428,10 @@ public class ReleaseReportRepository {
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
+        }
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
         }
         String sql = "SELECT application, image_tag, revision, smoke_ok, finished_at FROM release_record WHERE "
                 + String.join(" AND ", conditions)

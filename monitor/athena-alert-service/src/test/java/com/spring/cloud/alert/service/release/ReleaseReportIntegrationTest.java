@@ -491,6 +491,45 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/versions 按环境筛：别的集群同一镜像的次数不并进来，位次也按这个集群编")
+    void versionsFiltersByEnvironment() {
+        // id 顺序：staging 先发了个 prod 没有的 1.3.5，然后 prod 连发 1.3.0 → 1.4.0，最后 staging 补发 1.4.0
+        postReport("order-service", null, "registry/athena/order:1.3.5", "45", "li.si", "athena-staging",
+                "ci", report(true, 5, 0, "", at(3, 12, 0)));
+        postReport("order-service", null, "registry/athena/order:1.3.0", "50", "zhang.san", "athena-prod",
+                "ci", report(true, 5, 0, "", at(3, 12, 1)));
+        postReport("order-service", null, "registry/athena/order:1.4.0", "51", "zhang.san", "athena-prod",
+                "ci", report(false, 3, 2, "", at(3, 12, 2)));
+        // 同一个镜像 staging 也发过（成功）：不筛环境时 1.4.0 会被算成「发过 2 次、1 次失败」
+        postReport("order-service", null, "registry/athena/order:1.4.0", "60", "li.si", "athena-staging",
+                "ci", report(true, 5, 0, "", at(3, 12, 3)));
+
+        String all = get("/release/versions?application=order-service&days=7");
+        assertTrue(all.contains("\"imageTag\":\"registry/athena/order:1.4.0\",\"releases\":2,\"failed\":1"),
+                "不传环境就是两台机器合起来：" + all);
+
+        String prod = get("/release/versions?application=order-service&days=7&environment=athena-prod");
+        assertEquals(2, occurrences(prod, "\"imageTag\":"), "prod 只有 1.3.0 与 1.4.0：" + prod);
+        assertTrue(prod.contains("\"imageTag\":\"registry/athena/order:1.4.0\",\"releases\":1,\"failed\":1"),
+                "1.4.0 在 prod 只发过 1 次：" + prod);
+        // 位次也按 prod 的序列编：前面只有 1.3.0 一个；用全量序列会把 staging 的 1.3.5 算进来（变 2）
+        assertTrue(prod.contains("\"lastRevision\":\"51\",\"earlier\":1"),
+                "位次按 prod 的序列算：" + prod);
+        assertFalse(prod.contains("order:1.3.5"), "只有 staging 发过的 1.3.5 不该出现：" + prod);
+
+        String staging = get("/release/versions?application=order-service&days=7&environment=athena-staging");
+        assertEquals(2, occurrences(staging, "\"imageTag\":"), staging);
+        assertTrue(staging.contains("\"lastRevision\":\"60\",\"earlier\":1"),
+                "staging 里 1.4.0 前面只有 1.3.5：" + staging);
+        assertTrue(staging.contains("\"lastRevision\":\"45\",\"earlier\":0"), staging);
+        assertFalse(staging.contains("order:1.3.0"), staging);
+
+        // 上限仍是 400，在查库之前拦下
+        String tooLong = get("/release/versions?application=order-service&environment=" + "a".repeat(121));
+        assertTrue(tooLong.contains("\"code\":\"400\""), tooLong);
+    }
+
+    @Test
     @DisplayName("/release/stats 的 reboots：同一镜像连着发几次数得出来，别的服务不串")
     void statsCountsReboots() {
         postReport("order-service", null, "registry/athena/order:1.4.0", "40",

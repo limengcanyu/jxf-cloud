@@ -107,12 +107,18 @@ public class ReleaseReportController {
         }
     }
 
-    /** 版本台账：每个 tag 发过几次、过没过、活了多久（按镜像聚合的 history）。 */
+    /**
+     * 版本台账：每个 tag 发过几次、过没过、活了多久（按镜像聚合的 history）。
+     * <p>
+     * 带 {@code environment} 时只算这个集群的行，「还能再退几个」的位次也按这个集群编——两个集群
+     * 混着算时，staging 发过的镜像会白占一格，候选版本看起来比实际更多。
+     */
     @GetMapping(path = "/release/versions")
     public Result versions(@RequestParam(value = "application", required = false) String application,
-                           @RequestParam(value = "days", required = false) Integer days) {
+                           @RequestParam(value = "days", required = false) Integer days,
+                           @RequestParam(value = "environment", required = false) String environment) {
         try {
-            return success(service.versions(application, days));
+            return success(service.versions(application, days, environment));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
