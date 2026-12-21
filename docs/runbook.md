@@ -577,6 +577,8 @@ curl -s -X POST -H 'Content-Type: application/json' \
 `rolledBackTo`（没被回滚就是 `null`）。中间又发过一版的那张回滚单不算在你头上：`rollout undo` 撤的是
 最后一次 rollout，只有最近那一版会被指向；回滚单自己永远是 `null`（见 [发布记录的回滚关联](design/release-record-rollback-link.md)）。
 发布单 / 回滚单里有一行「操作人」，格式是 `名字（来源）`：`--operator` 与环境变量 `ATHENA_RELEASE_OPERATOR` 是声明，`git config user.name` 与 `whoami` 只是这台机器的身份，共用跳板机或 CI runner 上别把它当成人（见 [谁发的](design/release-operator.md)）。
+「操作人」下面还有一行「近期表现」，抄的是这个服务近 7 天的发布读数（`近 7 天发了 5 次，2 次没过（成功率 60%）`）：
+冒烟红了先看这一行——一直不稳和这次才坏，处理方式完全不同（见 [近期表现](design/release-recent-stats.md)）。
 发布单写不进磁盘（目录不可写、磁盘满）时脚本不会假装写好：打一行 `[warn] 发布单写不进去：<路径>` 并把整份内容打到标准错误，退出码不变（见 [单子写不进去](design/release-ticket-write-fallback.md)）。
 回滚真的发生后，`athena_release_rollback_fast_timestamp` 会记下「发出去不到 30 分钟就被撤」的那一次：
 它一亮就说明冒烟过了但线上不对，`AthenaReleaseRolledBackFast` 会在一小时内持续提醒

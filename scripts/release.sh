@@ -132,6 +132,8 @@ ROLLBACK_OPTION_STATE=""
 UNDO_TARGET_STATE=""
 # 回滚单的「核对习惯」：这个服务近 7 天撤过几次、几次填了目标（读 /release/rollback-targets）
 HABIT_STATE=""
+# 发布单的「近期表现」：这个服务近 7 天发了多少次、几次没过（读 /release/stats）
+RECENT_STATE=""
 PREV_REVISION=""
 PREV_IMAGE=""
 # 回滚单的「滚回记录」：--rolled-back-to 填的和集群落点对不对得上（上报已发出，只提示不改）
@@ -275,6 +277,7 @@ write_ticket() {
     [ -n "$VERSION_GAP_STATE" ] && echo "- 版本跨度：${VERSION_GAP_STATE}"
     [ -n "$GAP_DETAIL_STATE" ] && echo "- 中间的发布：${GAP_DETAIL_STATE}"
     echo "- 操作人：${OPERATOR_NAME}（${OPERATOR_SOURCE}）"
+    [ -n "$RECENT_STATE" ] && echo "- 近期表现：${RECENT_STATE}"
     [ -n "$SURVIVAL_STATE" ] && echo "- 存活时长：${SURVIVAL_STATE}"
     [ -n "$TARGET_RELEASE_STATE" ] && echo "- 退回去的版本：${TARGET_RELEASE_STATE}"
     [ -n "$EARLIER_STATE" ] && echo "- 还能再退：${EARLIER_STATE}"
@@ -1119,6 +1122,36 @@ measure_survival() {
   return 0
 }
 
+# 发布单的「近期表现」：这个服务近 7 天发了多少次、几次没过。
+# 数据源与「发布后体检」是同一个端点（/release/stats），但关心的事不同：那边看「撤得快不快」，
+# 这边看「这服务是不是本来就不稳」——一次冒烟红可能是这次改动的问题，也可能是它天天红。
+# 旁路动作：没配 --alert-url、dry-run、读不到、近 7 天一次没发过 → 空串，单子不写这行。
+read_recent_stats() {
+  RECENT_STATE=""
+  [ -n "$ALERT_URL" ] || return 0
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  local url out total failed rate
+  url="$ALERT_URL/release/stats?application=$(url_encode "$APPLICATION")&days=7"
+  out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) return 0 ;;
+  esac
+  total="$(printf '%s' "$out" | sed -n 's/.*"releases":\([0-9][0-9]*\).*/\1/p' | head -1)"
+  failed="$(printf '%s' "$out" | sed -n 's/.*"failed":\([0-9][0-9]*\).*/\1/p' | head -1)"
+  case "$total" in ''|*[!0-9]*) return 0 ;; esac
+  # 一次没发过就没有「近期」可言：写「发了 0 次」只是噪音
+  [ "$total" -gt 0 ] || return 0
+  case "$failed" in ''|*[!0-9]*) failed=0 ;; esac
+  [ "$failed" -le "$total" ] || failed="$total"
+  if [ "$failed" -eq 0 ]; then
+    RECENT_STATE="近 7 天发了 ${total} 次，都通过了"
+    return 0
+  fi
+  rate="$(awk -v t="$total" -v f="$failed" 'BEGIN { printf "%d", (t - f) * 100 / t }')"
+  RECENT_STATE="近 7 天发了 ${total} 次，${failed} 次没过（成功率 ${rate}%）"
+}
+
 # 发布后体检：近 7 天有没有「发出去不到 30 分钟就被撤」的版本。
 # 旁路动作：不碰集群、不改发布结论、任何失败只打 [warn]。
 # 判定口径与 alert-service 的 AthenaReleaseRolledBackFast 一致（阈值见那边 FAST_ROLLBACK）。
@@ -1258,6 +1291,7 @@ run_release() {
         echo "   报告原文：$REPORT_LINK" >&2
       fi
       rollback_hint
+      read_recent_stats
       write_ticket "冒烟没过（静默保留中）" "冒烟红了，静默先留着：
      $KUBECTL -n $NAMESPACE rollout undo deployment/$DEPLOY
      $KUBECTL -n $NAMESPACE rollout status deployment/$DEPLOY --timeout=$TIMEOUT
@@ -1287,6 +1321,7 @@ run_release() {
   if ! stop_silence; then
     end_step "失败"
     SILENCE_STATE="撤静默失败"
+    read_recent_stats
     write_ticket "发布成功但撤静默失败" "手动执行：$SILENCE_CMD stop ${APPLICATION}（静默最长 ${DURATION} 后也会自动失效）。"
     return 1
   fi
@@ -1297,6 +1332,7 @@ run_release() {
   if [ -n "$REPORT_LINK" ]; then
     echo "   报告原文：$REPORT_LINK"
   fi
+  read_recent_stats
   hint_fast_rollback
   write_ticket "成功" "发布完成。把这份发布单与冒烟报告（本地 ${REPORT}｜线上 ${REPORT_LINK:-没进监控}）贴进发布单/群里。"
 }
@@ -1629,7 +1665,8 @@ case "$*" in
     fi
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
-    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
+    # releases / failed 供发布单的「近期表现」；默认 0 次 → 不写那行（老剧本不受影响）
+    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"releases\":${FAKE_STATS_RELEASES-0},\"failed\":${FAKE_STATS_FAILED-0},\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
     exit "${FAKE_STATS_CURL_EXIT:-0}" ;;
   *"/release/rollback-targets"*)
     # 两个用途共用这个端点，按窗口大小分开给数：
@@ -1670,7 +1707,7 @@ FAKE
   PASS=0
   FAIL=0
 
-  echo "== 自检 1/27：全绿（start → restart → status → smoke → upload → stop）"
+  echo "== 自检 1/28：全绿（start → restart → status → smoke → upload → stop）"
   log_a="$tmp/a.log"
   : > "$log_a"
   code=0
@@ -1743,7 +1780,7 @@ FAKE
     echo "   [FAIL] 调用顺序不对（start=$line_start restart=$line_restart smoke=$line_smoke curl=$line_curl stop=${line_stop}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 2/27：冒烟失败（必须保留静默 + 给回滚命令）"
+  echo "== 自检 2/28：冒烟失败（必须保留静默 + 给回滚命令）"
   log_b="$tmp/b.log"
   : > "$log_b"
   code=0
@@ -1771,7 +1808,7 @@ FAKE
   assert_contains "落点也进发布单（不只在屏幕上飘过去）" "$tmp/ticket-b.md" \
     "- 若回滚：order:1.3.1（它上次是成功的）"
 
-  echo "== 自检 3/27：--dry-run（一个外部命令都不许执行）"
+  echo "== 自检 3/28：--dry-run（一个外部命令都不许执行）"
   log_c="$tmp/c.log"
   : > "$log_c"
   code=0
@@ -1797,7 +1834,7 @@ FAKE
     echo "   [ok] dry-run 不写发布单"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 4/27：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
+  echo "== 自检 4/28：--rollback（undo → status → 自查 → stop → 上报回滚记录，顺手写回滚单）"
   log_d="$tmp/d.log"
   : > "$log_d"
   code=0
@@ -1961,7 +1998,7 @@ FAKE
     echo "   [FAIL] 回滚顺序不对（undo=$l_undo status=$l_status check=$l_check stop=${l_stop} curl=${l_curl2}）"; FAIL=$((FAIL + 1))
   fi
 
-  echo "== 自检 5/27：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
+  echo "== 自检 5/28：--rollback 自查失败（仍撤静默、退出 1、单子写自查未通过）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -1975,7 +2012,7 @@ FAKE
   assert_contains "回滚单结论=自查未通过" "$tmp/ticket-f.md" "结论：回滚完成但自查未通过"
   assert_contains "回滚单给了重跑自查的命令" "$tmp/ticket-f.md" "--rollback-check --order http://127.0.0.1:1"
 
-  echo "== 自检 6/27：--rollback 失败（undo 失败 → 保留静默、退出 1）"
+  echo "== 自检 6/28：--rollback 失败（undo 失败 → 保留静默、退出 1）"
   log_e="$tmp/e.log"
   : > "$log_e"
   code=0
@@ -1988,7 +2025,7 @@ FAKE
   assert_eq "回滚失败不跑自查" "$(grep -c 'rollback-check' "$log_e")" "0"
   assert_contains "回滚单结论=回滚失败" "$tmp/ticket-e.md" "结论：回滚失败"
 
-  echo "== 自检 7/27：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
+  echo "== 自检 7/28：撤完自己的静默但还挂着手工的（必须提示、不许替人撤、不许判失败）"
   log_f="$tmp/f.log"
   : > "$log_f"
   code=0
@@ -2004,7 +2041,7 @@ FAKE
   assert_eq "绝不替人撤手工静默" "$(grep -c 'silence stop --id' "$log_f")" "0"
   assert_contains "发布单结论仍是成功" "$tmp/ticket-f.md" "结论：成功"
 
-  echo "== 自检 8/27：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
+  echo "== 自检 8/28：发布时已经有滚动在跑（必须拒绝，且连静默都不建）"
   log_g="$tmp/g.log"
   : > "$log_g"
   code=0
@@ -2020,7 +2057,7 @@ FAKE
   assert_contains "给看进度的命令" "$tmp/g.out" "rollout status deployment/athena-order"
   assert_contains "发布单结论=拒绝发布" "$tmp/ticket-g.md" "结论：拒绝发布：已有滚动在跑"
 
-  echo "== 自检 9/27：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
+  echo "== 自检 9/28：--force 放行在滚的 deployment；回滚同样拦（两种都验）"
   log_h="$tmp/h.log"
   : > "$log_h"
   code=0
@@ -2047,7 +2084,7 @@ FAKE
     && { echo "   [ok] 回滚也说了同样的理由"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 回滚没说清为什么拒绝"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 10/27：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
+  echo "== 自检 10/28：读不到镜像 / revision 也不许阻断发布（存档项不是门禁）"
   log_j="$tmp/j.log"
   : > "$log_j"
   code=0
@@ -2064,7 +2101,7 @@ FAKE
   assert_contains "报告照样上报" "$log_j" "POST http://127.0.0.1:18085/release/report?application=order-service"
   assert_contains "读不到也不编版本变化" "$tmp/ticket-j.md" "- 版本变化：之后读不到版本，无法比较"
 
-  echo "== 自检 11/27：发布前读到 version 也能比（写清换成哪一版）"
+  echo "== 自检 11/28：发布前读到 version 也能比（写清换成哪一版）"
   log_k="$tmp/k.log"
   : > "$log_k"
   code=0
@@ -2100,7 +2137,7 @@ FAKE
   assert_contains "中间记录查不到就明说" "$tmp/ticket-k2.md" \
     "- 中间的发布：查不到（监控里没有 revision 40~41 的记录）"
 
-  echo "== 自检 12/27：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
+  echo "== 自检 12/28：同一镜像重启（image 没变、revision 变了）也要在单子里说清"
   log_l="$tmp/l.log"
   : > "$log_l"
   code=0
@@ -2117,7 +2154,7 @@ FAKE
     && { echo "   [ok] 提示了「只是重启」"; PASS=$((PASS + 1)); } \
     || { echo "   [FAIL] 没说清只是重启"; FAIL=$((FAIL + 1)); }
 
-  echo "== 自检 13/27：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
+  echo "== 自检 13/28：回执没带 id（驱动不给主键）→ 退回最近一条，不硬拼详情地址"
   log_m="$tmp/m.log"
   : > "$log_m"
   code=0
@@ -2136,7 +2173,7 @@ FAKE
     echo "   [ok] 没带 id 就不硬拼详情地址（单子写「没进监控」也不写假链接）"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 14/27：近 7 天有过快速回滚（max=12.5）→ 当场提醒，结论仍是成功"
+  echo "== 自检 14/28：近 7 天有过快速回滚（max=12.5）→ 当场提醒，结论仍是成功"
   log_n="$tmp/n.log"
   : > "$log_n"
   code=0
@@ -2153,7 +2190,7 @@ FAKE
     "http://127.0.0.1:18085/release/history?application=order-service&kind=rollback&limit=5"
   assert_contains "单子结论仍是成功" "$tmp/ticket-n.md" "结论：成功"
 
-  echo "== 自检 15/27：近 7 天也回滚过、但最久那次活了 180 分钟 → 不打扰"
+  echo "== 自检 15/28：近 7 天也回滚过、但最久那次活了 180 分钟 → 不打扰"
   log_o="$tmp/o.log"
   : > "$log_o"
   code=0
@@ -2168,7 +2205,7 @@ FAKE
     echo "   [ok] 活得够久的回滚不提醒（正常发版输出不多一行噪音）"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 16/27：体检接口读不到 → 只 warn，发布结论与退出码都不变"
+  echo "== 自检 16/28：体检接口读不到 → 只 warn，发布结论与退出码都不变"
   log_p="$tmp/p.log"
   : > "$log_p"
   code=0
@@ -2188,7 +2225,7 @@ FAKE
     TZ=UTC date -u -d "$1 minutes ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
   }
 
-  echo "== 自检 17/27：回滚时算出「这版只活了 5 分钟」→ 单子标快速回滚、输出 [warn]"
+  echo "== 自检 17/28：回滚时算出「这版只活了 5 分钟」→ 单子标快速回滚、输出 [warn]"
   log_q="$tmp/q.log"
   : > "$log_q"
   code=0
@@ -2203,7 +2240,7 @@ FAKE
   assert_contains "单子标了快速回滚" "$tmp/ticket-q.md" "属于「快速回滚」"
   assert_contains "输出里也提醒" "$tmp/q.out" "这版从发布收尾到回滚只过了 5 分钟"
 
-  echo "== 自检 18/27：活了 3 天才撤（正常运维）→ 只记数字、不打 [warn]"
+  echo "== 自检 18/28：活了 3 天才撤（正常运维）→ 只记数字、不打 [warn]"
   log_r="$tmp/r.log"
   : > "$log_r"
   code=0
@@ -2220,7 +2257,7 @@ FAKE
     echo "   [ok] 活了三天只记数字，不标快速回滚"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 19/27：最近一次发布是别的镜像 → 写「算不出」，不拿别人的时间凑数"
+  echo "== 自检 19/28：最近一次发布是别的镜像 → 写「算不出」，不拿别人的时间凑数"
   log_s="$tmp/s.log"
   : > "$log_s"
   code=0
@@ -2239,7 +2276,7 @@ FAKE
     echo "   [ok] 对不上就不算，不制造假数字"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 20/27：发布单写不进去 → 退出码不变、正文打到输出、不许说写好了"
+  echo "== 自检 20/28：发布单写不进去 → 退出码不变、正文打到输出、不许说写好了"
   log_t="$tmp/t.log"
   : > "$log_t"
   code=0
@@ -2258,7 +2295,7 @@ FAKE
     echo "   [ok] 没写成就不报路径，只说降级到标准错误"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 21/27：单子上记清谁发的（--operator 优先，其次环境变量）"
+  echo "== 自检 21/28：单子上记清谁发的（--operator 优先，其次环境变量）"
   log_u="$tmp/u.log"
   : > "$log_u"
   code=0
@@ -2291,7 +2328,7 @@ FAKE
   assert_contains "上报也带上了人（不是只有单子有）" "$log_u" "&operator=zhang.san"
   assert_contains "只给环境变量时上报带的是它" "$log_v" "&operator=ci.bot"
 
-  echo "== 自检 22/27：回滚跨度大 → 当场 [warn]，但退出码不变"
+  echo "== 自检 22/28：回滚跨度大 → 当场 [warn]，但退出码不变"
   log_w="$tmp/w.log"
   : > "$log_w"
   code=0
@@ -2339,7 +2376,7 @@ FAKE
     "- 回滚跨度：算不出（这次回滚记录没进监控，读到的是上一次）"
   assert_eq "上报失败就不去查跨度" "$(grep -c '/release/rollback-targets' "$log_y")" "0"
 
-  echo "== 自检 23/27：发布失败时的「若回滚」——没把握就不写"
+  echo "== 自检 23/28：发布失败时的「若回滚」——没把握就不写"
   # 退过去也未必好：候选自己上次就是失败的，说「能退到 1.3.1」会让人以为退过去就没事了
   log_z1="$tmp/z1.log"
   : > "$log_z1"
@@ -2372,7 +2409,7 @@ FAKE
     fi
   done
 
-  echo "== 自检 24/27：回滚单写「undo 落点」——集群里那一版和台账候选对不对得上"
+  echo "== 自检 24/28：回滚单写「undo 落点」——集群里那一版和台账候选对不对得上"
   # A：集群上一版 = 台账最近候选 = 回滚后实读，三条线一致（正常情况）
   log_u1="$tmp/u1.log"
   : > "$log_u1"
@@ -2432,7 +2469,7 @@ FAKE
     echo "   [ok] 读不到 rs 就不写「undo 落点」"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 25/27：回滚单核对「滚回记录」——手填的 --rolled-back-to 和落点对不对得上"
+  echo "== 自检 25/28：回滚单核对「滚回记录」——手填的 --rolled-back-to 和落点对不对得上"
   # A：填的是 revision，正好等于落点
   log_v1="$tmp/v1.log"
   : > "$log_v1"
@@ -2492,7 +2529,7 @@ FAKE
     echo "   [ok] 发布单不写「滚回记录」"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 26/27：回滚没填目标就当场提一句（单子上的「未核对」得事后再翻）"
+  echo "== 自检 26/28：回滚没填目标就当场提一句（单子上的「未核对」得事后再翻）"
   # A：没填 + 上报成功 → 屏幕要提醒，且说明核对率分母不算它
   log_n1="$tmp/n1.log"
   : > "$log_n1"
@@ -2539,7 +2576,7 @@ FAKE
     echo "   [ok] 发布流程不提示回滚参数"; PASS=$((PASS + 1))
   fi
 
-  echo "== 自检 27/27：回滚单写「核对习惯」——这个服务一直填不填"
+  echo "== 自检 27/28：回滚单写「核对习惯」——这个服务一直填不填"
   # A：近 7 天撤过 5 次、3 次填了目标、上次漏填 2 天前 → 次数与「多久以前」都写上
   log_p1="$tmp/p1.log"
   : > "$log_p1"
@@ -2614,6 +2651,80 @@ FAKE
   fi
   assert_contains "别的读数照旧（读不到习惯不影响退回去的版本）" "$tmp/ticket-p4.md" \
     "- 退回去的版本：order:1.3.1 上次发布失败（发过 2 次，2 次失败）"
+
+  echo "== 自检 28/28：发布单写「近期表现」——这服务本来就不稳，还是这次才坏"
+  # A：近 7 天发了 5 次、2 次没过 → 次数与成功率都写
+  log_q1="$tmp/q1.log"
+  : > "$log_q1"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q1" FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q1.md" >"$tmp/q1.out" 2>&1 || code=$?
+  assert_eq "近期表现不影响发布结论" "$code" "0"
+  assert_contains "单子记了发了多少次、几次没过" "$tmp/ticket-q1.md" \
+    "- 近期表现：近 7 天发了 5 次，2 次没过（成功率 60%）"
+
+  # B：一次没失败 → 说「都通过了」，不写成功率
+  log_q2="$tmp/q2.log"
+  : > "$log_q2"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q2" FAKE_STATS_RELEASES=3 FAKE_STATS_FAILED=0 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q2.md" >"$tmp/q2.out" 2>&1 || code=$?
+  assert_eq "都通过也退出 0" "$code" "0"
+  assert_contains "一次没失败就说都通过了" "$tmp/ticket-q2.md" \
+    "- 近期表现：近 7 天发了 3 次，都通过了"
+
+  # C：近 7 天一次没发过（新服务）→ 不写这行，别写成「发了 0 次、成功率 0%」
+  log_q3="$tmp/q3.log"
+  : > "$log_q3"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q3" FAKE_STATS_RELEASES=0 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q3.md" >"$tmp/q3.out" 2>&1 || code=$?
+  assert_eq "没发过也退出 0" "$code" "0"
+  if grep -q "近期表现" "$tmp/ticket-q3.md"; then
+    echo "   [FAIL] 近 7 天没发过却写了近期表现"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 近 7 天没发过就不写近期表现"; PASS=$((PASS + 1))
+  fi
+
+  # D：冒烟没过时也要写（「它本来就不稳」比「这次坏了」更该先看见），退出码仍是 1
+  log_q4="$tmp/q4.log"
+  : > "$log_q4"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q4" FAKE_SMOKE_EXIT=1 \
+    FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q4.md" >"$tmp/q4.out" 2>&1 || code=$?
+  assert_eq "冒烟没过退出 1" "$code" "1"
+  assert_contains "失败单上也写近期表现" "$tmp/ticket-q4.md" \
+    "- 近期表现：近 7 天发了 5 次，2 次没过（成功率 60%）"
+  assert_contains "失败单的结论没被这行改掉" "$tmp/ticket-q4.md" "结论：冒烟没过"
+
+  # E：读不到 stats → 不写这行，发布照常成功
+  log_q5="$tmp/q5.log"
+  : > "$log_q5"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$log_q5" FAKE_STATS_CURL_EXIT=1 \
+    "$0" --application order-service --order http://127.0.0.1:1 --skip-rollout \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-q5.md" >"$tmp/q5.out" 2>&1 || code=$?
+  assert_eq "读不到近期表现也退出 0" "$code" "0"
+  if grep -q "近期表现" "$tmp/ticket-q5.md"; then
+    echo "   [FAIL] 读不到却写了近期表现"; FAIL=$((FAIL + 1))
+  else
+    echo "   [ok] 读不到就不写近期表现"; PASS=$((PASS + 1))
+  fi
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
