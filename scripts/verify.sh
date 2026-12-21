@@ -411,6 +411,12 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_release_params.py" --root "$ROOT_DIR" --selftest || return 1
+  # 读口总账：每个 `/release/*` 请求地址要么带 `$(env_param)`，要么在名单里写明为什么不筛——
+  # 光看代码分不出「这里漏了环境」和「这里有意不筛」，八件环境改造都是靠人肉回看才发现的。
+  if ! python3 "$ROOT_DIR/scripts/check_release_reads.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_release_reads.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_alertmanager() {
