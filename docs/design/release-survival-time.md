@@ -16,8 +16,10 @@
 一个已有的只读接口：
 
 ```
-GET $ALERT_URL/release/history?application=<application>&kind=release&limit=1
+GET $ALERT_URL/release/history?application=<application>&kind=release&limit=1&environment=<kubectl context>
 ```
+
+`environment` 那一段见下面「按环境看」；读不到 context 时整段不拼。
 
 取最近一条 `kind=release` 的 `finishedAt` 与 `imageTag`（`ReleaseHistoryItem`）。
 「被撤的那版」就是**最近一次发布**——回滚撤掉的必然是它，这是 `rollout undo` 的定义。
@@ -33,7 +35,8 @@ GET $ALERT_URL/release/history?application=<application>&kind=release&limit=1
 | --- | --- |
 | 没配 `--alert-url` | 算不出（没配 `--alert-url`） |
 | 读不到 / 返回非 0 | 算不出（读不到 `/release/history`） |
-| `data` 是空的 | 算不出（监控里没有发布记录） |
+| `data` 是空的、且没按环境筛 | 算不出（监控里没有发布记录） |
+| `data` 是空的、但按环境筛过 | 算不出（`<context>` 上没有发布记录） |
 | 那条记录没存 `imageTag`（老版本发的） | 算不出（最近一次发布没记镜像） |
 | `imageTag` 与 deployment 当前镜像不同 | 算不出（最近一次发布是 `<那个 tag>`，不是这一版） |
 
@@ -60,6 +63,26 @@ GET $ALERT_URL/release/history?application=<application>&kind=release&limit=1
 旁路动作：任何失败只 `[warn]`，**不改回滚结论**，也不影响退出码。回滚成功但算不出存活时长，
 回滚单结论仍然是「回滚完成」。
 
+## 按环境看
+
+同一服务 staging 与 prod 各一套时，这两个集群各有一套发布记录，而「被撤的那版」是**当前 context 里**
+`deployment` 跑的那个镜像——拿另一个集群的发布时间算它活了多久，是错的：
+
+- 两个集群发的是**同一个 tag**：数字看着完全合理，实际差出几小时。staging 五分钟前刚发、prod 三天前发过
+  同一个 tag，staging 回滚时读到 prod 那条，算出「活了 3 天」，`AthenaReleaseRolledBackFast` 直接被抹掉。
+- 两个集群发的不是同一个 tag：镜像比对那一支会拦住（写「算不出」），但那是碰巧被拦住，不是这条读口本身对。
+
+所以 `history` 这次读也拼 `env_param`：读得到 context 就只看这个集群；读不到（`未知`）就不拼——
+拼了会永远读到 0 条，单子会写「没有发布记录」，比混着算更误导。
+
+空结果因此分两句：**按环境筛过**写「`<context>` 上没有发布记录」（可能只是这台机器第一次用它，
+去 `/release/history` 里能看到别的集群的记录），**没按环境筛**才写「监控里没有发布记录」（那才是上报可能断了）。
+
+服务端 `/release/stats` 的回滚存活（`countRollbackGaps`）不走这条口径：那边是窗口内的聚合，
+配对的是「上一次发布」这条记录本身，跨集群配对仍有意义（那版活了多久，与从哪个集群撤回无关），
+而且老记录的 `environment` 是 `NULL`，加等值条件会让存活时长整片丢。两处的差别是有意的，见
+[按环境看统计](release-stats-environment.md)。
+
 ## 测试
 
 `--self-check` 从 16 种剧本加三种（17~19），桩 curl 按 URL 分发 `/release/history`：
@@ -67,6 +90,9 @@ GET $ALERT_URL/release/history?application=<application>&kind=release&limit=1
 1. 5 分钟前发的同一镜像 → 回滚单含「存活时长：5 分钟…属于「快速回滚」」，输出含 `[warn] 这版从发布收尾到回滚只过了`；
 2. 3 天前发的同一镜像 → 单子含「存活时长：3 天」，**不出现** `[warn]`；
 3. 最近一次发布是别的镜像 → 单子含「算不出（最近一次发布是 `registry/athena/other:9.9.9`，不是这一版）」，退出码仍 0。
+
+按环境读的一组（剧本 42 种里的第 42 种）：见 `TESTING.md` 的 `/存活时长按环境读` 一段——
+带上 `&environment=` 时读到的是本集群那条、筛完为空时说「这个环境没有」、读不到 context 时退回老说法。
 
 有效性实测：把 `imageTag` 比较那一支删掉（不匹配也照算）→ 剧本 3 红，单子里出现一个假的存活时长；
 把 `TZ=UTC` 去掉 → 剧本 2 的「3 天」变成「2 天 16 小时」（本机 UTC+8 的 8 小时偏差），断言红。

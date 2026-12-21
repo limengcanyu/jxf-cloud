@@ -691,7 +691,11 @@ curl -s -X POST -H 'Content-Type: application/json' \
   另外 `release.sh` 每次发版收尾都会自己查一遍这 7 天（`hint_fast_rollback`）：再发一版时就地能看到
   `[warn] 近 7 天有 N 次回滚，撤掉的那版活不到 30 分钟`，不必等告警。
   撤的那一版具体活了多久，就在回滚单的「存活时长」一行（`release.sh --rollback` 自己算：
-  拿最近一条发布记录的收尾时间，镜像对得上才算，对不上写「算不出（原因）」）。
+  拿本环境最近一条发布记录的收尾时间，镜像对得上才算，对不上写「算不出（原因）」）。
+  这条读口带 `&environment=<kubectl context>`：两个集群发过同一个 tag 时，混着读会拿另一个集群的
+  发布时间凑数（差出几小时、`AthenaReleaseRolledBackFast` 就哑了）；筛完为空时单子写
+  「算不出（`<context>` 上没有发布记录）」，看到这句先去 `GET /release/history?...` 确认这台机器是不是
+  第一次用它，而不是怀疑上报断了（见 [这版活了多久](design/release-survival-time.md)）。
 - **先分叉**：这条告警回的是「撤得快」，要不要按「检查漏项」处理，取决于这次回滚**跳了几个版本**
   （`GET /release/rollback-targets?application=<service>&days=7` 的 `maxHops`）。两个数交叉看：
   1. `maxHops=1`、撤前活不到 30 分钟——最典型的一种：刚上线就发现不对，退一版就好。问题在发布检查

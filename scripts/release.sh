@@ -664,6 +664,15 @@ url_encode() {
     || printf '%s' "$1"
 }
 
+# 单子上要写「哪个环境」时用它：env_param 是 URL 形态（&environment=..），这个还原始值。
+# 读不到 context（未知）就空——那时单子上不写环境、读口也不加条件，两边保持一致。
+env_name() {
+  prepare_labels
+  if [ -n "$KUBE_CONTEXT" ] && [ "$KUBE_CONTEXT" != "未知" ]; then
+    printf '%s' "$KUBE_CONTEXT"
+  fi
+}
+
 # 读口也要按环境筛：单子上「近 7 天发了 5 次」与 /release/stats 面板必须是同一个数，
 # 否则一个含 staging、一个不含，人只会怀疑哪一个在骗他。读不到 context（未知）就不加条件——
 # 加了会永远读到 0 条，比混着算更误导。
@@ -1223,7 +1232,9 @@ hint_rollback_span() {
 measure_survival() {
   SURVIVAL_STATE="算不出（没配 --alert-url）"
   [ -n "$ALERT_URL" ] || return 0
-  local url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1"
+  # 按环境读：被撤的那版是「这个集群的 deployment 现在跑的这版」，拿另一个集群的发布时间算它活多久
+  # 是错的——两个集群发同一个 tag 时数字看着合理、其实差了几小时，快速回滚结论直接被抹掉。
+  local url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1$(env_param)"
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "   [dry-run] $CURL -sS --max-time 5 $url"
     SURVIVAL_STATE="算不出（dry-run 没查）"
@@ -1245,8 +1256,16 @@ measure_survival() {
   finished="$(printf '%s' "$out" | sed -n 's/.*"finishedAt":"\([^"]*\)".*/\1/p' | head -1)"
   image="$(printf '%s' "$out" | sed -n 's/.*"imageTag":"\([^"]*\)".*/\1/p' | head -1)"
   if [ -z "$finished" ]; then
-    SURVIVAL_STATE="算不出（监控里没有发布记录）"
-    echo "   [warn] 存活时长算不出：监控里没有 ${APPLICATION} 的发布记录（第一次用这套脚本发的？）" >&2
+    # 按环境筛过之后再空，可能是「这个集群没发过」而不是「这条线从没发过」，两种分开说
+    local envn
+    envn="$(env_name)"
+    if [ -n "$envn" ]; then
+      SURVIVAL_STATE="算不出（${envn} 上没有发布记录）"
+      echo "   [warn] 存活时长算不出：${envn} 上没有 ${APPLICATION} 的发布记录（这台机器第一次用它？）" >&2
+    else
+      SURVIVAL_STATE="算不出（监控里没有发布记录）"
+      echo "   [warn] 存活时长算不出：监控里没有 ${APPLICATION} 的发布记录（第一次用这套脚本发的？）" >&2
+    fi
     return 0
   fi
   if [ -z "$image" ]; then
@@ -2030,6 +2049,12 @@ case "$*" in
       done
       echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[${_rh_rows}]}"
       exit "${FAKE_ROLLBACK_HISTORY_CURL_EXIT:-0}"
+    fi
+    # FAKE_HISTORY_EMPTY=1 演「按环境筛完一条都没有」：回滚单要写「这个环境上没有发布记录」，
+    # 而不是「监控里没有」——后者会让人以为上报断了，去翻 alert-service。
+    if [ -n "${FAKE_HISTORY_EMPTY-}" ]; then
+      echo '{"code":"0","message":"ok","data":[]}'
+      exit 0
     fi
     # FAKE_RELEASE_FINISHED=23d 演「上次发布在 23 天前」：写死日期过几天就成了别的天数
     fin="${FAKE_RELEASE_FINISHED-}"
@@ -3854,6 +3879,40 @@ FAKE
     --report-dir "$tmp/reports-env41" >"$tmp/env-tgt2.out" 2>&1 || code=$?
   assert_eq "读不到 context 也退出 0" "$code" "0"
   assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-tgt2.log")" "0"
+
+  echo "== 自检 42/42：存活时长也按环境读（别拿另一个集群的发布时间凑数）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-sur1.log" FAKE_STATS_RELEASES=3 \
+    FAKE_RELEASE_FINISHED="$(iso_ago 5)" \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$tmp/reports-env42" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env42.md" >"$tmp/env-sur1.out" 2>&1 || code=$?
+  assert_eq "存活时长按环境剧本退出 0" "$code" "0"
+  assert_eq "存活时长按环境读（最近一条发布）" \
+    "$(grep -c 'release/history?application=order-service&kind=release&limit=1&environment=athena-prod' "$tmp/env-sur1.log")" "1"
+  assert_contains "本地这条发布照旧算得出" "$tmp/ticket-env42.md" "- 存活时长：5 分钟（发布收尾"
+  # 按环境筛过是空的：说的是「这个环境没发过」，不是「监控里什么都没有」——后者会让人去查上报
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-sur2.log" FAKE_STATS_RELEASES=3 FAKE_HISTORY_EMPTY=1 \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$tmp/reports-env42" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env42b.md" >"$tmp/env-sur2.out" 2>&1 || code=$?
+  assert_eq "环境里没记录也退出 0" "$code" "0"
+  assert_contains "说的是这个环境没有" "$tmp/ticket-env42b.md" \
+    "- 存活时长：算不出（athena-prod 上没有发布记录）"
+  # 读不到 context 就不加条件：那时说的话也不该把「未知」当环境名写进单子
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/env-sur3.log" FAKE_CONTEXT="" FAKE_STATS_RELEASES=3 \
+    FAKE_HISTORY_EMPTY=1 \
+    "$0" --application order-service --rollback --for 30m --skip-check \
+    --report-dir "$tmp/reports-env42" --alert-url http://127.0.0.1:18085 \
+    --ticket "$tmp/ticket-env42c.md" >"$tmp/env-sur3.out" 2>&1 || code=$?
+  assert_eq "读不到 context 也退出 0" "$code" "0"
+  assert_eq "读不到 context 就不加环境条件" "$(grep -c '&environment=' "$tmp/env-sur3.log")" "0"
+  assert_contains "退回老说法" "$tmp/ticket-env42c.md" "- 存活时长：算不出（监控里没有发布记录）"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
