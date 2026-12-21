@@ -53,6 +53,11 @@ CREATE TABLE IF NOT EXISTS release_record (
   trigger_note VARCHAR(200) NULL COMMENT '这次是怎么发起的（CI pipeline / cron / 一条命令），可空',
   received_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间',
   KEY idx_release_app_finished (application, finished_at DESC),
-  KEY idx_release_finished (finished_at DESC)
+  KEY idx_release_finished (finished_at DESC),
+  -- 按镜像查记录：「横跳史」(?kind=rollback&image=，故意不带 application) 与 ?image=
+  -- 都是 image_tag 精确匹配；已有两个索引都不以它打头，没这条就是全表扫。
+  -- 顺序不能反：?image= 允许不给 kind，以 kind 打头的索引在那条上用不上。
+  -- 已有库不会因为改了这里就自动加索引，按 docs/design/release-image-index.md 第 4 节手工 ALTER 一次。
+  KEY idx_release_image (image_tag, kind)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '发布冒烟记录';
 

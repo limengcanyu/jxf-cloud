@@ -28,7 +28,11 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.sql.Timestamp;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -1455,6 +1459,76 @@ class ReleaseReportIntegrationTest {
                  "assertions":{"passed":%d,"failed":%d},"ok":%s,
                  "targets":{"order":"http://127.0.0.1:8011"},"results":[]}"""
                 .formatted(at(3, 11, 59), finishedAt, requestNo, orderId, passed, failed, ok);
+    }
+
+    // ---- 按镜像查记录的索引 ----
+
+    @Test
+    @DisplayName("按镜像查记录：索引在，列顺序是 image_tag, kind")
+    void imageIndexExists() {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT COLUMN_NAME FROM information_schema.STATISTICS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'release_record'"
+                        + " AND INDEX_NAME = 'idx_release_image' ORDER BY SEQ_IN_INDEX");
+        List<String> columns = rows.stream().map(row -> String.valueOf(row.get("COLUMN_NAME"))).toList();
+        assertEquals(List.of("image_tag", "kind"), columns,
+                "idx_release_image 必须是 (image_tag, kind)：顺序反了「只给镜像」那条就用不上");
+    }
+
+    /**
+     * 横跳史（{@code ?kind=rollback&image=…}，故意不带 application）与「只给镜像」两条读口都要走索引。
+     * <p>
+     * 先造够数据：只有几行时 MySQL 会判全表扫更便宜（{@code type=ALL, key=NULL}），
+     * 那种断言是给自己找假红。比例按真实情况来——回滚远少于发布。
+     */
+    @Test
+    @DisplayName("按镜像查记录走索引：横跳史与 ?image= 都不是全表扫")
+    void imageLookupUsesIndex() {
+        seedImages(2_000, 100);
+
+        Map<String, Object> rollback = jdbcTemplate.queryForMap(
+                "EXPLAIN SELECT id, finished_at FROM release_record WHERE kind = ? AND image_tag = ?"
+                        + " ORDER BY finished_at DESC, id DESC LIMIT 5", "rollback", ROLLBACK_IMAGE);
+        assertEquals("idx_release_image", rollback.get("key"), "横跳史应走 idx_release_image：" + rollback);
+        assertEquals("ref", rollback.get("type"), "横跳史应是等值查找而不是全表扫：" + rollback);
+
+        Map<String, Object> byImage = jdbcTemplate.queryForMap(
+                "EXPLAIN SELECT id, finished_at FROM release_record WHERE image_tag = ?"
+                        + " ORDER BY finished_at DESC, id DESC LIMIT 2", RELEASE_IMAGE_PREFIX + "42");
+        assertEquals("idx_release_image", byImage.get("key"), "?image= 应走 idx_release_image：" + byImage);
+        assertEquals("ref", byImage.get("type"), "?image= 应是等值查找而不是全表扫：" + byImage);
+    }
+
+    private static final String RELEASE_IMAGE_PREFIX = "registry/athena/order:release-";
+
+    private static final String ROLLBACK_IMAGE = "registry/athena/order:rollback-7";
+
+    /**
+     * 造一批发布与回滚记录，每个镜像各不相同（按镜像查只该命中一行，索引才有吸引力）。
+     * <p>
+     * 规模刻意压到两千行：MySQL 认的是「等值命中一行」这件事，不是「表很大」——三千行时它已经会选索引。
+     * 第一版造了两万行，一次 batchUpdate 把容器顶死（本机 Docker 只有 16 GB、常驻二十多个容器），
+     * 后面十五条用例连带报 {@code CannotGetJdbcConnection}，看着像功能坏了。
+     * 分块提交也是为同一个理由：一次两万行的多值 INSERT 会把容器内存打成峰值。
+     */
+    private void seedImages(int releases, int rollbacks) {
+        String sql = "INSERT INTO release_record"
+                + " (application, kind, finished_at, smoke_ok, passed, failed, image_tag, revision, environment)"
+                + " VALUES (?, ?, ?, ?, 3, 0, ?, ?, 'athena-prod')";
+        List<Object[]> args = new ArrayList<>(releases + rollbacks);
+        long now = System.currentTimeMillis();
+        for (int i = 0; i < releases; i++) {
+            args.add(new Object[]{"order-service", "release", new Timestamp(now - i * 60_000L), 1,
+                    RELEASE_IMAGE_PREFIX + i, String.valueOf(1000 + i)});
+        }
+        for (int i = 0; i < rollbacks; i++) {
+            args.add(new Object[]{"order-service", "rollback", new Timestamp(now - i * 7 * 60_000L), 0,
+                    "registry/athena/order:rollback-" + i, String.valueOf(900 + i)});
+        }
+        int chunk = 200;
+        for (int from = 0; from < args.size(); from += chunk) {
+            jdbcTemplate.batchUpdate(sql, args.subList(from, Math.min(from + chunk, args.size())));
+        }
     }
 
     // ---- schema ----
