@@ -16,7 +16,10 @@
 #       [--rolled-back-to 41] [--alert-url http://127.0.0.1:8085] [--operator zhang.san] \
 #       [--trigger cron] \
 #       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check] [--force]
-#   ./scripts/release.sh --self-check        # 用假实现把二十一种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --application order-service --status --alert-url http://127.0.0.1:8085
+#                                            # 只读体检：最近一次发布 / 近 7 天 / 台账 / 回滚核对，
+#                                            # 不发布、不建静默、不上报、不写单子（给值班半夜看状态用）
+#   ./scripts/release.sh --self-check        # 用假实现把四十几种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -150,6 +153,10 @@ PREV_IMAGE=""
 # 回滚单的「滚回记录」：--rolled-back-to 填的和集群落点对不对得上（上报已发出，只提示不改）
 ROLLBACK_MATCH_STATE=""
 ROLLBACK=0
+# --status：只读体检。和 --rollback 一样是「另一件事」，不参与发布流程
+STATUS=0
+# 体检读到的最近一版镜像（台账那行要拿它去 /release/versions 精确匹配）
+STATUS_IMAGE=""
 ROLLED_BACK_TO=""
 TICKET=""
 TICKET_TITLE="发布单"
@@ -193,6 +200,7 @@ while [ $# -gt 0 ]; do
     --operator) OPERATOR="${2:?--operator 需要一个名字}"; shift 2 ;;
     --trigger) TRIGGER="${2:?--trigger 需要一句说明（谁/什么发起的）}"; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
+    --status) STATUS=1; shift ;;
     --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-check) SKIP_CHECK=1; shift ;;
@@ -1096,11 +1104,14 @@ read_check_habit() {
   HABIT_STATE=""
   [ -n "$ALERT_URL" ] || return 0
   [ "$DRY_RUN" -eq 0 ] || return 0
-  # 这次没进监控就别写这行：读出来的是旧账（不含本次），摆在回滚单上会被当成「账上已经算进去了」
-  case "$UPLOAD_STATE" in
-    *'进监控'*) ;;
-    *) return 0 ;;
-  esac
+  # 这次没进监控就别写这行：读出来的是旧账（不含本次），摆在回滚单上会被当成「账上已经算进去了」。
+  # --status 传 force 跳过这条：体检读的就是历史，没有「本次」这回事。
+  if [ "${1:-}" != "force" ]; then
+    case "$UPLOAD_STATE" in
+      *'进监控'*) ;;
+      *) return 0 ;;
+    esac
+  fi
   local url out row total filled missed last
   url="$ALERT_URL/release/rollback-targets?application=$(url_encode "$APPLICATION")&days=7$(env_param)"
   out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
@@ -1674,6 +1685,113 @@ upload_rollback() {
   esac
 }
 
+# ===== 只读体检（--status）=====
+# 这些数平时只躺在「发布完的那张单子」和面板上：值班半夜想知道「这服务现在什么状态」，
+# 得先找到最近一张单子、或登进面板挑时间窗。--status 把四个读口聚成五秒能看完的一段话。
+# 只读：不发布、不建静默、不上报、不写单子；读不到就写「算不出」，不拿别的数凑。
+
+# 最近一次发布：镜像 + revision + 成没成 + 多久以前。一个读口，四个字段。
+status_last_release() {
+  STATUS_IMAGE=""
+  STATUS_TEXT=""
+  local url out image revision finished ok_text ago parts
+  url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1$(env_param)"
+  if ! out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)"; then
+    STATUS_TEXT="算不出（读不到 /release/history）"
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) STATUS_TEXT="算不出（alert-service 返回异常）"; return 0 ;;
+  esac
+  image="$(printf '%s' "$out" | sed -n 's/.*"imageTag":"\([^"]*\)".*/\1/p' | head -1)"
+  if [ -z "$image" ]; then
+    STATUS_TEXT="还没发过（监控里没有发布记录）"
+    return 0
+  fi
+  # 台账用完整镜像精确匹配，所以留着原值；给人看的只取 tag
+  STATUS_IMAGE="$image"
+  parts="${image##*/}"
+  revision="$(printf '%s' "$out" | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$revision" ] && parts="${parts}（revision ${revision}）"
+  # 没有 ok 字段就是没有：「没记成败」不能当成「成功」
+  case "$out" in
+    *'"ok":true'*) ok_text="成功" ;;
+    *'"ok":false'*) ok_text="失败" ;;
+    *) ok_text="" ;;
+  esac
+  [ -n "$ok_text" ] && parts="${parts}${ok_text}"
+  finished="$(printf '%s' "$out" | sed -n 's/.*"finishedAt":"\([^"]*\)".*/\1/p' | head -1)"
+  ago="$(human_age "$finished")"
+  [ -n "$ago" ] && parts="${parts}，${ago}"
+  STATUS_TEXT="$parts"
+}
+
+# 「多久以前」：只到分钟/小时/天三档。算不出就空着，不写「刚刚」冒充新鲜。
+human_age() {
+  local finished="$1" epoch now minutes
+  [ -n "$finished" ] || return 0
+  epoch="$(iso_to_epoch "$finished")"
+  [ -n "$epoch" ] || return 0
+  now="$(date -u +%s)"
+  minutes=$(((now - epoch) / 60))
+  # 时钟偏了（记录在未来）也按「刚刚」说，不输出负数
+  if [ "$minutes" -lt 1 ]; then
+    printf '%s' "刚刚"
+  elif [ "$minutes" -lt 60 ]; then
+    printf '%s' "${minutes} 分钟前"
+  elif [ "$minutes" -lt 1440 ]; then
+    printf '%s' "$((minutes / 60)) 小时前"
+  else
+    printf '%s' "$((minutes / 1440)) 天前"
+  fi
+}
+
+# 台账那行：这一版发过几次、成没成、还能再退几个。走的是回滚单同一个入口 versions_hit，
+# 免得「体检说还能退 2 个、回滚单说 3 个」。
+status_ledger() {
+  local row part earlier
+  if [ -z "$STATUS_IMAGE" ]; then
+    printf '%s' "没读到最近一版，台账无从查"
+    return 0
+  fi
+  versions_hit "$STATUS_IMAGE"
+  if [ -z "$HIT" ]; then
+    printf '%s' "查不到（${PROBE_ERROR:-监控里没有这一版的发布记录}）"
+    return 0
+  fi
+  part="$(printf '%s' "$HIT" | cut -d'|' -f1)"
+  earlier="$(printf '%s' "$HIT" | cut -d'|' -f2)"
+  case "$earlier" in
+    ''|*[!0-9]*) printf '%s' "$part"; return 0 ;;
+  esac
+  if [ "$earlier" -eq 0 ]; then
+    printf '%s' "${part}；已经是最早的一版，再退 undo 会失败"
+  else
+    printf '%s' "${part}；还能再退 ${earlier} 个版本"
+  fi
+}
+
+run_status() {
+  local env_label
+  [ -n "$ALERT_URL" ] || die_usage "--status 需要 --alert-url（或环境变量 ALERT_SERVICE_URL）"
+  # 体检本来就是只读，--dry-run 对它没有意义；不清掉的话 versions_hit 的 dry-run 分支
+  # 只打印 URL、台账那行会变成「查不到（dry-run）」——少一行读数，还不如照常读。
+  DRY_RUN=0
+  env_label="$(env_name)"
+  [ -n "$env_label" ] || env_label="未知"
+  echo "== 状态：${APPLICATION}（ns=${NAMESPACE}）"
+  echo "   - 环境：${env_label}"
+  status_last_release
+  echo "   - 最近一次发布：${STATUS_TEXT}"
+  read_recent_stats
+  echo "   - 近 7 天：${RECENT_STATE:-算不出（读不到 /release/stats）}"
+  echo "   - 台账（30 天）：$(status_ledger)"
+  read_check_habit force
+  echo "   - 回滚核对：${HABIT_STATE:-近 7 天没撤过（或读不到 /release/rollback-targets）}"
+  echo "   （只读：没发布、没建静默、没上报、没写单子）"
+}
+
 # 回滚收尾：rollout undo → 等就绪 → 撤静默。给告警 AthenaReleaseRollbackOverdue 一条能直接粘的命令。
 run_rollback() {
   if [ -z "$DEPLOY" ]; then
@@ -2070,6 +2188,8 @@ case "$*" in
     fin="${FAKE_RELEASE_FINISHED-}"
     case "$fin" in
       *d) fin="$(TZ=UTC date -u -v-"${fin%d}"d +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || TZ=UTC date -u -d "${fin%d} days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" ;;
+      # Nh 演「几小时前」（--status 的「3 小时前」）：同样现算，不写死日期
+      *h) fin="$(TZ=UTC date -u -v-"${fin%h}"H +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || TZ=UTC date -u -d "${fin%h} hours ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" ;;
     esac
     # 回滚单的「存活时长」：最近一条发布记录。默认给「5 分钟前、同镜像」以外的中性值——
     # 用 FAKE_RELEASE_FINISHED 直接给 ISO 时间，FAKE_RELEASE_IMAGE 给镜像 tag。
@@ -2078,7 +2198,7 @@ case "$*" in
     if [ -n "${FAKE_HISTORY_GAP-}" ]; then
       echo '{"code":"0","message":"ok","data":[{"id":42,"application":"order-service","kind":"release","finishedAt":"2026-12-19T12:00:00Z","ok":true,"imageTag":"registry/athena/order:1.4.0","revision":"42"},{"id":9,"application":"order-service","kind":"release","finishedAt":"2026-12-19T10:20:00Z","ok":true,"imageTag":"registry/athena/order:1.3.1","revision":"41"},{"id":8,"application":"order-service","kind":"release","finishedAt":"2026-12-19T09:05:00Z","ok":false,"imageTag":"registry/athena/order:1.3.0","revision":"40"}]}' 
     else
-      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${fin}\",\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\"}]}"
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${fin}\",\"ok\":true,\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\",\"revision\":\"42\"}]}"
     fi
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
@@ -4003,10 +4123,72 @@ FAKE
   assert_eq "横跳史故意不带环境条件" \
     "$(grep -c 'kind=rollback&image=registry%2Fathena%2Forder%3A1.3.1&limit=5&environment=' "$tmp/hist-cand.log")" "0"
 
+  echo "== 自检 46/46：只读体检 --status（不发布、不静默、不写单）"
+  # A：四个读口都通 → 五行话说清「现在什么状态」
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/status.log" \
+    FAKE_RELEASE_FINISHED=3h FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 FAKE_STATS_ROLLBACKS=1 \
+    FAKE_VERSIONS_OK=1 FAKE_VERSIONS_EARLIER=2 \
+    FAKE_TARGET_ROLLBACKS=5 FAKE_TARGET_CHECKED=3 FAKE_TARGET_UNFILLED=2 FAKE_TARGET_LAST_UNFILLED=2d \
+    "$0" --application order-service --status --alert-url http://127.0.0.1:18085 \
+    >"$tmp/status.out" 2>&1 || code=$?
+  assert_eq "体检退出 0" "$code" "0"
+  assert_contains "最近一版：镜像 + revision + 成败 + 多久以前" "$tmp/status.out" \
+    "- 最近一次发布：order:1.4.0（revision 42）成功，3 小时前"
+  assert_contains "近 7 天与单子同一口径" "$tmp/status.out" \
+    "- 近 7 天：近 7 天发了 5 次，2 次没过（成功率 60%），撤过 1 次"
+  assert_contains "台账走回滚单同一个入口" "$tmp/status.out" \
+    "- 台账（30 天）：order:1.4.0 上次发布成功（发过 3 次，1 次失败）；还能再退 2 个版本"
+  assert_contains "回滚核对读的是历史，不被「本次没进监控」挡掉" "$tmp/status.out" \
+    "- 回滚核对：近 7 天撤过 5 次，3 次填了目标（上次漏填 2 天前）"
+  assert_eq "体检不建静默、不冒烟" "$(grep -c -E 'silence|smoke' "$tmp/status.log")" "0"
+  assert_eq "四个读口都按环境筛" "$(grep -c '&environment=athena-prod' "$tmp/status.log")" "4"
+  # B：没配 --alert-url 直接说清缺什么，一次都不请求
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/status-none.log" \
+    "$0" --application order-service --status >"$tmp/status-none.out" 2>&1 || code=$?
+  assert_eq "体检缺 --alert-url 退出 2" "$code" "2"
+  assert_contains "说清缺什么" "$tmp/status-none.out" "--status 需要 --alert-url"
+  # C：四个读口全读不到 → 每行都写「算不出」，退出码仍是 0（看状态失败不该像出错）
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/status-fail.log" \
+    FAKE_HISTORY_CURL_EXIT=1 FAKE_STATS_CURL_EXIT=1 FAKE_TARGET_CURL_EXIT=1 \
+    "$0" --application order-service --status --alert-url http://127.0.0.1:18085 \
+    >"$tmp/status-fail.out" 2>&1 || code=$?
+  assert_eq "读不到也退出 0" "$code" "0"
+  assert_contains "最近一版算不出" "$tmp/status-fail.out" "- 最近一次发布：算不出（读不到 /release/history）"
+  assert_contains "近 7 天算不出" "$tmp/status-fail.out" "- 近 7 天：算不出（读不到 /release/stats）"
+  assert_contains "台账不拿别的版本凑" "$tmp/status-fail.out" "- 台账（30 天）：没读到最近一版，台账无从查"
+  assert_contains "回滚核对不编数" "$tmp/status-fail.out" \
+    "- 回滚核对：近 7 天没撤过（或读不到 /release/rollback-targets）"
+  # D：体检和回滚是两件事，同时给就是用法错误（别让人以为「顺手撤一下」）
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/status-both.log" \
+    "$0" --application order-service --status --rollback --alert-url http://127.0.0.1:18085 \
+    >"$tmp/status-both.out" 2>&1 || code=$?
+  assert_eq "--status 与 --rollback 同时给退出 2" "$code" "2"
+  assert_contains "说清这两件事不能一起做" "$tmp/status-both.out" "不能和 --rollback 一起用"
+  # E：--dry-run 对体检没有意义（它本来就只读），照常读——否则台账那行只剩「查不到（dry-run）」
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/status-dry.log" \
+    FAKE_VERSIONS_OK=1 FAKE_VERSIONS_EARLIER=2 \
+    "$0" --application order-service --status --dry-run --alert-url http://127.0.0.1:18085 \
+    >"$tmp/status-dry.out" 2>&1 || code=$?
+  assert_eq "体检 + --dry-run 也退出 0" "$code" "0"
+  assert_contains "--dry-run 下台账照样读出来" "$tmp/status-dry.out" \
+    "- 台账（30 天）：order:1.4.0 上次发布成功"
+
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
   [ "$FAIL" -eq 0 ]
 }
+
+if [ "$STATUS" -eq 1 ]; then
+  [ -n "$APPLICATION" ] || die_usage "--status 需要 --application"
+  [ "$ROLLBACK" -eq 1 ] && die_usage "--status 只做只读体检，不能和 --rollback 一起用"
+  run_status
+  exit $?
+fi
 
 if [ "$ROLLBACK" -eq 1 ]; then
   [ -n "$APPLICATION" ] || die_usage "--rollback 需要 --application"

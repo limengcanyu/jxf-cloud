@@ -328,6 +328,26 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 重投指定消息用 `?messageIds=id1,id2`（与 `replayAllDead` 二选一，同时给会 400）；
 `limit` 可选，默认取 `athena.reliable-message.admin.replay-limit`，上限 200。
 
+### 6.2 动手前先看一眼状态（发布 / 回滚）
+
+```bash
+./scripts/release.sh --application order-service --status --alert-url "$ALERT_SERVICE_URL"
+```
+
+只读，五行：环境、最近一次发布、近 7 天、台账、回滚核对。设计见
+[值班先看状态](design/release-status-command.md)。
+
+怎么用它决定下一步：
+
+- 「最近一次发布」是失败 → 先看那条记录（`/release/record?id=…`），别在当前状态上叠新版本。
+- 「近 7 天」里撤过、没过偏多 → 这次发布先按 [快速回滚提醒](design/release-fast-rollback-hint.md)
+  的思路准备好回滚命令，而不是等到冒烟失败再找。
+- 「台账」说已经是最早的一版 → 这次出事没有退路，只能前滚发修复版。
+- 「回滚核对」里上次漏填 → 这次回滚记得带 `--rolled-back-to`（核对率算的是填了的单子）。
+
+读不到的那行会写「算不出（读不到 …）」并仍然退出 0——这不是故障，是监控没答上来；
+该修的是 alert-service 或网络，不是重试这条命令。
+
 ## 7. 明确不要做的事
 
 - 不要手工 `DELETE` 幂等表（`order_request`、`stock_deduct`）——删键等于放弃去重。
