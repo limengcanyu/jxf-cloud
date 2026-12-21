@@ -1499,6 +1499,31 @@ class ReleaseReportIntegrationTest {
         assertEquals("ref", byImage.get("type"), "?image= 应是等值查找而不是全表扫：" + byImage);
     }
 
+    /**
+     * 启动期索引体检在真库上的三种结论。
+     * <p>
+     * {@code DROP INDEX} 之后**必须补回来**：{@code @BeforeEach} 只 {@code DELETE} 行、不重建表，
+     * 一条用例把索引 drop 掉，后面四十几条都会受影响——而且是「变慢」这种看不出来的影响。
+     */
+    @Test
+    @DisplayName("启动时的索引体检：真库在位 OK，drop 之后 MISSING，补回来又 OK")
+    void schemaCheckSeesRealIndex() {
+        assertEquals(ReleaseSchemaCheck.State.OK, new ReleaseSchemaCheck(jdbcTemplate).state(),
+                "按 docs/sql/alert.sql 建出来的表应该带着 idx_release_image");
+
+        jdbcTemplate.execute("DROP INDEX idx_release_image ON release_record");
+        try {
+            ReleaseSchemaCheck missing = new ReleaseSchemaCheck(jdbcTemplate);
+            assertEquals(ReleaseSchemaCheck.State.MISSING, missing.state(), "drop 之后必须报缺");
+            assertTrue(missing.columns().isEmpty(), "drop 之后读不到列：" + missing.columns());
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind)");
+        }
+
+        assertEquals(ReleaseSchemaCheck.State.OK, new ReleaseSchemaCheck(jdbcTemplate).state(),
+                "补回索引后应当回到 OK");
+    }
+
     private static final String RELEASE_IMAGE_PREFIX = "registry/athena/order:release-";
 
     private static final String ROLLBACK_IMAGE = "registry/athena/order:rollback-7";
