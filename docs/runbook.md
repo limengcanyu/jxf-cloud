@@ -334,7 +334,7 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 ./scripts/release.sh --application order-service --status --alert-url "$ALERT_SERVICE_URL"
 ```
 
-只读，五行：环境、最近一次发布、近 7 天、台账、回滚核对。设计见
+只读，六行：环境、最近一次发布、近 7 天、台账、回滚核对、结构体检。设计见
 [值班先看状态](design/release-status-command.md)。
 
 怎么用它决定下一步：
@@ -344,6 +344,8 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
   的思路准备好回滚命令，而不是等到冒烟失败再找。
 - 「台账」说已经是最早的一版 → 这次出事没有退路，只能前滚发修复版。
 - 「回滚核对」里上次漏填 → 这次回滚记得带 `--rolled-back-to`（核对率算的是填了的单子）。
+- 「结构体检」说缺 `idx_release_image` → 把那一行里的 `ALTER` 直接跑一次（不重启就会变 OK）；
+  这条读完不刷新也没关系，服务端每次调用都现查。
 
 读不到的那行会写「算不出（读不到 …）」并仍然退出 0——这不是故障，是监控没答上来；
 该修的是 alert-service 或网络，不是重试这条命令。

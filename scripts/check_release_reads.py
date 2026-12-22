@@ -41,6 +41,9 @@ ALLOW = [
      "另一个集群退回来过同样是证据（见 release-rollback-option-history.md 第 6 节）"),
     ("release/retention?",
      "容量视图：问的是「这张表攒了多少、能删多少」，与哪个集群无关（见 release-retention.md）"),
+    ("release/schema",
+     "结构体检：索引结构是库级事实（一个库一份表结构），与 kubectl context 无关，"
+     "按环境筛只会筛出「同一张表在两个集群里结构不同」的假差异（见 release-schema-endpoint.md 第 3 节）"),
 ]
 
 

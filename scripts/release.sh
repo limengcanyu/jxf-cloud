@@ -1772,6 +1772,36 @@ status_ledger() {
   fi
 }
 
+# 结构体检：按镜像查记录那条索引在不在。只读 GET /release/schema。
+# 这条读口**故意不按环境筛**：索引结构是库级事实（一个库一份表结构），按环境筛只会筛出假差异。
+status_schema() {
+  local url out state alter note
+  url="$ALERT_URL/release/schema"
+  if ! out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)"; then
+    SCHEMA_STATE="算不出（读不到 /release/schema）"
+    return 0
+  fi
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) SCHEMA_STATE="算不出（alert-service 返回异常）"; return 0 ;;
+  esac
+  state="$(printf '%s' "$out" | sed -n 's/.*"state":"\([^"]*\)".*/\1/p' | head -1)"
+  case "$state" in
+    OK) SCHEMA_STATE="OK（idx_release_image 在位）" ;;
+    MISSING)
+      alter="$(printf '%s' "$out" | sed -n 's/.*"alter":"\([^"]*\)".*/\1/p' | head -1)"
+      SCHEMA_STATE="缺 idx_release_image（按镜像查记录会退回全表扫）"
+      [ -n "$alter" ] && SCHEMA_STATE="${SCHEMA_STATE}；粘这句：${alter}"
+      ;;
+    UNKNOWN)
+      note="$(printf '%s' "$out" | sed -n 's/.*"note":"\([^"]*\)".*/\1/p' | head -1)"
+      SCHEMA_STATE="没查成（${note:-原因没说}），表可能还没建"
+      ;;
+    '') SCHEMA_STATE="算不出（回执里没有 state）" ;;
+    *) SCHEMA_STATE="$state" ;;
+  esac
+}
+
 run_status() {
   local env_label
   [ -n "$ALERT_URL" ] || die_usage "--status 需要 --alert-url（或环境变量 ALERT_SERVICE_URL）"
@@ -1789,6 +1819,8 @@ run_status() {
   echo "   - 台账（30 天）：$(status_ledger)"
   read_check_habit force
   echo "   - 回滚核对：${HABIT_STATE:-近 7 天没撤过（或读不到 /release/rollback-targets）}"
+  status_schema
+  echo "   - 结构体检：${SCHEMA_STATE}"
   echo "   （只读：没发布、没建静默、没上报、没写单子）"
 }
 
@@ -2234,6 +2266,18 @@ case "$*" in
     # FAKE_RETENTION_TOTAL / _OLDER / _WOULD 演库存；FAKE_RETENTION_CURL_EXIT=1 演「读不到」。
     echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"olderThanDays\":90,\"total\":${FAKE_RETENTION_TOTAL-0},\"older\":${FAKE_RETENTION_OLDER-0},\"wouldDelete\":${FAKE_RETENTION_WOULD-0},\"pinned\":0,\"oldestFinishedAt\":null,\"newestFinishedAt\":null,\"applications\":[]}}"
     exit "${FAKE_RETENTION_CURL_EXIT:-0}" ;;
+  *"/release/schema"*)
+    # 结构体检：默认索引在位（前 46 种剧本不受影响）。FAKE_SCHEMA_STATE=MISSING 演「脚本改了没人跑 ALTER」，
+    # FAKE_SCHEMA_STATE=UNKNOWN 演「表还没建、查不动」；FAKE_SCHEMA_CURL_EXIT=1 演「读不到」。
+    case "${FAKE_SCHEMA_STATE-OK}" in
+      OK)
+        echo '{"code":"0","message":"ok","data":{"state":"OK","index":"idx_release_image","columns":["image_tag","kind"]}}' ;;
+      MISSING)
+        echo '{"code":"0","message":"ok","data":{"state":"MISSING","index":"idx_release_image","columns":[],"alter":"ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind);"}}' ;;
+      *)
+        echo '{"code":"0","message":"ok","data":{"state":"UNKNOWN","index":"idx_release_image","columns":[],"note":"release_record 表不存在"}}' ;;
+    esac
+    exit "${FAKE_SCHEMA_CURL_EXIT:-0}" ;;
 esac
 # 真实 alert-service 的回执带自增主键（data.id 是第一个字段）；
 # FAKE_REPORT_ID="" 用来演「驱动不给主键」，此时不该硬拼 record?id=。
@@ -4124,7 +4168,7 @@ FAKE
     "$(grep -c 'kind=rollback&image=registry%2Fathena%2Forder%3A1.3.1&limit=5&environment=' "$tmp/hist-cand.log")" "0"
 
   echo "== 自检 46/46：只读体检 --status（不发布、不静默、不写单）"
-  # A：四个读口都通 → 五行话说清「现在什么状态」
+  # A：四个读口都通 → 前五行话说清「现在什么状态」（第六行结构体检见 47/47）
   code=0
   KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/status.log" \
     FAKE_RELEASE_FINISHED=3h FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 FAKE_STATS_ROLLBACKS=1 \
@@ -4177,6 +4221,45 @@ FAKE
   assert_eq "体检 + --dry-run 也退出 0" "$code" "0"
   assert_contains "--dry-run 下台账照样读出来" "$tmp/status-dry.out" \
     "- 台账（30 天）：order:1.4.0 上次发布成功"
+
+  echo "== 自检 47/47：体检里那一行「结构体检」（脚本改了没人跑 ALTER 要到得了值班这一步）"
+  # A：默认索引在位。这条读口故意不按环境筛——库级事实，按环境筛只会筛出假差异
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/schema-ok.log" \
+    "$0" --application order-service --status --alert-url http://127.0.0.1:18085 \
+    >"$tmp/schema-ok.out" 2>&1 || code=$?
+  assert_eq "结构体检剧本退出 0" "$code" "0"
+  assert_contains "在位就说在位" "$tmp/schema-ok.out" "- 结构体检：OK（idx_release_image 在位）"
+  assert_eq "结构体检只问一次" "$(grep -c 'release/schema' "$tmp/schema-ok.log")" "1"
+  assert_eq "这条读口不带 environment（库级事实）" \
+    "$(grep 'release/schema' "$tmp/schema-ok.log" | grep -c 'environment=')" "0"
+  # B：缺索引 → 把那句能直接粘的 ALTER 摆出来，别只报「缺」
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/schema-missing.log" FAKE_SCHEMA_STATE=MISSING \
+    "$0" --application order-service --status --alert-url http://127.0.0.1:18085 \
+    >"$tmp/schema-missing.out" 2>&1 || code=$?
+  assert_eq "缺索引也退出 0" "$code" "0"
+  assert_contains "说清缺什么、会退化成什么样" "$tmp/schema-missing.out" \
+    "- 结构体检：缺 idx_release_image（按镜像查记录会退回全表扫）"
+  assert_contains "顺手给能直接粘的 ALTER" "$tmp/schema-missing.out" \
+    "粘这句：ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind);"
+  # C：查不动（表还没建）→ 说清为什么，不叫人去 ALTER 一张不存在的表
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/schema-unknown.log" FAKE_SCHEMA_STATE=UNKNOWN \
+    "$0" --application order-service --status --alert-url http://127.0.0.1:18085 \
+    >"$tmp/schema-unknown.out" 2>&1 || code=$?
+  assert_eq "查不动也退出 0" "$code" "0"
+  assert_contains "把原因带出来" "$tmp/schema-unknown.out" \
+    "- 结构体检：没查成（release_record 表不存在），表可能还没建"
+  assert_eq "查不动就别给 ALTER" "$(grep -c '粘这句' "$tmp/schema-unknown.out")" "0"
+  # D：连 alert-service 都读不到 → 写「算不出」，退出码仍是 0
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/schema-fail.log" FAKE_SCHEMA_CURL_EXIT=1 \
+    "$0" --application order-service --status --alert-url http://127.0.0.1:18085 \
+    >"$tmp/schema-fail.out" 2>&1 || code=$?
+  assert_eq "读不到也退出 0" "$code" "0"
+  assert_contains "结构体检算不出就说算不出" "$tmp/schema-fail.out" \
+    "- 结构体检：算不出（读不到 /release/schema）"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"

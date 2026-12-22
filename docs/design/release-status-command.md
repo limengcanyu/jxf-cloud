@@ -22,7 +22,7 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
 
 ## 2. 设计
 
-新增 `--status`，输出五行，一句话一件事：
+新增 `--status`，输出六行，一句话一件事：
 
 ```
 == 状态：order-service（ns=athena）
@@ -31,6 +31,7 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
    - 近 7 天：近 7 天发了 5 次，2 次没过（成功率 60%），撤过 1 次
    - 台账（30 天）：order:1.4.0 上次发布成功（发过 3 次，1 次失败）；还能再退 2 个版本
    - 回滚核对：近 7 天撤过 5 次，3 次填了目标（上次漏填 2 天前）
+   - 结构体检：OK（idx_release_image 在位）
    （只读：没发布、没建静默、没上报、没写单子）
 ```
 
@@ -43,6 +44,7 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
 | 近 7 天 | `read_recent_stats()`（发布单同一份文案） | `/release/stats` |
 | 台账 | `status_ledger()`（内部调 `versions_hit()`） | `/release/versions` |
 | 回滚核对 | `read_check_habit force` | `/release/rollback-targets` |
+| 结构体检 | `status_schema()`（新） | `/release/schema` |
 
 四个读口都经 `env_param()` 拼环境：体检看到的数必须和发布单、和 `/release/stats` 面板是同一个数，
 否则「面板说 60%、体检说 80%」比没有体检更坏。
@@ -65,11 +67,30 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
 `human_age()` 只到「分钟 / 小时 / 天」三档，算不出就空着。不写「刚刚」冒充新鲜：
 `finishedAt` 读不到时，说「刚刚」等于撒谎，说「3 小时前」才是那时候发生的事。
 
+### 2.4 结构体检那一行
+
+第六行来自 [结构体检接到能看见的地方](release-schema-endpoint.md)：脚本改了、没人跑 `ALTER` 时，
+按镜像查记录会退回全表扫，而这件事在业务上完全无声。它有三种写法：
+
+| 结论 | 这行长什么样 |
+| --- | --- |
+| `OK` | `结构体检：OK（idx_release_image 在位）` |
+| `MISSING` | `结构体检：缺 idx_release_image（按镜像查记录会退回全表扫）；粘这句：ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind);` |
+| `UNKNOWN` | `结构体检：没查成（release_record 表不存在），表可能还没建` |
+| 读不到 | `结构体检：算不出（读不到 /release/schema）` |
+
+**这条读口故意不按环境筛**（`check_release_reads.py` 的名单里写着理由）：索引结构是库级事实，
+一个库一份表结构；按 kubectl context 筛只会筛出「同一张表在两个集群里结构不同」这种假差异。
+自检里专门有一条断言钉住它——谁顺手补个 `$(env_param)` 就会红，第 46 种剧本里「四个读口都按环境筛」
+那条也会一起红。
+
+「查不动」不摆 `ALTER`：表都没建就叫人去 `ALTER` 一张不存在的表，是把人往更坏的方向带。
+
 ## 3. 边界
 
 | 情形 | 行为 |
 | --- | --- |
-| 没给 `--alert-url` | `die_usage` 退出 **2**，一次请求都不发（没有监控地址，五行里有四行算不出，不如直接说缺什么） |
+| 没给 `--alert-url` | `die_usage` 退出 **2**，一次请求都不发（没有监控地址，六行里有好几行算不出，不如直接说缺什么） |
 | 和 `--rollback` 同时给 | 退出 **2**：「不能和 --rollback 一起用」——体检和回滚是两件事，混在一起会让人以为「顺手撤一下」 |
 | 某一处读不到 | 那一行写 `算不出（读不到 /release/xxx）`，**退出码仍是 0** |
 | 一行都读不到 | 退出码仍 0：看状态失败不该像出错，值班要能反复敲 |
@@ -87,11 +108,11 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
 
 ## 5. 验证
 
-第 46 种剧本（自检 413 条 / 46 种全绿），五组：
+第 46 种剧本（这一件之后是 425 条 / 47 种全绿），五组：
 
 - **A 四行都通**：`FAKE_RELEASE_FINISHED=3h`、`FAKE_STATS_RELEASES=5 FAILED=2 ROLLBACKS=1`、
   `FAKE_VERSIONS_OK=1 EARLIER=2`、`FAKE_TARGET_ROLLBACKS=5 CHECKED=3 UNFILLED=2 LAST_UNFILLED=2d` →
-  五行文案逐字比对；假 `kubectl`/`silence`/`smoke` 日志里 `silence|smoke` 出现 **0 次**（体检不建静默、不冒烟）；
+  前五行文案逐字比对（第六行见 2.4 节）；假 `kubectl`/`silence`/`smoke` 日志里 `silence|smoke` 出现 **0 次**（体检不建静默、不冒烟）；
   假 `curl` 日志里 `&environment=athena-prod` 出现 **4 次**（四个读口都按环境筛）。
 - **B 没配 `--alert-url`**：退出 2、输出含「--status 需要 --alert-url」。
 - **C 三处读不到**：`FAKE_HISTORY_CURL_EXIT=1 FAKE_STATS_CURL_EXIT=1 FAKE_TARGET_CURL_EXIT=1` →
@@ -99,7 +120,7 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
 - **D 和 `--rollback` 同时给**：退出 2、输出含「不能和 --rollback 一起用」。
 - **E `--status --dry-run`**：退出 0、台账那行照样写 `order:1.4.0 上次发布成功`
   （`run_status()` 里把 `DRY_RUN` 归零；不清掉的话 `versions_hit()` 走 dry-run 分支，
-  台账变成「查不到（dry-run）」，五行变四行）。
+  台账变成「查不到（dry-run）」，六行少一行）。
 
 有效性实测：
 
@@ -111,6 +132,18 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
    台账那行固定是「没读到最近一版」：**命令替换是子 shell**，函数里存的 `STATUS_IMAGE` 带不出来。
    改成先调用、再打印 `${STATUS_TEXT}`，台账才拿到镜像。这条坑值得记住：
    bash 里「函数用 printf 返回文本、同时用全局变量返回状态」这两种返回方式不能混用。
+
+第 47 种剧本（结构体检，12 条断言）：A 默认在位 → 那行是 `OK（idx_release_image 在位）`、
+`/release/schema` 只问 **1 次**、请求里 `environment=` 出现 **0 次**；B `FAKE_SCHEMA_STATE=MISSING` →
+那行说清「缺什么、会退化成什么样」并给出能直接粘的 `ALTER`；C `FAKE_SCHEMA_STATE=UNKNOWN` →
+「没查成（release_record 表不存在），表可能还没建」，且**不出现「粘这句」**；D `FAKE_SCHEMA_CURL_EXIT=1` →
+「算不出（读不到 /release/schema）」，退出码仍是 0。
+
+有效性实测（第 47 种）：
+
+4. 给这条读口补上 `$(env_param)` → 「这条读口不带 environment（库级事实）」红（期望 0、实际 1），
+   第 46 种的「四个读口都按环境筛」也一起红（期望 4、实际 5）——两处口径互锁。
+5. 把 `MISSING` 分支里给 `alter` 的那行删掉 → 「顺手给能直接粘的 ALTER」红。
 
 ## 6. 没做什么
 
