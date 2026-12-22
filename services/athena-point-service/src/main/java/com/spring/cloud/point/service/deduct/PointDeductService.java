@@ -53,6 +53,8 @@ public class PointDeductService {
 
     private final Counter rejectedCounter;
 
+    private final Counter reusedCounter;
+
     public PointDeductService(PointDeductRepository repository, PointLotRepository lotRepository,
                               PlatformTransactionManager transactionManager, MeterRegistry meterRegistry) {
         this.repository = repository;
@@ -62,6 +64,7 @@ public class PointDeductService {
         this.duplicateCounter = counter(meterRegistry, "duplicate");
         this.insufficientCounter = counter(meterRegistry, "insufficient");
         this.rejectedCounter = counter(meterRegistry, "rejected");
+        this.reusedCounter = counter(meterRegistry, "reused");
     }
 
     /**
@@ -89,6 +92,13 @@ public class PointDeductService {
             DeductedFlow flow = repository.findDeductedFlow(request.deductNo());
             if (flow == null) {
                 throw new IllegalStateException("扣减流水标记为重复却查不到：deductNo=" + request.deductNo());
+            }
+            // 键里装的是另一笔时，拿上次那条当答案是假重放（见 point-deduct-payload.md）：
+            // orderId 不比——它是来源标注，不是身份
+            if (!Objects.equals(flow.pointCode(), request.pointCode()) || flow.count() != request.count()) {
+                reusedCounter.increment();
+                throw new ApiException(HttpStatus.CONFLICT,
+                        "同一个 deductNo 之前扣的是另一笔（账户或数量不同），请换一个 deductNo");
             }
             log.info("扣减幂等命中，未改动：deductNo={}, pointCode={}, count={}",
                     request.deductNo(), flow.pointCode(), flow.count());

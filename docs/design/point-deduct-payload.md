@@ -1,6 +1,6 @@
 # 积分扣减：同一个 deductNo 换了账户或数量
 
-> 状态：设计（未开发）。业务侧第三件，`athena-point-service`。承接
+> 状态：已开发并测过（单测 9 条、HTTP 5 条全绿）。业务侧第三件，`athena-point-service`。承接
 > [同一个 deductNo 换了商品或数量](stock-deduct-payload.md)：同一类问题，第三套表。
 
 ## 1. 问题
@@ -67,3 +67,16 @@
 2. **HTTP**（`PointDeductHttpTest`，真实 Tomcat）：同键换账户/数量各 409，响应体不夹带上一次的
    `pointCode`，换回原参数仍是 `applied=false`。
 3. **变异**：① 只比 `pointCode` 不比 `count` → 单测红；② `result` 记成 `duplicate` → 单测红。
+
+## 7. 已开发并测过
+
+- `PointDeductService`：撞键分支在 `findDeductedFlow` 之后比 `pointCode` 与 `count`，
+  任一不同就 `reusedCounter.increment()` + `409`，文案
+  「同一个 deductNo 之前扣的是另一笔（账户或数量不同），请换一个 deductNo」；`orderId` 不比。
+- `athena.point.deduct{result=…}` 闭集四种 → 五种（新增 `reused`）。
+- `PointDeductServiceTest` 8 → 9 条：新增 `rejectsReusedDeductNo`，换账户与改数量各走一次
+  （`result=reused` 记 2、`duplicate` 0、`applied` 1、两户余额不动、`point_flow` 仍一条）。
+  为读另一个账户余额补了 `balanceOf(code)`。
+- `PointDeductHttpTest` 4 → 5 条：真 Tomcat 验「换账户 409 → 改数量 409 → 余额 80 不动 →
+  另一账户没有账户行 → 换回原参数 200 且 `applied=false`」，并断言 409 的 `message` 带「同一个 deductNo」。
+- 变异：① 只比 `pointCode` 不比 `count` → 单测红；② `reused` 记成 `duplicate` → 单测红。

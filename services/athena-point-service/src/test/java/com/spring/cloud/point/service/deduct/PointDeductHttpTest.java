@@ -119,6 +119,33 @@ class PointDeductHttpTest {
     }
 
     @Test
+    @DisplayName("同一个 deductNo 换了账户或数量：HTTP 409，余额与流水都不动")
+    void rejectsReusedDeductNo() throws Exception {
+        assertEquals(200, post(body("H-5", 20)).statusCode());
+
+        // 换账户
+        HttpResponse<String> otherAccount = post(JSON.toJSONString(
+                Map.of("deductNo", "H-5", "pointCode", "U-other-http", "count", 20)));
+        assertEquals(409, otherAccount.statusCode(), otherAccount.body());
+        assertTrue(JSON.parseObject(otherAccount.body()).getString("message").contains("同一个 deductNo"),
+                otherAccount.body());
+        // 改数量
+        assertEquals(409, post(body("H-5", 21)).statusCode());
+
+        assertEquals(80, getFlow().getIntValue("balance"));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_flow WHERE message_id = 'point-deduct:H-5'", Integer.class));
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_tbl WHERE point_code = 'U-other-http'", Integer.class));
+
+        // 换回原参数：还是重放，凭证没被这次冲突污染
+        HttpResponse<String> again = post(body("H-5", 20));
+        assertEquals(200, again.statusCode(), again.body());
+        assertFalse(JSON.parseObject(again.body()).getJSONObject("data").getBooleanValue("applied"));
+        assertEquals(80, getFlow().getIntValue("balance"));
+    }
+
+    @Test
     @DisplayName("余额不足返回 409，余额不变")
     void rejectsInsufficient() throws Exception {
         HttpResponse<String> response = post(body("H-3", 101));

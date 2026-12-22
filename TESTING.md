@@ -246,7 +246,7 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 `GatewayRouteHealthEmptyRoutesIntegrationTest`（athena-gateway）真实启动网关验分组接线：dev 配置有路由时 `/actuator/health/readiness` 返回 200 `UP`、`/liveness` 也 200；切到没有路由的 profile 后 readiness 转 **503 `DOWN`**，而 liveness 仍 200 `UP`——空路由表是配置问题，重启解决不了，不能连带触发重启。
 
 
-`PointDeductServiceTest`（athena-point-service）在真实 MySQL 上钉住扣减的两条硬约束：**不能扣成负数**、**同号只能扣一次**。用例覆盖正常扣减写负流水、余额恰好扣光、余额 10 扣 11 返回 409 且不留任何流水、同号重试与两线程并发同号都只扣一次、余额 10 时两笔不同号各扣 10 并发只有一个成功且余额为 0（不是 -10）、参数校验全部 400 且 `rejected` 计数为 7、扣减后对账仍为 0。`PointDeductHttpTest` 起真实 Tomcat 验 200/409/400，并断言 `/point/flow` 里能看到 `point-deduct:<deductNo>` 这条负值流水；`PointDeductControllerToggleTest` 验开关不开时控制器不装配。
+`PointDeductServiceTest`（athena-point-service）在真实 MySQL 上钉住扣减的两条硬约束：**不能扣成负数**、**同号只能扣一次**。用例覆盖正常扣减写负流水、余额恰好扣光、余额 10 扣 11 返回 409 且不留任何流水、同号重试与两线程并发同号都只扣一次、余额 10 时两笔不同号各扣 10 并发只有一个成功且余额为 0（不是 -10）、参数校验全部 400 且 `rejected` 计数为 7、扣减后对账仍为 0。同一个 `deductNo` 换了账户或数量那一条（见[同一个 deductNo 换了账户或数量](docs/design/point-deduct-payload.md)）：先扣 20 → 换账户 409 → 改数量 409（`result=reused` 记两次、`duplicate` 一次没记、两个账户的余额与流水都不动、`point_flow` 仍一条）→ 换回原参数仍是 `applied=false` 的重放。有效性实测：① 只比 `pointCode` 不比 `count` → 该条红（改数量那笔变 200）；② `reused` 改成记 `duplicate` → 该条红（`duplicate` 不再是 0）。`PointDeductHttpTest` 起真实 Tomcat 验 200/409/400，并断言 `/point/flow` 里能看到 `point-deduct:<deductNo>` 这条负值流水；`PointDeductControllerToggleTest` 验开关不开时控制器不装配。
 
 `ReliableKafkaListenerMetricsTest` / `MicrometerConsumerMetricsRecorderTest`（athena-component-reliable-message-kafka）守的是告警的「标尺」：`athena.consumer.messages` 靠 `result` 标签区分 processed/duplicate/failed，告警表达式写死了这些标签值，所以测试直接把标签值断言死；另有用例断言耗时只在真正执行的那次记录、不存在 `MeterRegistry` 时退化成 `NOOP` 不抛 NPE，以及业务异常既记 `failed` 又原样抛出（否则 offset 会被误提交）。
 

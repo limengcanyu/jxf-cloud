@@ -77,15 +77,17 @@ POST /point/deduct
 - `applied` —— 真正扣成功；
 - `duplicate` —— 幂等命中；
 - `insufficient` —— 余额不足；
-- `rejected` —— 参数非法。
+- `rejected` —— 参数非法；
+- `reused` —— `deductNo` 被复用但账户或数量变了（409，见[同一个 deductNo 换了账户或数量](point-deduct-payload.md)）。
 
 余额不足单独一个标签，是因为它最可能是业务信号（用户积分不够）而不是故障，混在 `rejected` 里会让排查时分不清。
+`reused` 也单列：它不是幂等命中（那单确实处理过），是调用方把键用错了，混进 `duplicate` 会让命中率虚高。
 
 ## 7. 测试与验收
 
 | 测试类 | 覆盖点 |
 | --- | --- |
-| `PointDeductServiceTest`（真实 MySQL） | 正常扣减、余额恰好扣光、余额不足 409 且不留流水、同号重复只扣一次、两线程并发同号只扣一次、并发两笔不同号不超额扣、参数校验、扣减后对账为 0 |
+| `PointDeductServiceTest`（真实 MySQL） | 正常扣减、余额恰好扣光、余额不足 409 且不留流水、同号重复只扣一次、同号换账户/数量 409 且 `result=reused`、两线程并发同号只扣一次、并发两笔不同号不超额扣、参数校验、扣减后对账为 0 |
 | `PointDeductHttpTest`（真实 Tomcat） | 200 + `Result` 形状、409 余额不足、400 参数错误、流水里能看到负值、调账记录不受影响 |
 | `PointDeductControllerToggleTest` | 开关不开时控制器不装配 |
 
@@ -95,7 +97,8 @@ POST /point/deduct
 2. 余额 10 时扣 11 返回 409，余额、流水都不变。
 3. 同一 `deductNo` 调两次只扣一次；两线程并发同号也只扣一次。
 4. 余额 10、两个不同号各扣 10 的请求并发，只有一个成功，余额为 0 不为负。
-5. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
+5. 同一个 `deductNo` 换了账户或数量返回 409，两个账户的余额与流水都不动，已有流水不被改写。
+6. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
 
 ## 8. 不做的事
 

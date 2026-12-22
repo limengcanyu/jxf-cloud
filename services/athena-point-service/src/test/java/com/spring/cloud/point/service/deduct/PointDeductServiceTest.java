@@ -143,6 +143,31 @@ class PointDeductServiceTest {
     }
 
     @Test
+    @DisplayName("同一个 deductNo 换了账户或数量：409、记 reused、余额与流水都不动")
+    void rejectsReusedDeductNo() {
+        credit(100);
+        assertTrue(service.deduct(request("D-5", 20)).applied());
+
+        for (PointDeductRequest req : List.of(
+                new PointDeductRequest("D-5", "U-other", 20, null),
+                request("D-5", 21))) {
+            ApiException e = assertThrows(ApiException.class, () -> service.deduct(req),
+                    "换了参数就不该当作「之前扣过了」：" + req);
+            assertEquals(HttpStatus.CONFLICT, e.getStatus());
+            assertTrue(e.getMessage().contains("同一个 deductNo"), e.getMessage());
+        }
+
+        assertEquals(80, balance());
+        assertEquals(80, flowSum());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_flow WHERE message_id = 'point-deduct:D-5'", Integer.class));
+        assertEquals(0, balanceOf("U-other"));
+        assertEquals(2, counter("reused"));
+        assertEquals(0, counter("duplicate"), "键复用是拒绝，不能混进「幂等命中」");
+        assertEquals(1, counter("applied"));
+    }
+
+    @Test
     @DisplayName("并发同号只扣一次")
     void concurrentSameDeductNo() throws Exception {
         credit(100);
@@ -263,6 +288,12 @@ class PointDeductServiceTest {
     private int balance() {
         List<Integer> rows = jdbcTemplate.queryForList(
                 "SELECT count FROM point_tbl WHERE point_code = ?", Integer.class, ACCOUNT);
+        return rows.isEmpty() ? 0 : rows.get(0);
+    }
+
+    private int balanceOf(String pointCode) {
+        List<Integer> rows = jdbcTemplate.queryForList(
+                "SELECT count FROM point_tbl WHERE point_code = ?", Integer.class, pointCode);
         return rows.isEmpty() ? 0 : rows.get(0);
     }
 
