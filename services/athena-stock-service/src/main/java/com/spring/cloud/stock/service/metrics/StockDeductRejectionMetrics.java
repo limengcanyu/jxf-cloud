@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 库存扣减拒绝原因计数：{@code athena.stock.deduct.rejected{reason=<闭集>}}。
  *
- * <p>扣减失败只有 400/404/409 三个状态码，而原因有六种；分开之后才能回答
+ * <p>扣减失败只有 400/404/409 三个状态码，而原因有七种；分开之后才能回答
  * 「是调用方参数错了，还是真没货」，而不是只看「失败率涨了」。</p>
  *
  * <p>reason 必须是这里声明的常量：{@code ApiException} 的文案里带当前库存与字段长度，
@@ -48,6 +48,13 @@ public class StockDeductRejectionMetrics {
      * 商品不存在（没有库存记录）。
      */
     public static final String NOT_FOUND = "not-found";
+
+    /**
+     * 同一个 deductNo 之前扣的是另一笔（商品或数量不同）：调用方把幂等键复用了。
+     *
+     * <p>不是 {@link #INSUFFICIENT}：那个补货就能成；这个换键才有意义。</p>
+     */
+    public static final String DEDUCT_NO_REUSED = "deduct-no-reused";
 
     /**
      * 库存不足：业务结果，补货后同一个 deductNo 还能重试。

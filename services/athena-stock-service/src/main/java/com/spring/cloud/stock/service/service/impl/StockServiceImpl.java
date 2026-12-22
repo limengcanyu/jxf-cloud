@@ -22,6 +22,7 @@ import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.Objects;
 
 /**
  * 库存服务实现。
@@ -93,8 +94,14 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
         }
 
         if (!claim(deductNo, code, count)) {
-            // 撞唯一键：这次请求之前已经扣过，返回上次的记录，库存一动不动
+            // 撞唯一键：这次请求之前已经扣过。只有商品与数量都对得上才算「同一笔」——
+            // 键里装的是另一笔时，拿上次那条当答案是假重放（见 stock-deduct-payload.md）
             StockDeduct recorded = findByDeductNo(deductNo);
+            if (!Objects.equals(recorded.getCommodityCode(), code)
+                    || !Objects.equals(recorded.getCount(), count)) {
+                reject(HttpStatus.CONFLICT, StockDeductRejectionMetrics.DEDUCT_NO_REUSED,
+                        "同一个 deductNo 之前扣的是另一笔（商品或数量不同），请换一个 deductNo");
+            }
             log.info("扣减幂等命中，未改动：deductNo={}, commodityCode={}, count={}",
                     deductNo, recorded.getCommodityCode(), recorded.getCount());
             appliedMetrics.record(StockDeductAppliedMetrics.SKIPPED);

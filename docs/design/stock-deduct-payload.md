@@ -1,6 +1,6 @@
 # 库存扣减：同一个 deductNo 换了商品或数量
 
-> 状态：设计（未开发）。业务侧第二件，`athena-stock-service`。承接
+> 状态：已开发并测过（单测 9 条、IT 14 条全绿）。业务侧第二件，`athena-stock-service`。承接
 > [订单侧那件](order-idempotent-payload.md)：同一类问题，另一套表。
 
 ## 1. 问题
@@ -60,3 +60,20 @@
    - 同键换 `product-3` 或改数量 → 409、库存不动、`stock_deduct` 仍只有一行；
    - 再换回原参数 → 又是 `applied=false`，凭证没被污染。
 3. **变异**：① 去掉比对 → 单测与 IT 都红；② reason 写成 `invalid-deduct-no` → 单测红。
+
+## 7. 已开发并测过
+
+- `StockServiceImpl`：撞键分支在 `findByDeductNo` 之后比 `commodityCode` 与 `count`
+  （`Objects.equals`，两列都可空过），任一不同就 `409 DEDUCT_NO_REUSED`，
+  文案「同一个 deductNo 之前扣的是另一笔（商品或数量不同），请换一个 deductNo」。
+- `StockDeductRejectionMetrics`：新增常量 `DEDUCT_NO_REUSED = "deduct-no-reused"`，类注释六种 → 七种。
+- `StockServiceImplTest` 8 → 9 条：新增 `rejectsReusedDeductNo`，换商品与改数量各走一次
+  （`times(2)` 记新 reason、`insufficient` 一次没记、`applied` 一次没记、`stockMapper.deduct` 没被调）。
+- `StockDeductIntegrationTest` 13 → 14 条：新增 `rejectsReusedDeductNo`，真库真 HTTP 走
+  「首次扣 30 → 同参重放 `applied=false` 且 `SKIPPED` +1 → 换商品 409 → 改数量 409（两件商品库存都不动、
+  `stock_deduct` 仍一行、`SKIPPED` 不涨）→ 换回原参数仍是重放」。为读另一件商品的库存补了 `stockOf(code)`，
+  `stock()` 改成调它。
+- 变异：① 只比商品不比数量（`if (!Objects.equals(recorded.getCommodityCode(), code))`）→
+  `rejectsReusedDeductNo` 红（改数量那笔变 200）；② reason 换成 `insufficient` → 同一条红。
+- 踩过的坑：把整段比对改成 `if (false)` 时 checkstyle 先报「无用导入 `java.util.Objects`」——
+  想验的是测试抓不抓得住逻辑，不是构建抓不抓得住死代码，所以变异要挑「import 还会用」的写法。

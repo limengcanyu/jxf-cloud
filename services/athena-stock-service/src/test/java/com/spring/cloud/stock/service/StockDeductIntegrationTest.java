@@ -233,6 +233,38 @@ class StockDeductIntegrationTest {
     }
 
     @Test
+    @DisplayName("同一个 deductNo 换了商品或数量：409、库存不动、凭证不改；换回原参数仍是重放")
+    void rejectsReusedDeductNo() throws Exception {
+        seed(PRODUCT, 100);
+        seed("product-3", 50);
+        double reusedBefore = rejected(StockDeductRejectionMetrics.DEDUCT_NO_REUSED);
+        double skippedBefore = applied(StockDeductAppliedMetrics.SKIPPED);
+
+        assertTrue(postDeduct("D-reuse", PRODUCT, 30).getJSONObject("data").getBooleanValue("applied"));
+        assertEquals(70, stock());
+
+        assertFalse(stockService.deduct(new StockDeductRequest("D-reuse", PRODUCT, 30)).applied(),
+                "同参重放仍是幂等命中");
+        assertEquals(skippedBefore + 1, applied(StockDeductAppliedMetrics.SKIPPED), 1e-9);
+
+        // 换商品、改数量：都是 409，两件商品的库存都不许动
+        assertEquals(409, post("/stock/deduct", body("D-reuse", "product-3", 30)).statusCode());
+        assertEquals(409, post("/stock/deduct", body("D-reuse", PRODUCT, 31)).statusCode());
+        assertEquals(70, stock());
+        assertEquals(50, stockOf("product-3"));
+        assertEquals(reusedBefore + 2, rejected(StockDeductRejectionMetrics.DEDUCT_NO_REUSED), 1e-9);
+        assertEquals(skippedBefore + 1, applied(StockDeductAppliedMetrics.SKIPPED), 1e-9,
+                "键复用是拒绝，不能混进「幂等命中」");
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM stock_deduct WHERE deduct_no = 'D-reuse'", Integer.class));
+
+        // 换回原参数：还是那条凭证，仍是重放
+        JSONObject again = postDeduct("D-reuse", PRODUCT, 30);
+        assertFalse(again.getJSONObject("data").getBooleanValue("applied"), "凭证没被这次冲突污染");
+        assertEquals(70, stock());
+    }
+
+    @Test
     @DisplayName("并发同号只扣一次：两个线程同时提交同一个 deductNo")
     void concurrentSameDeductNoAppliesOnce() throws Exception {
         seed(PRODUCT, 100);
@@ -367,8 +399,12 @@ class StockDeductIntegrationTest {
     }
 
     private int stock() {
+        return stockOf(PRODUCT);
+    }
+
+    private int stockOf(String commodityCode) {
         Integer count = jdbcTemplate.queryForObject(
-                "SELECT count FROM stock_tbl WHERE commodity_code = ?", Integer.class, PRODUCT);
+                "SELECT count FROM stock_tbl WHERE commodity_code = ?", Integer.class, commodityCode);
         return count == null ? -1 : count;
     }
 

@@ -17,6 +17,8 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -142,6 +144,28 @@ class StockServiceImplTest {
         verify(rejectionMetrics, never()).record(anyString());
         verify(appliedMetrics).record(StockDeductAppliedMetrics.SKIPPED);
         verify(appliedMetrics, never()).record(StockDeductAppliedMetrics.APPLIED);
+        verify(stockMapper, never()).deduct(anyString(), anyInt());
+    }
+
+    @Test
+    @DisplayName("同一个 deductNo 换了商品或数量：409 deduct-no-reused，不返回上次那条，也不记 applied")
+    void rejectsReusedDeductNo() {
+        when(stockDeductMapper.insert(any(StockDeduct.class))).thenThrow(new DuplicateKeyException("uk_deduct_no"));
+        when(stockDeductMapper.selectOne(any())).thenReturn(new StockDeduct()
+                .setDeductNo("D0001").setCommodityCode("product-1").setCount(2));
+
+        for (StockDeductRequest request : List.of(
+                new StockDeductRequest("D0001", "product-3", 2),
+                new StockDeductRequest("D0001", "product-1", 3))) {
+            ApiException exception = assertThrows(ApiException.class, () -> stockService.deduct(request),
+                    "换了参数就不该当作「之前扣过了」：" + request);
+            assertEquals(409, exception.getStatus().value());
+            assertTrue(exception.getMessage().contains("同一个 deductNo"), exception.getMessage());
+        }
+
+        verify(rejectionMetrics, times(2)).record(StockDeductRejectionMetrics.DEDUCT_NO_REUSED);
+        verify(rejectionMetrics, never()).record(StockDeductRejectionMetrics.INSUFFICIENT);
+        verify(appliedMetrics, never()).record(anyString());
         verify(stockMapper, never()).deduct(anyString(), anyInt());
     }
 
