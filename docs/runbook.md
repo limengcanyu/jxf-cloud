@@ -386,6 +386,8 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
   - `== 这批（CHG-…）：3 个服务 2 个已发、1 个还没发（point-service）` → 去补发 point；
   - `== 这批（CHG-…）：3 个服务都发完了，其中 1 个没过` → 都发过，但有服务冒烟没过，去看那张单子；
   - `== 这批（CHG-…）：3 个服务都发完了` → 齐了；
+  - 句尾多一句 `；发过不止一次：order-service 2 次` → 这几个服务在这批里重发过（第一次没过、改完重发）。
+    一次就成的不提；回执里没有这个数（老服务端）时这句不出现，其它判读不变。
 - 只给 `--batch-no` 不给 `--batch` 时只上报、不打这句（不知道本该有谁）；
 - 随时想查：`curl "$ALERT_SERVICE_URL/release/batch?batchNo=CHG-20261222-01&applications=a,b,c&environment=athena-prod"`。
   想知道「这批里谁重发过、几点发的」，看历史那一侧：`GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20`

@@ -31,7 +31,7 @@
 #     值班时也能按批看一组：--status --services a,b,c --batch-no CHG-… 会在汇总下多说一句
 #     「这批（CHG-…）：…」——必须配 --services（清单是「本该有谁」的唯一来源），仍只读。
 #     见 docs/design/release-batch-record.md
-#   ./scripts/release.sh --self-check        # 用假实现把五十一种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --self-check        # 用假实现把五十二种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -1994,6 +1994,19 @@ batch_state_text() {
     BATCH_ERR="回执看不懂（缺 expected/reported），跳过"
     return 1
   fi
+  # 发过不止一次：回执每一项带 attempts（老服务端没有这个字段，就一个字都不多说）。
+  # 按「{」切一项一行，再逐行取 application 与 attempts——不引 jq，与这段别的读法一致。
+  local retry_line="" item name n
+  while IFS= read -r item; do
+    [ -n "$item" ] || continue
+    name="$(printf '%s' "$item" | sed -n 's/.*"application":[[:space:]]*"\([^"]*\)".*/\1/p' | head -1)"
+    n="$(printf '%s' "$item" | sed -n 's/.*"attempts":[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -1)"
+    [ -n "$name" ] && [ -n "$n" ] || continue
+    [ "$n" -gt 1 ] || continue
+    retry_line="${retry_line:+${retry_line}、}${name} ${n} 次"
+  done <<EOF
+$(printf '%s' "$out" | tr '{' '\n')
+EOF
   if [ "$reported" -lt "$expected" ]; then
     text="${expected} 个服务 ${reported} 个已发"
     [ "${failed:-0}" -gt 0 ] && text="${text}（其中 ${failed} 个没过）"
@@ -2002,6 +2015,7 @@ batch_state_text() {
     text="${expected} 个服务都发完了"
     [ "${failed:-0}" -gt 0 ] && text="${text}，其中 ${failed} 个没过"
   fi
+  [ -n "$retry_line" ] && text="${text}；发过不止一次：${retry_line}"
   BATCH_TEXT="$text"
   return 0
 }
@@ -2646,6 +2660,7 @@ case "$*" in
   *"/release/batch?"*)
     # 批次：默认「这一批两个服务都发完了」。FAKE_BATCH_MODE=partial 演缺一个（stock 没发），
     # =failed 演两个都发了但有一个没过；FAKE_BATCH_MODE=thin 演老服务端（回执没带清单）；
+    # =retry 演 order 同批发过两次（attempts=2）、stock 一次；=retrypartial 演「stock 还没发 + order 发过两次」；
     # FAKE_BATCH_CURL_EXIT=1 演「读不到」。
     case "${FAKE_BATCH_MODE-full}" in
       partial)
@@ -2654,6 +2669,10 @@ case "$*" in
         echo '{"code":"0","message":"ok","data":{"batchNo":"CHG-20261222-01","expected":2,"reported":2,"failed":1,"missing":[],"applications":[]}}' ;;
       thin)
         echo '{"code":"0","message":"ok","data":{"batchNo":"CHG-20261222-01","expected":null,"reported":1,"failed":0,"missing":null,"applications":[]}}' ;;
+      retry)
+        echo '{"code":"0","message":"ok","data":{"batchNo":"CHG-20261222-01","expected":2,"reported":2,"failed":0,"missing":[],"applications":[{"application":"order-service","state":"ok","attempts":2,"image":"registry/athena/order:1.4.0","revision":"42","finishedAt":"2026-12-22T10:12:03Z","operator":"zhang.san"},{"application":"stock-service","state":"ok","attempts":1,"image":"registry/athena/stock:1.4.0","revision":"7","finishedAt":"2026-12-22T10:20:41Z","operator":"zhang.san"}]}}' ;;
+      retrypartial)
+        echo '{"code":"0","message":"ok","data":{"batchNo":"CHG-20261222-01","expected":2,"reported":1,"failed":0,"missing":["stock-service"],"applications":[{"application":"order-service","state":"ok","attempts":2,"image":"registry/athena/order:1.4.0","revision":"42","finishedAt":"2026-12-22T10:12:03Z","operator":"zhang.san"}]}}' ;;
       *)
         echo '{"code":"0","message":"ok","data":{"batchNo":"CHG-20261222-01","expected":2,"reported":2,"failed":0,"missing":[],"applications":[]}}' ;;
     esac
@@ -4963,6 +4982,42 @@ FAKE
   assert_eq "不看批次也退出 0" "$code" "0"
   assert_eq "没给批次就不打这批" "$(grep -c '这批（' "$tmp/sbno-d.out")" "0"
   assert_eq "没给批次就不查整批" "$(grep -c '/release/batch' "$tmp/sbno-d.log")" "0"
+
+  echo "== 自检 52/52：这批里有人重发过，就把次数说到那句上"
+  # A：order 同批发过两次、stock 一次 → 句尾点名 order，一次就成的 stock 不提
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh"     CURL="$fakes/curl" FAKE_LOG="$tmp/retry-a.log" FAKE_BATCH_MODE=retry \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-retry-a.md" \
+    --batch order-service,stock-service --batch-no CHG-20261222-01 \
+    >"$tmp/retry-a.out" 2>&1 || code=$?
+  assert_eq "带重发也照常发布" "$code" "0"
+  assert_contains "句尾说清谁发过两次" "$tmp/retry-a.out" \
+    "== 这批（CHG-20261222-01）：2 个服务都发完了；发过不止一次：order-service 2 次"
+  assert_eq "一次就成的不提" "$(grep -c 'stock-service 1 次' "$tmp/retry-a.out")" "0"
+  # B：回执里没有 attempts（老服务端 / 没重发）→ 一个字都不多说
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/retry-b.log" \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-retry-b.md" \
+    --batch order-service,stock-service --batch-no CHG-20261222-01 \
+    >"$tmp/retry-b.out" 2>&1 || code=$?
+  assert_eq "没这个数就不多说" "$(grep -c '发过不止一次' "$tmp/retry-b.out")" "0"
+  # C：值班同一句——两边都走 batch_state_text，不许一边有一边没有
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/retry-c.log" FAKE_BATCH_MODE=retry \
+    "$0" --status --services order-service,stock-service --batch-no CHG-20261222-01 \
+    --alert-url http://127.0.0.1:18085 >"$tmp/retry-c.out" 2>&1 || code=$?
+  assert_contains "值班那句也带重发" "$tmp/retry-c.out" \
+    "   - 这批（CHG-20261222-01）：2 个服务都发完了；发过不止一次：order-service 2 次"
+  # D：既有没发的、又有重发的 → 先说完缺谁，再把重发挂在尾巴上
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/retry-d.log" FAKE_BATCH_MODE=retrypartial \
+    "$0" --status --services order-service,stock-service --batch-no CHG-20261222-01 \
+    --alert-url http://127.0.0.1:18085 >"$tmp/retry-d.out" 2>&1 || code=$?
+  assert_contains "缺人与重发一起说" "$tmp/retry-d.out" \
+    "   - 这批（CHG-20261222-01）：2 个服务 1 个已发、1 个还没发（stock-service）；发过不止一次：order-service 2 次"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
