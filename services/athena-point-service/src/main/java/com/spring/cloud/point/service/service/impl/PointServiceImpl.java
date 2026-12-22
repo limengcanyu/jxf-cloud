@@ -2,6 +2,7 @@ package com.spring.cloud.point.service.service.impl;
 
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.credit.PointCreditRepository;
+import com.spring.cloud.point.service.credit.PointCreditRepository.StoredFlow;
 import com.spring.cloud.point.service.dto.PointFlowSummary;
 import com.spring.cloud.point.service.dto.PointLotSummary;
 import com.spring.cloud.point.service.dto.PointLotView;
@@ -11,6 +12,7 @@ import com.spring.cloud.point.service.lot.PointLotRepository;
 import com.spring.cloud.point.service.mapper.PointMapper;
 import com.spring.cloud.point.service.service.PointService;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
+import io.micrometer.core.instrument.MeterRegistry;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
@@ -22,6 +24,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Optional;
 
 /**
  * <p>
@@ -65,6 +68,12 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
      */
     private static final int MAX_POINT_CODE_LENGTH = 64;
 
+    /**
+     * 入账结果计数。三条闭集：{@code applied} 真入账、{@code duplicate} 同参重放、
+     * {@code reused} 同一个 messageId 装了另一笔账（不入账，只报警）。
+     */
+    public static final String CREDIT_METRIC = "athena.point.credit";
+
     @Autowired
     private PointMapper pointMapper;
 
@@ -76,6 +85,9 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
 
     @Autowired
     private PointLotProperties pointLotProperties;
+
+    @Autowired
+    private MeterRegistry meterRegistry;
 
     @Override
     public void increase(String pointCode, int count) {
@@ -117,14 +129,46 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
     @Override
     public boolean creditOnce(String messageId, String pointCode, int count, Integer orderId) {
         if (!pointCreditRepository.insertFlow(messageId, pointCode, count, orderId)) {
-            log.info("积分已入账，跳过重复消息：messageId={}, pointCode={}", messageId, pointCode);
+            ensureSameCredit(messageId, pointCode, count);
             return false;
         }
         pointLotRepository.insertCreditLot(pointCode, messageId, count, pointLotProperties.getTtl());
         pointCreditRepository.increaseBalance(pointCode, count);
+        credit("applied");
         log.info("积分入账：messageId={}, pointCode={}, count={}, orderId={}, ttl={}",
                 messageId, pointCode, count, orderId, pointLotProperties.getTtl());
         return true;
+    }
+
+    /**
+     * 撞了 {@code uk_message_id} 之后确认「这次要记的和库里那笔是不是同一笔」。
+     *
+     * <p>不用抛异常：入口是 Kafka 消费者，抛出去就是重试必然失败、最后进死信，
+     * 健康的消息也会被一条脏数据连坐。这里的选择是账不动、消费推进、问题留在指标和日志里。</p>
+     *
+     * <p>身份只比账户与数量；{@code orderId} 是来源标注，{@code messageId} 里已经带了它。</p>
+     */
+    private void ensureSameCredit(String messageId, String pointCode, int count) {
+        Optional<StoredFlow> stored = pointCreditRepository.findFlow(messageId);
+        if (stored.isEmpty()) {
+            log.warn("流水撞了唯一键却读不到那一行，按重复消息跳过：messageId={}", messageId);
+            credit("duplicate");
+            return;
+        }
+        StoredFlow flow = stored.get();
+        if (flow.pointCode().equals(pointCode) && flow.count() == count) {
+            log.info("积分已入账，跳过重复消息：messageId={}, pointCode={}", messageId, pointCode);
+            credit("duplicate");
+            return;
+        }
+        credit("reused");
+        log.warn("同一个 messageId 报了另一笔积分，未入账：messageId={}，已入账 pointCode={} count={}，"
+                        + "本次 pointCode={} count={}",
+                messageId, flow.pointCode(), flow.count(), pointCode, count);
+    }
+
+    private void credit(String result) {
+        meterRegistry.counter(CREDIT_METRIC, "result", result).increment();
     }
 
 

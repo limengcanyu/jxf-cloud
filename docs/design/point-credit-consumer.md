@@ -41,6 +41,21 @@ order-service 有两条下单路径，先划清以免重复入账：
 
 入账顺序固定为「先插流水，再改余额」：流水插入撞唯一键就直接返回「已入账」，余额一次都不会多改。
 
+### 4.1 撞键之后要比参数
+
+`uk_message_id` 只能回答「这个号来过没有」，回答不了「这次要记的和上次那笔是不是同一件事」。
+`messageId` 由订单事件推出来（`order-created:<orderId>`），改单重放、人工补发手改 payload、上游复用
+`orderId` 都会造成「同一个号、不同的账户或金额」，旧实现只打一行 `info` 就跳过，账对不上时没有线索。
+
+撞键后读回已入账流水，比 `pointCode` + `count`（`orderId` 不比，它是来源标注，号里已经带了）：
+
+- 一致 → `athena.point.credit{result=duplicate}`，照旧返回 `false`；
+- 不一致 → 不入账，记 `athena.point.credit{result=reused}` 并打 `WARN` 带两边的值，同样返回 `false`。
+
+不一致时不抛异常，是因为入口是 Kafka 消费者：抛出去等于重试必然失败、最后进死信，一条脏数据会连坐
+健康的消息。取舍是「账不动、消费推进、问题可见」。指标三条闭集：`applied`、`duplicate`、`reused`；
+`reused > 0` 说明同一笔业务被两次不同内容地记账，按日志里的两边值人工核（修正账走 `REPAIR` 调账）。
+
 ## 5. 事务边界
 
 一个本地事务里做两件事：
@@ -113,11 +128,12 @@ athena:
 | --- | --- |
 | `PointRewardRuleTest` | 金额换算：整数、小数向下取整、0 元与负数不产生积分 |
 | `OrderCreatedPointConsumerTest` | 事件解析：正常事件调用入账；缺 userId/orderId、非 JSON 一律抛出 |
-| `PointCreditConsumerIntegrationTest` | 真实 Kafka + 真实 MySQL：发一条事件 → 余额 = 期望积分、流水恰好一行；重发同一条 → 余额不变；**删掉去重表那一行再重发** → 余额仍不变（证明归档后靠业务唯一键兜住） |
+| `PointCreditConsumerIntegrationTest` | 真实 Kafka + 真实 MySQL：发一条事件 → 余额 = 期望积分、流水恰好一行；重发同一条 → 余额不变；**删掉去重表那一行再重发** → 余额仍不变（证明归档后靠业务唯一键兜住）；同一 `messageId` 换账户/换金额 → 不入账、原账不动、`reused` 计数；同订单改金额重放 → 消费不抛、不错账、`reused` 计数 |
 
 验收标准：
 
-1. 同一条 `messageId` 无论经过去重表还是不经过去重表，余额只加一次。
+1. 同一条 `messageId` 无论经过去重表还是不经过去重表，余额只加一次；换了账户或金额则不入账，
+   原账与流水不动，记 `result=reused` 而不是静默跳过。
 2. 新用户首次入账能自动建账户（没有账户行不再 NPE）。
 3. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
 

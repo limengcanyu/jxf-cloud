@@ -4,6 +4,7 @@ import com.spring.cloud.point.service.credit.PointCreditRepository;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import com.spring.cloud.point.service.service.PointService;
+import com.spring.cloud.point.service.service.impl.PointServiceImpl;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -128,8 +129,9 @@ class PointCreditConsumerIntegrationTest {
                 {"orderId":%d,"userId":"%s","commodityCode":"P001","count":2,"money":10.00,
                  "createdAt":"2026-12-10T09:00:00Z"}""".formatted(orderId, userId);
 
+        int creditedBefore = consumer.creditedCount();
         send(messageId, payload);
-        await(() -> consumer.creditedCount() == 1, "首次投递应完成入账");
+        await(() -> consumer.creditedCount() == creditedBefore + 1, "首次投递应完成入账");
 
         assertEquals(10, balance(userId));
         assertEquals(1, creditRepository.countFlow(messageId));
@@ -143,7 +145,7 @@ class PointCreditConsumerIntegrationTest {
         // 1. 同一 messageId 再投一次：去重表直接挡下，业务不执行
         send(messageId, payload);
         TimeUnit.SECONDS.sleep(3);
-        assertEquals(1, consumer.creditedCount());
+        assertEquals(creditedBefore + 1, consumer.creditedCount());
         assertEquals(10, balance(userId));
         assertEquals(1, consumedRows());
 
@@ -153,9 +155,53 @@ class PointCreditConsumerIntegrationTest {
         await(() -> consumedRows() == 1, "重放的消息应重新写入去重表");
         TimeUnit.SECONDS.sleep(2);
 
-        assertEquals(1, consumer.creditedCount(), "去重键归档后重放不应重复入账");
+        assertEquals(creditedBefore + 1, consumer.creditedCount(), "去重键归档后重放不应重复入账");
         assertEquals(10, balance(userId), "余额必须还是一次入账的结果");
         assertEquals(1, creditRepository.countFlow(messageId), "流水仍然只有一条");
+    }
+
+    @Test
+    @DisplayName("同一个 messageId 换了账户或金额：不入账、不动原账，记 reused")
+    void rejectsReusedMessageId() {
+        int orderId = Math.abs(UUID.randomUUID().hashCode() % 1_000_000);
+        String userId = "REUSE-" + orderId;
+        String messageId = "order-created:" + orderId;
+        double reusedBefore = counter("reused");
+        double appliedBefore = counter("applied");
+        assertTrue(pointService.creditOnce(messageId, userId, 7, orderId));
+
+        assertFalse(pointService.creditOnce(messageId, userId + "-other", 7, orderId), "换账户不能入账");
+        assertFalse(pointService.creditOnce(messageId, userId, 9, orderId), "换金额不能入账");
+
+        assertEquals(7, balance(userId), "原账不能被改动");
+        assertEquals(0, balance(userId + "-other"), "换账户的那次不能给新账户建行");
+        assertEquals(1, creditRepository.countFlow(messageId), "流水仍然只有一条");
+        assertEquals(1, lotCount(userId), "不能多建批");
+        assertEquals(0, lotCount(userId + "-other"));
+        assertEquals(2, counter("reused") - reusedBefore);
+        assertEquals(1, counter("applied") - appliedBefore, "只有第一次真入账");
+    }
+
+    @Test
+    @DisplayName("同订单改金额重放：消费不抛、不错账，靠 reused 指标暴露")
+    void reusedMessageDoesNotStallConsumer() throws Exception {
+        int orderId = Math.abs(UUID.randomUUID().hashCode() % 1_000_000);
+        String userId = "REPLAY-" + orderId;
+        String messageId = "order-created:" + orderId;
+        double reusedBefore = counter("reused");
+        int creditedBefore = consumer.creditedCount();
+        send(messageId, firstPayload(orderId, userId));
+        await(() -> consumer.creditedCount() == creditedBefore + 1, "首条事件应完成入账");
+
+        // 换一个去重键（模拟运维重放），但 orderId 与金额对不上：业务层必须认出「不是同一笔」
+        send("replay-" + UUID.randomUUID(), secondPayload(orderId, userId));
+        await(() -> consumedRows() == 2, "重放的消息应被消费掉（写入去重表），不能卡在退避里");
+
+        await(() -> counter("reused") - reusedBefore >= 1, "重放的脏事件应记 reused");
+        assertEquals(creditedBefore + 1, consumer.creditedCount(), "第二次不应算入账成功");
+        assertEquals(10, balance(userId), "余额仍是首条事件的 10 分");
+        assertEquals(1, creditRepository.countFlow(messageId));
+        assertEquals(1, counter("reused") - reusedBefore);
     }
 
     @Test
@@ -193,6 +239,21 @@ class PointCreditConsumerIntegrationTest {
         assertEquals(1, lotCount(userId), "重复消息不应重复建批");
         assertEquals(5, lotTotal(userId));
         assertEquals(5, balance(userId));
+    }
+
+    private double counter(String result) {
+        Counter counter = meterRegistry.find(PointServiceImpl.CREDIT_METRIC).tag("result", result).counter();
+        return counter == null ? 0 : counter.count();
+    }
+
+    private static String firstPayload(int orderId, String userId) {
+        return "{\"orderId\":" + orderId + ",\"userId\":\"" + userId + "\",\"commodityCode\":\"P001\","
+                + "\"count\":2,\"money\":10.00,\"createdAt\":\"2026-12-10T09:00:00Z\"}";
+    }
+
+    private static String secondPayload(int orderId, String userId) {
+        return "{\"orderId\":" + orderId + ",\"userId\":\"" + userId + "\",\"commodityCode\":\"P001\","
+                + "\"count\":3,\"money\":12.00,\"createdAt\":\"2026-12-10T09:00:00Z\"}";
     }
 
     private int lotCount(String userId) {

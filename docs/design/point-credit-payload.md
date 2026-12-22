@@ -87,5 +87,16 @@ if (!pointCreditRepository.insertFlow(messageId, pointCode, count, orderId)) {
    - 同 `messageId` 换金额 → `false`、余额不变、`reused=1`。
 2. **消费链**（同文件，发真实事件）：同 `orderId`、`money` 不同的事件被消费后**不抛**（不进退避/死信）、
    流水仍只有一行、`reused=1`。这条钉住第 3 节的取舍。
-3. **变异**：① 去掉比对（撞键一律当 `duplicate`）→ 换账户那条红；
+3. **变异**：① 比对从「且」改成「或」（只比账户或只比数量）→ 换账户那条红；
    ② `reused` 记成 `duplicate` → 同一条红。
+
+## 8. 已开发并测过（2026-12-22）
+
+- `PointCreditRepository` 新增 `findFlow(messageId)` 与 `StoredFlow(pointCode, count, orderId)`；
+  `insertFlow` 不动，比对放在 service（仓储只管 SQL）。
+- `PointServiceImpl.creditOnce` 撞键后走 `ensureSameCredit`；新增 `CREDIT_METRIC = athena.point.credit`，
+  三条 `result` 闭集；不一致打带两边值的 `WARN`，返回 `false` 不抛。
+- 测试：`PointCreditConsumerIntegrationTest` 3 → 5 条（服务层复用 + 消费链重放），模块全量 123 → 125 全绿。
+- 顺带修了该测试的两个「跨用例累加」假设：`creditedCount` 与计数器一律用差值断言，不再依赖方法执行顺序。
+- 变异两条各自被抓（见第 7 节第 3 点）。
+- 未加列、未改 `uk_message_id`、未动 `GET /point/increase`。

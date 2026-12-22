@@ -7,6 +7,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Optional;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -47,6 +48,21 @@ public class PointCreditRepository {
             log.debug("流水已存在，跳过重复入账：messageId={}", messageId);
             return false;
         }
+    }
+
+    /**
+     * 按 {@code messageId} 查已入账的流水，没有返回空。
+     *
+     * <p>只在「撞了唯一键」这条冷路径上调用：用来判断这次要记的和库里那笔是不是同一笔。</p>
+     */
+    public Optional<StoredFlow> findFlow(String messageId) {
+        List<StoredFlow> rows = jdbcTemplate.query("""
+                SELECT point_code, count, order_id
+                FROM point_flow WHERE message_id = ?""",
+                (rs, rowNum) -> new StoredFlow(rs.getString("point_code"), rs.getInt("count"),
+                        rs.getObject("order_id", Integer.class)),
+                messageId);
+        return rows.stream().findFirst();
     }
 
     /**
@@ -99,5 +115,11 @@ public class PointCreditRepository {
         Integer total = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM point_flow WHERE message_id = ?", Integer.class, messageId);
         return total == null ? 0 : total;
+    }
+
+    /**
+     * 已入账流水的身份字段。{@code orderId} 只为日志留证，不参与比对。
+     */
+    public record StoredFlow(String pointCode, int count, Integer orderId) {
     }
 }
