@@ -1,0 +1,61 @@
+# 发布与回滚运维链路：现在能回答什么
+
+> 状态：收口（2026-12-22）。这条链路从「发布人自己记」做到「库里、接口里、值班命令里都能问到」，
+> 到这里先停一停——再加字段是给值班多挤一句舒适度，收益不如把力气挪到业务侧。
+
+## 1. 一句话
+
+发布这件事原来只在发布人的终端里发生过：发没发、冒烟过没过、这批齐不齐、上次是谁发的、还能退几个版本，
+全靠人记和翻聊天记录。现在这些都落进 `release_record` 一张表，读侧是 13 个只读口 + 一段值班命令。
+
+## 2. 问题 → 入口 → 答案
+
+| 想知道 | 问谁 | 答案长什么样 |
+| --- | --- | --- |
+| 这次发成了没有、冒烟过没过 | `POST /release/report`（`release.sh` 自动上报） | 落库一条 `kind=release`，`ok`/失败原因进 `report_json` |
+| 最近十次都有谁、发了什么镜像 | `GET /release/history` | 倒序行：`application`/`kind`/`image`/`revision`/`environment`/`trigger`/`operator`/`batchNo` |
+| 按条件翻历史 | `/release/history?application=&kind=&image=&operator=&environment=&trigger=&batchNo=&sinceHours=&limit=` | 条件精确匹配，空白当没给 |
+| 某个服务发了几个版本、这版是第几格 | `GET /release/versions?application=` | 台账：每 tag 一行，`releases`/`failed`/`earlier` |
+| 各服务近期表现 | `GET /release/stats`、`/release/operator-stats` | 次数、成功率、同镜像重启、回滚存活、按人 |
+| 这一批到底发全了没有 | `GET /release/batch?batchNo=&applications=` | `expected`/`reported`/`failed`/`missing` + 每服务 `state ∈ ok\|failed\|missing` |
+| 这批里谁重发过 | 同上，每项 `attempts` | 记录条数；`missing` 是 0。脚本那句会补「发过不止一次：order-service 2 次」 |
+| 值班怎么一眼看一组 | `release.sh --status --services a,b [--batch-no CHG-…]` | 只读体检；带批次号时汇总下多一行「这批（…）：…」 |
+| 还能退几个版本、退回哪里 | `GET /release/rollback-targets`、`release.sh --rollback` 当场提示 | 目标版本发过没有、跨度几格、候选版本、若回滚预演 |
+| 回滚撤的是哪一版 | `GET /release/record?id=` | `rolledBackFrom` / `rolledBackBy` 双侧关联 |
+| 发布单本身 | `release.sh --ticket`（`logs/release-<app>.md`） | 批次、环境、触发、跨度、报告链接、体检结论 |
+| 表攒了多少、能删多少 | `GET /release/retention`（含四档 `tiers`）、`POST /release/retention/cleanup` | 总量/超期/可删/被钉住；清理结果带删掉的区间 |
+| 索引结构对不对 | `GET /release/schema`、启动时 `ReleaseSchemaCheck` | `OK`/`MISSING`（带可粘的 ALTER）/`UNKNOWN` |
+
+写口只有两个：`/release/report` 与 `/release/rollback`。其余全是只读，读不到就说「算不出」，不改退出码。
+
+## 3. 三条贯穿全链的口径
+
+- **环境**：`environment` 是可选筛选，不是必填。13 个口里 11 个收它；`record`、`retention`、
+  `retention/cleanup`、`schema` 在 `EXPLAINED` 名单里写明为什么不筛（按 id 查、库级容量、库级结构）。
+  名单由 `ReleaseReportControllerEnvironmentTest` 用反射钉住，新增读口不表态就红。
+- **批次**：批次号是**人给的变更单号**（`--batch-no`），不是自动生成、没有批次表、没有状态机。
+  「齐了没有」靠清单与记录比对算，不靠额外状态。老记录 `batch_no IS NULL`，天然不进任何批次。
+- **kind**：`release` 与 `rollback` 分开存，回滚单只带 `kind` 与 `rolledBackTo`，不带冒烟计数。
+
+## 4. 刻意不做
+
+不做批次表 / 批次状态机 / 按批回滚 / 自动生成批次号；`/release/record` 不显示批次；
+不按 `attempts` 排序或筛选；不给 `--status` 加 `--json`；不接 `/actuator/health`；
+不做分布式发布锁、发布记录自动清理定时任务、Grafana annotation 画回滚事件；
+`operator`/`environment` 不加索引，不做按人模糊匹配。理由都写在各篇设计里，不在这里复述。
+
+## 5. 回归基线（2026-12-22）
+
+- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **673** 条。
+  并行构建（`-T 1C`）时 `athena-point-service` 的 Kafka IT 会因容器同时启动抢资源而超时
+  （`Wait strategy failed`），单跑 47 秒通过——这是环境，不是代码；回归请串行跑。
+- **alert-service**：单测 **122**（指标 15、服务 85、留存 13、结构体检 6、读口表态 3），
+  `ReleaseReportIntegrationTest` **IT 55**（真 MySQL 8.4 + 真 HTTP）。
+- **脚本**：`release.sh --self-check` **516 条 / 五十二种剧本**全绿；`verify.sh --k8s-only` 各段 OK
+  （docs 12 处数字、metrics 6 指标/87 查询、release-params 69 函数/225 局部变量、release-reads 16 地址）。
+- Testcontainers 容器每次跑完都清，只清 `label=org.testcontainers=true`。
+
+## 6. 下一步
+
+这条链路收口后转业务侧，按「设计 → 开发 → 测试 → 验收」一件一件来；候选从订单幂等边界、
+库存扣减与归档时序、outbox 补偿与巡检、网关超时与重试语义里挑一个真问题。挑之前先扫缺口，不空谈。
