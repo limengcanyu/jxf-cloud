@@ -153,8 +153,27 @@ GET /release/batch?batchNo=CHG-20261222-01&applications=order-service,stock-serv
 
 - 批次表、批次状态机、「一批只能发一次」的约束；
 - 按批次回滚（撤整批是三个命令，不是一条）；
-- `/release/history?batchNo=` 筛选（等有人真要从历史里翻「这批第一次是什么时候」再加）；
 - 自动生成批次号。
+
+## 7.1 按批翻历史（后续加的）
+
+「这批里谁重发过、几点发的、第几次才过」——`/release/batch` 只答「现在到哪了」，
+要翻过程就得让 `/release/history` 也能按批筛：
+
+```
+GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=athena-prod
+```
+
+- `batchNo` 精确匹配 `batch_no`；空白当没给；≤64 字符、拒控制字符（与上报口同一口径，
+  入口不同、判据一份）。
+- 与 `application` / `kind` / `image` / `operator` / `environment` / `trigger` / `sinceHours` / `limit`
+  自由叠加：想只看「这批里 order 那两条」就再加 `&application=order-service`。
+- **行里也带 `batchNo`**（不属于任何一批的老记录是 `null`）。理由：筛的时候满屏同值看不出差别，
+  但平时翻「最近十次」时能一眼看出「这两条是同一次上线」，比再点开每张单子便宜。
+- 索引就用 `idx_release_batch (batch_no, application)` 的左前缀；排序仍是 `finished_at DESC, id DESC`，
+  批内几十行 filesort 可忽略——不为它再加 `(batch_no, finished_at)`。
+- 不做 `attempts` 字段（「这批里这个服务发了几次」）：`/release/batch` 已经答了状态，
+  次数在 history 里数得出来；加一个要改聚合 SQL 的字段，收益不值。
 
 ## 8. 验证计划
 
