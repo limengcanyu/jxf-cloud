@@ -1,6 +1,8 @@
 package com.spring.cloud.point.service.adjust;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRepository;
 import com.spring.cloud.point.service.dto.PointAdjustSummary;
 import com.spring.cloud.point.service.dto.PointAdjustView;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -38,8 +40,14 @@ class PointAdjustQueryTest {
         repository = mock(PointAdjustRepository.class);
         PointLotProperties properties = new PointLotProperties();
         properties.setTtl(java.time.Duration.ofDays(365));
+        PlatformTransactionManager transactionManager = mock(PlatformTransactionManager.class);
         service = new PointAdjustService(repository, mock(PointLotRepository.class), properties,
-                mock(PlatformTransactionManager.class), new SimpleMeterRegistry());
+                transactionManager, conflictRecorder(transactionManager), new SimpleMeterRegistry());
+    }
+
+    private static PointIdempotencyConflictRecorder conflictRecorder(PlatformTransactionManager manager) {
+        return new PointIdempotencyConflictRecorder(
+                mock(PointIdempotencyConflictRepository.class), manager);
     }
 
     @Test

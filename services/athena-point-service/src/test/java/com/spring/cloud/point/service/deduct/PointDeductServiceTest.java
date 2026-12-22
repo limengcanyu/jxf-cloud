@@ -3,6 +3,8 @@ package com.spring.cloud.point.service.deduct;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.dto.PointDeductRequest;
 import com.spring.cloud.point.service.dto.PointDeductResult;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRepository;
 import com.spring.cloud.point.service.lot.PointLotRepository;
 import com.spring.cloud.point.service.reconcile.PointReconcileRepository;
 import com.spring.cloud.point.service.reconcile.PointReconciler;
@@ -62,6 +64,8 @@ class PointDeductServiceTest {
 
     private SimpleMeterRegistry registry;
 
+    private PointIdempotencyConflictRecorder conflictRecorder;
+
     @BeforeEach
     void setUp() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource();
@@ -75,9 +79,11 @@ class PointDeductServiceTest {
         jdbcTemplate.update("DELETE FROM point_lot");
 
         registry = new SimpleMeterRegistry();
+        DataSourceTransactionManager transactionManager = new DataSourceTransactionManager(dataSource);
+        conflictRecorder = new PointIdempotencyConflictRecorder(
+                new PointIdempotencyConflictRepository(jdbcTemplate), transactionManager);
         service = new PointDeductService(new PointDeductRepository(jdbcTemplate),
-                new PointLotRepository(jdbcTemplate),
-                new DataSourceTransactionManager(dataSource), registry);
+                new PointLotRepository(jdbcTemplate), transactionManager, conflictRecorder, registry);
     }
 
     @Test

@@ -1,6 +1,7 @@
 package com.spring.cloud.point.service.service.impl;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
 import com.spring.cloud.point.service.credit.PointCreditRepository;
 import com.spring.cloud.point.service.credit.PointCreditRepository.StoredFlow;
 import com.spring.cloud.point.service.dto.PointFlowSummary;
@@ -89,6 +90,9 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
     @Autowired
     private MeterRegistry meterRegistry;
 
+    @Autowired
+    private PointIdempotencyConflictRecorder conflictRecorder;
+
     @Override
     public void increase(String pointCode, int count) {
         if (pointCode.equals("point-2")) {
@@ -161,6 +165,8 @@ public class PointServiceImpl extends ServiceImpl<PointMapper, Point> implements
             credit("duplicate");
             return;
         }
+        conflictRecorder.record(PointIdempotencyConflictRecorder.KIND_CREDIT, messageId,
+                flow.pointCode(), flow.count(), pointCode, count);
         credit("reused");
         log.warn("同一个 messageId 报了另一笔积分，未入账：messageId={}，已入账 pointCode={} count={}，"
                         + "本次 pointCode={} count={}",

@@ -113,6 +113,7 @@ class PointCreditConsumerIntegrationTest {
 
     @BeforeEach
     void clean() {
+        jdbcTemplate.update("DELETE FROM point_idempotency_conflict");
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
         jdbcTemplate.update("DELETE FROM point_lot");
@@ -179,6 +180,7 @@ class PointCreditConsumerIntegrationTest {
         assertEquals(1, lotCount(userId), "不能多建批");
         assertEquals(0, lotCount(userId + "-other"));
         assertEquals(2, counter("reused") - reusedBefore);
+        assertEquals(2, conflicts("CREDIT", messageId), "两次冲突各记一行明细");
         assertEquals(1, counter("applied") - appliedBefore, "只有第一次真入账");
     }
 
@@ -239,6 +241,13 @@ class PointCreditConsumerIntegrationTest {
         assertEquals(1, lotCount(userId), "重复消息不应重复建批");
         assertEquals(5, lotTotal(userId));
         assertEquals(5, balance(userId));
+    }
+
+    private int conflicts(String kind, String bizKey) {
+        Integer total = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_idempotency_conflict WHERE kind = ? AND biz_key = ?",
+                Integer.class, kind, bizKey);
+        return total == null ? 0 : total;
     }
 
     private double counter(String result) {

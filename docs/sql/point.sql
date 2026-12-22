@@ -62,6 +62,22 @@ CREATE TABLE IF NOT EXISTS point_lot
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='积分批次';
 
+CREATE TABLE IF NOT EXISTS point_idempotency_conflict
+(
+    id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    kind           VARCHAR(16)  NOT NULL COMMENT 'DEDUCT/ADJUST/CREDIT',
+    biz_key        VARCHAR(128) NOT NULL COMMENT '被复用的幂等键',
+    expected_code  VARCHAR(64)  NOT NULL COMMENT '库里那一笔的账户',
+    expected_count INT          NOT NULL COMMENT '库里那一笔的数量',
+    actual_code    VARCHAR(64)  NOT NULL COMMENT '本次请求的账户',
+    actual_count   INT          NOT NULL COMMENT '本次请求的数量',
+    created_at     DATETIME(3)  NOT NULL,
+    PRIMARY KEY (id),
+    KEY idx_kind_created (kind, created_at),
+    KEY idx_biz_key (biz_key)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='幂等键冲突明细：同一把钥匙被用来记另一笔账';
+
 -- 存量回填：上线时 point_lot 为空，必须为已有余额补一个批次，否则对账第三条检查会全线告警。
 -- 不按流水逐条回填：有扣减的账户里「正流水合计」大于余额，回填后批次合计仍不等于余额。
 -- 因此每个「完全没有批次」的账户按当前余额建一个永不过期批次。

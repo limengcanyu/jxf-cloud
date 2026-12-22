@@ -104,3 +104,21 @@ GET /point/idempotency-conflict?kind=&limit=20&beforeId=
    倒序、`kind` 过滤、`limit=2` 时 `hasMore=true` 且游标翻页不重不漏、`kind` 非法 400、`limit` 越界 400。
 3. **变异**：① 把 `REQUIRES_NEW` 去掉 → 扣减/调账那两条红（409 回滚后查不到明细）；
    ② `expected`/`actual` 写反 → 明细断言红。
+
+## 9. 已开发并测过（2026-12-22）
+
+- `docs/sql/point.sql`：新增 `point_idempotency_conflict`（kind / biz_key / expected_* / actual_* / created_at），
+  两个索引 `idx_kind_created`、`idx_biz_key`。
+- 新增 `PointIdempotencyConflictRepository`（insert + 键集分页查询）、`PointIdempotencyConflictRecorder`
+  （`TransactionTemplate` + `PROPAGATION_REQUIRES_NEW`，写失败只 `WARN`）、`PointIdempotencyConflictService`
+  （kind 闭集、limit 1~100、beforeId 正整数）、`PointIdempotencyConflictController`
+  （`GET /point/idempotency-conflict`，只读无开关）。
+- 三个入口挂上：`PointDeductService`（`DEDUCT`）、`PointAdjustService`（`ADJUST`）、
+  `PointServiceImpl.creditOnce`（`CREDIT`）；`PointDeductService` / `PointAdjustService` 构造器多一个 recorder 参数。
+- 测试：`PointIdempotencyConflictTest`（4 条，扣减/调账 409 后明细仍在、同参重放不写、同键撞两次记两行）、
+  `PointIdempotencyConflictQueryTest`（6 条，倒序、kind 过滤、翻页、参数校验、空表）、
+  `PointAdjustHttpTest` 加 1 条（409 后能从接口查到明细）、`PointCreditConsumerIntegrationTest` 加断言。
+  模块全量 **125 → 136** 全绿。
+- 变异两条各自被抓：传播行为改回 `REQUIRED` → 扣减/调账两条红；`expected`/`actual` 写反 → 明细断言红。
+- 踩坑：同一 fork 里连跑 `PointAdjustHttpTest` + `PointCreditConsumerIntegrationTest`（各起 MySQL/Tomcat/Kafka）
+  会出现 `Failed to obtain JDBC Connection`，单跑与模块全量都正常——属于容器资源争抢，不是代码问题。

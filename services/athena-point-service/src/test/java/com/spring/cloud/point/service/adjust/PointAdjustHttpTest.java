@@ -81,6 +81,7 @@ class PointAdjustHttpTest {
 
     @BeforeEach
     void clean() {
+        jdbcTemplate.update("DELETE FROM point_idempotency_conflict");
         jdbcTemplate.update("DELETE FROM point_adjust");
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
@@ -135,6 +136,29 @@ class PointAdjustHttpTest {
         assertFalse(JSON.parseObject(retry.body()).getJSONObject("data").getBooleanValue("applied"));
         assertEquals(30, getFlow().getIntValue("balance"));
         assertEquals(1, getFlow().getJSONArray("flows").size());
+    }
+
+    @Test
+    @DisplayName("换账户 409 之后，冲突明细能在 /point/idempotency-conflict 查到")
+    void recordsConflictVisibleThroughEndpoint() throws Exception {
+        assertEquals(200, post(body("H-8", 30, "COMPENSATE", "r", "rock")).statusCode());
+        String otherAccount = JSON.toJSONString(Map.of("adjustNo", "H-8", "pointCode", "U-other",
+                "count", 30, "mode", "COMPENSATE", "reason", "r", "operator", "rock"));
+        assertEquals(409, post(otherAccount).statusCode());
+
+        HttpResponse<String> response = CLIENT.send(HttpRequest.newBuilder(
+                        URI.create(base() + "/point/idempotency-conflict?kind=ADJUST")).GET().build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(200, response.statusCode(), response.body());
+        JSONObject data = JSON.parseObject(response.body()).getJSONObject("data");
+        assertFalse(data.getBooleanValue("hasMore"));
+        assertEquals(1, data.getJSONArray("conflicts").size());
+        JSONObject conflict = data.getJSONArray("conflicts").getJSONObject(0);
+        assertEquals("H-8", conflict.getString("bizKey"));
+        assertEquals(ACCOUNT, conflict.getString("expectedCode"));
+        assertEquals(30, conflict.getIntValue("expectedCount"));
+        assertEquals("U-other", conflict.getString("actualCode"));
+        assertEquals(30, conflict.getIntValue("actualCount"));
     }
 
     @Test

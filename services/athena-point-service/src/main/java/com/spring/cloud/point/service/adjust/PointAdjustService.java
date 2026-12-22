@@ -1,6 +1,7 @@
 package com.spring.cloud.point.service.adjust;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
 import com.spring.cloud.point.service.adjust.PointAdjustRepository.StoredAdjust;
 import com.spring.cloud.point.service.dto.PointAdjustRequest;
 import com.spring.cloud.point.service.dto.PointAdjustResult;
@@ -67,6 +68,8 @@ public class PointAdjustService {
 
     private final PointAdjustRepository repository;
 
+    private final PointIdempotencyConflictRecorder conflictRecorder;
+
     private final PointLotRepository lotRepository;
 
     private final PointLotProperties lotProperties;
@@ -85,9 +88,10 @@ public class PointAdjustService {
 
     public PointAdjustService(PointAdjustRepository repository, PointLotRepository lotRepository,
                               PointLotProperties lotProperties, PlatformTransactionManager transactionManager,
-                              MeterRegistry meterRegistry) {
+                              PointIdempotencyConflictRecorder conflictRecorder, MeterRegistry meterRegistry) {
         this.repository = repository;
         this.lotRepository = lotRepository;
+        this.conflictRecorder = conflictRecorder;
         this.lotProperties = lotProperties;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.appliedCounter = counter(meterRegistry, "applied");
@@ -266,6 +270,8 @@ public class PointAdjustService {
         }
         if (!same) {
             reusedCounter.increment();
+            conflictRecorder.record(PointIdempotencyConflictRecorder.KIND_ADJUST, request.adjustNo(),
+                    found.pointCode(), found.count(), request.pointCode(), request.count());
             throw new ApiException(HttpStatus.CONFLICT,
                     "同一个 adjustNo 之前调的是另一笔（账户、模式或金额不同），请换一个 adjustNo");
         }

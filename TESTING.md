@@ -228,6 +228,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 `PointDeductLotTest`（athena-point-service）验扣减与批次的联动：扣减先消耗最早到期批次、跨批继续消耗、永不过期最后扣、扣光后批次合计为 0；最关键的一条是**余额不足时 409 且批次消耗随事务回滚**——扣减的顺序是「写负流水 → 消耗批次 → 条件扣余额」，如果三步不在一个事务里，一次失败的扣减会白白吃掉用户的批次。
 
+`PointIdempotencyConflictTest` / `PointIdempotencyConflictQueryTest`（athena-point-service）验幂等键冲突明细：扣减换数量、调账换金额都在 409 之后留下一行（说明 `REQUIRES_NEW` 真的独立提交，外层回滚带不走它），方向是「库里 30、本次 40」；同参重放不写明细；同一把钥匙撞两次记两行。查询侧验倒序、`kind` 过滤（不区分大小写、回显归一化值）、`limit=2` 时 `hasMore=true` 且游标翻页不重不漏、`kind`/`limit`/`beforeId` 越界 400、空表。`PointAdjustHttpTest` 另加一条端到端：换账户 409 后能从 `GET /point/idempotency-conflict` 查到那一行。两条变异都被抓住：传播行为改回 `REQUIRED` → 扣减/调账两条红；`expected`/`actual` 写反 → 明细断言红。
+
 `PointExpireSchedulerTest`（athena-point-service）验过期任务：到期批次清零、写 `point-expire:<lotId>` 负流水、余额同步减少，且余额与批次合计仍然相等；重复跑不重复冲减（流水唯一键）；**余额不足以冲减时整批回滚**——批次剩余保持原值、不留「只有流水没有余额变动」的记录、`failed` 指标 +1；`expire_at` 为 `NULL` 的永久批次不被处理；`batch-size=2` 时三轮只处理两批；调度器启停与「间隔为 0 / batch-size 为 0 直接抛异常」。`PointCreditConsumerIntegrationTest` 另加一条：`creditOnce` 入账后批次到期时间约 365 天，重复消息不会重复建批。
 
 `HealthProbeIntegrationTest`（athena-point-service）用真实 Tomcat + 真实 MySQL 验探针契约：`/actuator/health/readiness`、`/liveness`、整体 `/health` 都返回 200 且 `UP`；再直接读 `Environment` 断言 `server.shutdown=graceful`、`spring.lifecycle.timeout-per-shutdown-phase=20s`，以及 **readiness 分组含 `db`、liveness 分组只有 `livenessState`**。后一条是这套配置里最容易被后改坏的地方：`db` 一旦进了 liveness，数据库抖动就会变成全集群重启，所以用用例把它钉住。

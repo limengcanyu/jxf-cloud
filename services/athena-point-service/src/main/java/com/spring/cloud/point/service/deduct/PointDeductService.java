@@ -1,6 +1,7 @@
 package com.spring.cloud.point.service.deduct;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
 import com.spring.cloud.point.service.deduct.PointDeductRepository.DeductedFlow;
 import com.spring.cloud.point.service.dto.PointDeductRequest;
 import com.spring.cloud.point.service.dto.PointDeductResult;
@@ -43,6 +44,8 @@ public class PointDeductService {
 
     private final PointLotRepository lotRepository;
 
+    private final PointIdempotencyConflictRecorder conflictRecorder;
+
     private final TransactionTemplate transactionTemplate;
 
     private final Counter appliedCounter;
@@ -56,9 +59,11 @@ public class PointDeductService {
     private final Counter reusedCounter;
 
     public PointDeductService(PointDeductRepository repository, PointLotRepository lotRepository,
-                              PlatformTransactionManager transactionManager, MeterRegistry meterRegistry) {
+                              PlatformTransactionManager transactionManager,
+                              PointIdempotencyConflictRecorder conflictRecorder, MeterRegistry meterRegistry) {
         this.repository = repository;
         this.lotRepository = lotRepository;
+        this.conflictRecorder = conflictRecorder;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.appliedCounter = counter(meterRegistry, "applied");
         this.duplicateCounter = counter(meterRegistry, "duplicate");
@@ -97,6 +102,8 @@ public class PointDeductService {
             // orderId 不比——它是来源标注，不是身份
             if (!Objects.equals(flow.pointCode(), request.pointCode()) || flow.count() != request.count()) {
                 reusedCounter.increment();
+                conflictRecorder.record(PointIdempotencyConflictRecorder.KIND_DEDUCT, request.deductNo(),
+                        flow.pointCode(), flow.count(), request.pointCode(), request.count());
                 throw new ApiException(HttpStatus.CONFLICT,
                         "同一个 deductNo 之前扣的是另一笔（账户或数量不同），请换一个 deductNo");
             }

@@ -3,6 +3,8 @@ package com.spring.cloud.point.service.deduct;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.point.service.dto.PointDeductRequest;
 import com.spring.cloud.point.service.dto.PointDeductResult;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
+import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRepository;
 import com.spring.cloud.point.service.lot.PointLotRepository;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
@@ -62,8 +64,12 @@ class PointDeductLotTest {
         jdbcTemplate.update("DELETE FROM point_flow");
         jdbcTemplate.update("DELETE FROM point_tbl");
         lotRepository = new PointLotRepository(jdbcTemplate);
+        DataSourceTransactionManager transactionManager = new DataSourceTransactionManager(dataSource);
         service = new PointDeductService(new PointDeductRepository(jdbcTemplate), lotRepository,
-                new DataSourceTransactionManager(dataSource), new SimpleMeterRegistry());
+                transactionManager,
+                new PointIdempotencyConflictRecorder(new PointIdempotencyConflictRepository(jdbcTemplate),
+                        transactionManager),
+                new SimpleMeterRegistry());
     }
 
     @Test
