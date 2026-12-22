@@ -177,6 +177,25 @@ GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=a
 - 不做 `attempts` 字段（「这批里这个服务发了几次」）：`/release/batch` 已经答了状态，
   次数在 history 里数得出来；加一个要改聚合 SQL 的字段，收益不值。
 
+## 7.2 值班时按批看一组（后续加的）
+
+发布当场那句「这批到哪了」只写在发布人的终端里。第二天值班的人想知道同一件事，
+手里只有一组服务名：
+
+```
+./scripts/release.sh --status --services order-service,stock-service,point-service \
+    --batch-no CHG-20261222-01 --alert-url "$ALERT_SERVICE_URL"
+```
+
+- 复用同一份读法（`/release/batch` + 清单），把那句话挪到汇总下面一行：
+  `   - 这批（CHG-…）：3 个服务 2 个已发、1 个还没发（point-service）`。
+- **必须配 `--services`**：一个服务谈不上「这批齐了没有」（清单就是判断「本该有谁」的唯一来源）。
+  只给 `--status` 不给 `--services` 时仍退出 2，提示指路 `--services`——与原来那句一致，
+  老用法（写成互斥）不用改脚本就能读懂。
+- 仍然只读：不发布、不建静默、不上报、不写单子；读不到写 `算不出（读不到 /release/batch）`、
+  退出 0（和其它读数一个口径）。
+- `--rollback` 仍不许带 `--batch-no`（撤一个服务跟这批齐不齐无关）。
+
 ## 8. 验证计划
 
 1. **单测**（`ReleaseReportServiceTest`）：`batchNo` 长度/控制字符/空串；`/release/batch` 的
