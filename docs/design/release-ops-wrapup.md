@@ -46,14 +46,22 @@
 
 ## 5. 回归基线（2026-12-22）
 
-- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **677** 条（含后续补的订单/库存键复用各一条单测与一条 IT）。
+- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **679** 条（含后续补的订单/库存/积分键复用各一条单测，与库存、积分各一条 HTTP/IT）。
   并行构建（`-T 1C`）时 `athena-point-service` 的 Kafka IT 会因容器同时启动抢资源而超时
   （`Wait strategy failed`），单跑 47 秒通过——这是环境，不是代码；回归请串行跑。
 - **alert-service**：单测 **122**（指标 15、服务 85、留存 13、结构体检 6、读口表态 3），
   `ReleaseReportIntegrationTest` **IT 55**（真 MySQL 8.4 + 真 HTTP）。
 - **脚本**：`release.sh --self-check` **516 条 / 五十二种剧本**全绿；`verify.sh --k8s-only` 各段 OK
   （docs 12 处数字、metrics 6 指标/87 查询、release-params 69 函数/225 局部变量、release-reads 16 地址）。
-- Testcontainers 容器每次跑完都清，只清 `label=org.testcontainers=true`。
+- Testcontainers 容器每次跑完都清，只清 `label=org.testcontainers=true`，**并且要带 `-v`**：
+  `docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --format "{{.ID}}")`。
+  `mysql:8.4` 镜像声明了 `VOLUME /var/lib/mysql`，每个测试容器都会带一个匿名卷（~200 MB），
+  不带 `-v` 就留在 Docker VM 里。跑十来轮攒到 240 个卷、31 GB，把 VM 写满后新建容器直接
+  `InnoDB ... error number 28 (No space left on device)` 退出，表现成一批 mysql 容器起不来、
+  测试连不上（`Communications link failure` / 等 `SELECT 1` 超时），很像代码或并发问题，其实是磁盘。
+  真遇到了：先 `docker system df` 看 `Local Volumes` 的可回收量，再 `docker volume prune -f`
+  清掉**无引用的匿名卷**（`LINKS=0`；用户的具名卷挂在运行中的容器上，不会被清）。
+
 
 ## 6. 下一步
 
