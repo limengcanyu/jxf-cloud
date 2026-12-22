@@ -46,7 +46,7 @@
 
 ## 5. 回归基线（2026-12-22）
 
-- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **708** 条（含后续补的键复用用例：订单 1 单测 + 1 IT、库存 1 单测 + 1 IT、积分扣减 1 单测 + 1 HTTP、积分调账 3 单测 + 2 HTTP、积分入账 1 服务层复用 + 1 消费链重放、冲突明细 4 写入 + 6 查询 + 1 HTTP、冲突明细归档 3 真库 + 5 调度 + 3 端点）。
+- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **713** 条（含后续补的键复用用例：订单 1 单测 + 1 IT、库存 1 单测 + 1 IT、积分扣减 1 单测 + 1 HTTP、积分调账 3 单测 + 2 HTTP、积分入账 1 服务层复用 + 1 消费链重放、冲突明细 4 写入 + 6 查询 + 1 HTTP、冲突明细归档 3 真库 + 5 调度 + 3 端点、按 bizKey 精确查 4 查询 + 1 HTTP）。
   并行构建（`-T 1C`）时 `athena-point-service` 的 Kafka IT 会因容器同时启动抢资源而超时
   （`Wait strategy failed`），单跑 47 秒通过——这是环境，不是代码；回归请串行跑。
 - **alert-service**：单测 **122**（指标 15、服务 85、留存 13、结构体检 6、读口表态 3），
@@ -61,6 +61,13 @@
   测试连不上（`Communications link failure` / 等 `SELECT 1` 超时），很像代码或并发问题，其实是磁盘。
   真遇到了：先 `docker system df` 看 `Local Volumes` 的可回收量，再 `docker volume prune -f`
   清掉**无引用的匿名卷**（`LINKS=0`；用户的具名卷挂在运行中的容器上，不会被清）。
+- **同一台 Docker 上不要并行跑两套 Testcontainers 用例**。清理命令是按标签一刀切的
+  `docker rm -f $(docker ps -aq --filter "label=org.testcontainers=true")`，哪个会话执行都会把
+  别人正在用的容器一起删掉；受害方看到的是测试跑到一半 `Communications link failure` /
+  `Failed to obtain JDBC Connection`，而模块单独跑又全绿。2026-12-22 实际撞过：本仓全量回归与
+  同时进行的另一仓回归互相清容器，`athena-alert-service` 的 IT 跑了 739 秒才因连不上报 25 个错误，
+  单独跑只要 60 秒且全绿。判据是「失败点集中在数据库连接、且同时段有另一个构建在执行」——
+  等对方跑完重跑即可，不要改代码。
 
 
 ## 6. 下一步

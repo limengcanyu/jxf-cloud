@@ -22,13 +22,15 @@ public class PointIdempotencyConflictController {
     }
 
     /**
-     * 三个参数都声明成可选，缺参也走 service 校验，错误体始终是 {@code Result}。
+     * 四个参数都声明成可选，缺参也走 service 校验，错误体始终是 {@code Result}。
+     * {@code bizKey} 是精确匹配的那把幂等键，空白等于不传。
      */
     @GetMapping(path = "/idempotency-conflict")
     public Result conflicts(@RequestParam(value = "kind", required = false) String kind,
+                            @RequestParam(value = "bizKey", required = false) String bizKey,
                             @RequestParam(value = "limit", required = false) Integer limit,
                             @RequestParam(value = "beforeId", required = false) Long beforeId) {
         return Result.builder().code(Result.SUCCESS_CODE).message("ok")
-                .data(service.conflicts(kind, limit, beforeId)).build();
+                .data(service.conflicts(kind, bizKey, limit, beforeId)).build();
     }
 }

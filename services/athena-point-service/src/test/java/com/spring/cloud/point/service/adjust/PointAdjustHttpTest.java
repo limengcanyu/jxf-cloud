@@ -139,6 +139,29 @@ class PointAdjustHttpTest {
     }
 
     @Test
+    @DisplayName("换账户 409 之后，按 bizKey 一步查到那一行")
+    void findsConflictByBizKeyOverHttp() throws Exception {
+        assertEquals(200, post(body("H-9", 15, "COMPENSATE", "r", "rock")).statusCode());
+        String reusedNine = JSON.toJSONString(Map.of("adjustNo", "H-9", "pointCode", "U-other",
+                "count", 15, "mode", "COMPENSATE", "reason", "r", "operator", "rock"));
+        assertEquals(409, post(reusedNine).statusCode());
+        // 另造一条别的钥匙的冲突，确认过滤真的生效
+        assertEquals(200, post(body("H-10", 20, "COMPENSATE", "r", "rock")).statusCode());
+        String reusedTen = JSON.toJSONString(Map.of("adjustNo", "H-10", "pointCode", "U-other",
+                "count", 20, "mode", "COMPENSATE", "reason", "r", "operator", "rock"));
+        assertEquals(409, post(reusedTen).statusCode());
+
+        HttpResponse<String> response = CLIENT.send(HttpRequest.newBuilder(
+                        URI.create(base() + "/point/idempotency-conflict?bizKey=H-9")).GET().build(),
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+        assertEquals(200, response.statusCode(), response.body());
+        JSONObject data = JSON.parseObject(response.body()).getJSONObject("data");
+        assertFalse(data.getBooleanValue("hasMore"));
+        assertEquals(1, data.getJSONArray("conflicts").size());
+        assertEquals("H-9", data.getJSONArray("conflicts").getJSONObject(0).getString("bizKey"));
+    }
+
+    @Test
     @DisplayName("换账户 409 之后，冲突明细能在 /point/idempotency-conflict 查到")
     void recordsConflictVisibleThroughEndpoint() throws Exception {
         assertEquals(200, post(body("H-8", 30, "COMPENSATE", "r", "rock")).statusCode());

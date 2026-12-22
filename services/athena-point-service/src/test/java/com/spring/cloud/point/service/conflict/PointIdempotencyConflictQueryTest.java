@@ -69,14 +69,14 @@ class PointIdempotencyConflictQueryTest {
         repository.insert("ADJUST", "A-1", "u1", 5, "u1", 6);
         repository.insert("CREDIT", "order-created:9", "u1", 7, "u1", 9);
 
-        PointIdempotencyConflictSummary first = service.conflicts(null, 2, null);
+        PointIdempotencyConflictSummary first = service.conflicts(null, null, 2, null);
         assertTrue(first.hasMore());
         assertEquals(2, first.conflicts().size());
         assertEquals("CREDIT", first.conflicts().get(0).kind(), "最后写入的排最前");
         assertEquals("ADJUST", first.conflicts().get(1).kind());
 
         Long cursor = first.conflicts().get(1).id();
-        PointIdempotencyConflictSummary second = service.conflicts(null, 2, cursor);
+        PointIdempotencyConflictSummary second = service.conflicts(null, null, 2, cursor);
         assertFalse(second.hasMore());
         assertEquals(1, second.conflicts().size());
         assertEquals("DEDUCT", second.conflicts().get(0).kind());
@@ -88,7 +88,7 @@ class PointIdempotencyConflictQueryTest {
         repository.insert("DEDUCT", "D-1", "u1", 10, "u2", 20);
         repository.insert("ADJUST", "A-1", "u1", 5, "u1", 6);
 
-        PointIdempotencyConflictSummary summary = service.conflicts("deduct", null, null);
+        PointIdempotencyConflictSummary summary = service.conflicts("deduct", null, null, null);
         assertEquals(1, summary.conflicts().size());
         assertEquals("DEDUCT", summary.conflicts().get(0).kind());
         assertEquals("DEDUCT", summary.kind(), "回显归一化后的取值，客户端不用自己再比一次");
@@ -99,7 +99,7 @@ class PointIdempotencyConflictQueryTest {
     void returnsBothSides() {
         repository.insert("CREDIT", "order-created:9", "u1", 7, "u2", 9);
 
-        PointIdempotencyConflictView view = service.conflicts(null, null, null).conflicts().get(0);
+        PointIdempotencyConflictView view = service.conflicts(null, null, null, null).conflicts().get(0);
         assertEquals("order-created:9", view.bizKey());
         assertEquals("u1", view.expectedCode());
         assertEquals(7, view.expectedCount());
@@ -110,7 +110,7 @@ class PointIdempotencyConflictQueryTest {
     @Test
     @DisplayName("kind 闭集之外的取值是 400，不静默返回空列表")
     void rejectsUnknownKind() {
-        ApiException error = assertThrows(ApiException.class, () -> service.conflicts("STOCK", null, null));
+        ApiException error = assertThrows(ApiException.class, () -> service.conflicts("STOCK", null, null, null));
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatus());
     }
 
@@ -118,17 +118,60 @@ class PointIdempotencyConflictQueryTest {
     @DisplayName("limit 与 beforeId 越界都是 400")
     void rejectsInvalidPaging() {
         assertEquals(HttpStatus.BAD_REQUEST,
-                assertThrows(ApiException.class, () -> service.conflicts(null, 0, null)).getStatus());
+                assertThrows(ApiException.class, () -> service.conflicts(null, null, 0, null)).getStatus());
         assertEquals(HttpStatus.BAD_REQUEST,
-                assertThrows(ApiException.class, () -> service.conflicts(null, 101, null)).getStatus());
+                assertThrows(ApiException.class, () -> service.conflicts(null, null, 101, null)).getStatus());
         assertEquals(HttpStatus.BAD_REQUEST,
-                assertThrows(ApiException.class, () -> service.conflicts(null, null, 0L)).getStatus());
+                assertThrows(ApiException.class, () -> service.conflicts(null, null, null, 0L)).getStatus());
+    }
+
+    @Test
+    @DisplayName("bizKey 精确命中：同一把钥匙的两条都回来，别的钥匙不混进来")
+    void filtersByBizKey() {
+        repository.insert("DEDUCT", "D-1", "u1", 10, "u2", 20);
+        repository.insert("DEDUCT", "D-1", "u1", 10, "u3", 30);
+        repository.insert("DEDUCT", "D-10", "u1", 10, "u2", 20);
+
+        PointIdempotencyConflictSummary summary = service.conflicts(null, "D-1", null, null);
+
+        assertEquals(2, summary.conflicts().size(), "前缀相同的 D-10 不能算命中");
+        assertTrue(summary.conflicts().stream().allMatch(view -> "D-1".equals(view.bizKey())));
+    }
+
+    @Test
+    @DisplayName("bizKey 与 kind 组合：两个条件都得满足，不是或")
+    void filtersByBizKeyAndKind() {
+        repository.insert("DEDUCT", "same-key", "u1", 10, "u2", 20);
+        repository.insert("ADJUST", "same-key", "u1", 10, "u1", 20);
+
+        assertEquals(1, service.conflicts("ADJUST", "same-key", null, null).conflicts().size());
+        assertTrue(service.conflicts("CREDIT", "same-key", null, null).conflicts().isEmpty());
+    }
+
+    @Test
+    @DisplayName("bizKey 传空白：当作没传，退回全量倒序")
+    void ignoresBlankBizKey() {
+        repository.insert("DEDUCT", "D-1", "u1", 10, "u2", 20);
+        repository.insert("ADJUST", "A-1", "u1", 5, "u1", 6);
+
+        assertEquals(2, service.conflicts(null, "   ", null, null).conflicts().size());
+        assertEquals(2, service.conflicts(null, "", null, null).conflicts().size());
+    }
+
+    @Test
+    @DisplayName("bizKey 超过 128 字符：400，不静默截断")
+    void rejectsOverlongBizKey() {
+        String overlong = "D-" + "x".repeat(127);
+        assertEquals(HttpStatus.BAD_REQUEST,
+                assertThrows(ApiException.class, () -> service.conflicts(null, overlong, null, null)).getStatus());
+        assertTrue(service.conflicts(null, "D-" + "x".repeat(126), null, null).conflicts().isEmpty(),
+                "128 个字符本身合法，只是查不到东西");
     }
 
     @Test
     @DisplayName("空表返回空页，不带 kind 时回显 null")
     void emptyTable() {
-        PointIdempotencyConflictSummary summary = service.conflicts(null, null, null);
+        PointIdempotencyConflictSummary summary = service.conflicts(null, null, null, null);
         assertTrue(summary.conflicts().isEmpty());
         assertFalse(summary.hasMore());
         assertNull(summary.kind());

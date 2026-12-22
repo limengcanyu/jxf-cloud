@@ -63,3 +63,12 @@
 4. `bizKey` 超过 128 字符：400。
 
 另在 HTTP 层复用 `PointAdjustHttpTest` 已有的端到端链路，加一条「409 之后按 `bizKey` 能直接查到那一行」。
+## 7. 已开发并测过
+
+- 代码：`PointIdempotencyConflictRepository#recent` 多一个 `bizKey`（命中才拼 `AND biz_key = ?`）、
+  `PointIdempotencyConflictService#conflicts` 多一个 `bizKey`（trim、空白忽略、128 字符上限）、
+  `PointIdempotencyConflictController` 多一个 `@RequestParam bizKey`；返回体与分页语义没动。
+- 测试 +5：`PointIdempotencyConflictQueryTest` 6 → 10（精确命中、与 `kind` 组合、空白忽略、超长 400），
+  `PointAdjustHttpTest` 8 → 9（HTTP 上按 `bizKey` 一步定位，并另造一条别的钥匙证明过滤生效）。
+- 变异两条都被抓住：① 去掉 `AND biz_key = ?` → 精确命中期期望 2 实得 3；
+  ② 超长改成静默截断 → 越界用例红。

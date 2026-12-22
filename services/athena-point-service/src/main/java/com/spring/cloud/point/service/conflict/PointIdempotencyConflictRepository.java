@@ -48,10 +48,10 @@ public class PointIdempotencyConflictRepository {
     /**
      * 最近若干条冲突，按 {@code id} 倒序。
      *
-     * <p>带 {@code kind} 与不带 {@code kind} 由拼接决定：{@code (? IS NULL OR kind = ?)}
-     * 会让 {@code idx_kind_created} 用不上。</p>
+     * <p>带 {@code kind}、{@code bizKey} 与不带由拼接决定：{@code (? IS NULL OR kind = ?)}
+     * 会让 {@code idx_kind_created} 用不上，{@code biz_key LIKE ...} 也用不上 {@code idx_biz_key}。</p>
      */
-    public List<PointIdempotencyConflictView> recent(String kind, Long beforeId, int limit) {
+    public List<PointIdempotencyConflictView> recent(String kind, String bizKey, Long beforeId, int limit) {
         StringBuilder sql = new StringBuilder("""
                 SELECT id, kind, biz_key, expected_code, expected_count, actual_code, actual_count, created_at
                 FROM point_idempotency_conflict
@@ -60,6 +60,10 @@ public class PointIdempotencyConflictRepository {
         if (kind != null) {
             sql.append(" AND kind = ?");
             args.add(kind);
+        }
+        if (bizKey != null) {
+            sql.append(" AND biz_key = ?");
+            args.add(bizKey);
         }
         if (beforeId != null) {
             sql.append(" AND id < ?");
