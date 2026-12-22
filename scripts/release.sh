@@ -17,9 +17,12 @@
 #       [--trigger cron] \
 #       [--order http://<地址> [--prometheus http://127.0.0.1:9090]] [--skip-check] [--force]
 #   ./scripts/release.sh --application order-service --status --alert-url http://127.0.0.1:8085
-#                                            # 只读体检：最近一次发布 / 近 7 天 / 台账 / 回滚核对，
+#                                            # 只读体检：最近一次发布 / 近 7 天 / 台账 / 回滚核对 / 结构体检，
 #                                            # 不发布、不建静默、不上报、不写单子（给值班半夜看状态用）
-#   ./scripts/release.sh --self-check        # 用假实现把四十几种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --status --services order-service,stock-service --alert-url http://127.0.0.1:8085
+#                                            # 一组服务一起看：每个服务六行，末尾一行汇总
+#                                            # （几个读到 / 几个还没发过 / 几个算不出；结构体检只查一次）
+#   ./scripts/release.sh --self-check        # 用假实现把四十八种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -157,6 +160,18 @@ ROLLBACK=0
 STATUS=0
 # 体检读到的最近一版镜像（台账那行要拿它去 /release/versions 精确匹配）
 STATUS_IMAGE=""
+# 这一版是「读到了 / 还没发过 / 算不出」：汇总那行要按这个分类数，靠文案前缀判断太脆
+STATUS_KIND=""
+# 组模式的短话与 ALTER：每个服务那行只放短话，完整 ALTER 在汇总里给一次
+SCHEMA_SHORT=""
+SCHEMA_ALTER=""
+# --services：一次看一组（只在 --status 下有效），拆完放这里
+SERVICES=""
+SERVICE_LIST=()
+GROUP_OK=0
+GROUP_NONE=0
+GROUP_UNKNOWN=0
+LAST_KIND=""
 ROLLED_BACK_TO=""
 TICKET=""
 TICKET_TITLE="发布单"
@@ -201,6 +216,7 @@ while [ $# -gt 0 ]; do
     --trigger) TRIGGER="${2:?--trigger 需要一句说明（谁/什么发起的）}"; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
     --status) STATUS=1; shift ;;
+    --services) SERVICES="${2:?--services 需要逗号分隔的服务名}"; shift 2 ;;
     --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-check) SKIP_CHECK=1; shift ;;
@@ -212,6 +228,12 @@ while [ $# -gt 0 ]; do
     *) die_usage "未知参数：$1" ;;
   esac
 done
+
+# --services 是「一组」，--application 是「一个」：同时给说不清要看哪个
+if [ -n "$SERVICES" ]; then
+  [ -z "$APPLICATION" ] || die_usage "--services 和 --application 只能给一个"
+  [ "$STATUS" -eq 1 ] || die_usage "--services 只能和 --status 一起用（发布/回滚一次只针对一个服务）"
+fi
 
 step() {
   echo "== $*"
@@ -1694,6 +1716,7 @@ upload_rollback() {
 status_last_release() {
   STATUS_IMAGE=""
   STATUS_TEXT=""
+  STATUS_KIND="unknown"
   local url out image revision finished ok_text ago parts
   url="$ALERT_URL/release/history?application=$(url_encode "$APPLICATION")&kind=release&limit=1$(env_param)"
   if ! out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)"; then
@@ -1707,10 +1730,12 @@ status_last_release() {
   image="$(printf '%s' "$out" | sed -n 's/.*"imageTag":"\([^"]*\)".*/\1/p' | head -1)"
   if [ -z "$image" ]; then
     STATUS_TEXT="还没发过（监控里没有发布记录）"
+    STATUS_KIND="none"
     return 0
   fi
   # 台账用完整镜像精确匹配，所以留着原值；给人看的只取 tag
   STATUS_IMAGE="$image"
+  STATUS_KIND="ok"
   parts="${image##*/}"
   revision="$(printf '%s' "$out" | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p' | head -1)"
   [ -n "$revision" ] && parts="${parts}（revision ${revision}）"
@@ -1776,30 +1801,109 @@ status_ledger() {
 # 这条读口**故意不按环境筛**：索引结构是库级事实（一个库一份表结构），按环境筛只会筛出假差异。
 status_schema() {
   local url out state alter note
+  SCHEMA_SHORT=""
+  SCHEMA_ALTER=""
   url="$ALERT_URL/release/schema"
   if ! out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)"; then
     SCHEMA_STATE="算不出（读不到 /release/schema）"
+    SCHEMA_SHORT="$SCHEMA_STATE"
     return 0
   fi
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
-    *) SCHEMA_STATE="算不出（alert-service 返回异常）"; return 0 ;;
+    *) SCHEMA_STATE="算不出（alert-service 返回异常）"; SCHEMA_SHORT="$SCHEMA_STATE"; return 0 ;;
   esac
   state="$(printf '%s' "$out" | sed -n 's/.*"state":"\([^"]*\)".*/\1/p' | head -1)"
   case "$state" in
-    OK) SCHEMA_STATE="OK（idx_release_image 在位）" ;;
+    OK) SCHEMA_STATE="OK（idx_release_image 在位）"; SCHEMA_SHORT="$SCHEMA_STATE" ;;
     MISSING)
       alter="$(printf '%s' "$out" | sed -n 's/.*"alter":"\([^"]*\)".*/\1/p' | head -1)"
       SCHEMA_STATE="缺 idx_release_image（按镜像查记录会退回全表扫）"
-      [ -n "$alter" ] && SCHEMA_STATE="${SCHEMA_STATE}；粘这句：${alter}"
+      SCHEMA_SHORT="缺 idx_release_image"
+      if [ -n "$alter" ]; then
+        SCHEMA_ALTER="$alter"
+        SCHEMA_STATE="${SCHEMA_STATE}；粘这句：${alter}"
+      fi
       ;;
     UNKNOWN)
       note="$(printf '%s' "$out" | sed -n 's/.*"note":"\([^"]*\)".*/\1/p' | head -1)"
       SCHEMA_STATE="没查成（${note:-原因没说}），表可能还没建"
+      SCHEMA_SHORT="没查成（${note:-原因没说}）"
       ;;
-    '') SCHEMA_STATE="算不出（回执里没有 state）" ;;
-    *) SCHEMA_STATE="$state" ;;
+    '') SCHEMA_STATE="算不出（回执里没有 state）"; SCHEMA_SHORT="$SCHEMA_STATE" ;;
+    *) SCHEMA_STATE="$state"; SCHEMA_SHORT="$SCHEMA_STATE" ;;
   esac
+}
+
+# 组模式：把 "--services a, b ,a" 拆成去空白、去重的清单。
+# 去重不是讲究——同一个服务写两遍，会让汇总里「3 个服务」只有 2 个是真的。
+status_parse_services() {
+  SERVICE_LIST=()
+  local item name seen=" "
+  local IFS=','
+  for item in $SERVICES; do
+    name="$(printf '%s' "$item" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
+    [ -n "$name" ] || continue
+    case "$seen" in *" ${name} "*) continue ;; esac
+    seen="${seen}${name} "
+    SERVICE_LIST+=("$name")
+  done
+  [ "${#SERVICE_LIST[@]}" -gt 0 ] || die_usage "--services 里没有服务名"
+  # 一次看一组，不是看整个平台：超过 20 个多半是把整份服务清单粘进来了
+  [ "${#SERVICE_LIST[@]}" -le 20 ] || die_usage "--services 最多 20 个服务"
+}
+
+# 组模式下单个服务：前五行各读各的，第六行用组内那一次读数（库级事实只查一次）
+status_one() {
+  local app="$1" saved_app="$APPLICATION"
+  APPLICATION="$app"
+  status_last_release
+  echo "   - 最近一次发布：${STATUS_TEXT}"
+  read_recent_stats
+  # 从没发过版的服务，stats 答的是「窗口里 0 条」而不是「读不到」：
+  # 组里最容易被忽略的正是它，这一行写成「算不出」会把人往查链路上带
+  if [ -z "$RECENT_STATE" ] && [ "$STATUS_KIND" = "none" ]; then
+    echo "   - 近 7 天：还没发过，没什么可算的"
+  else
+    echo "   - 近 7 天：${RECENT_STATE:-算不出（读不到 /release/stats）}"
+  fi
+  echo "   - 台账（30 天）：$(status_ledger)"
+  read_check_habit force
+  echo "   - 回滚核对：${HABIT_STATE:-近 7 天没撤过（或读不到 /release/rollback-targets）}"
+  echo "   - 结构体检：${SCHEMA_SHORT}"
+  LAST_KIND="$STATUS_KIND"
+  [ -n "$LAST_KIND" ] || LAST_KIND="unknown"
+  APPLICATION="$saved_app"
+}
+
+# 一次看一组：结构体检只查一次——组内同库，读两次中间有人跑 ALTER 会得到互相矛盾的两行。
+# 汇总只说三件事（读到几个、还没发过几个、算不出几个），成败明细在那六行里已经有了。
+run_status_group() {
+  local env_label app
+  env_label="$(env_name)"
+  [ -n "$env_label" ] || env_label="未知"
+  echo "== 状态：${#SERVICE_LIST[@]} 个服务（ns=${NAMESPACE}）"
+  echo "   - 环境：${env_label}"
+  status_schema
+  GROUP_OK=0
+  GROUP_NONE=0
+  GROUP_UNKNOWN=0
+  for app in "${SERVICE_LIST[@]}"; do
+    echo ""
+    echo "-- ${app}"
+    status_one "$app"
+    case "$LAST_KIND" in
+      ok) GROUP_OK=$((GROUP_OK + 1)) ;;
+      none) GROUP_NONE=$((GROUP_NONE + 1)) ;;
+      *) GROUP_UNKNOWN=$((GROUP_UNKNOWN + 1)) ;;
+    esac
+  done
+  echo ""
+  echo "== 汇总：${#SERVICE_LIST[@]} 个服务 · 最近一版 ${GROUP_OK} 个读到、${GROUP_NONE} 个还没发过、${GROUP_UNKNOWN} 个算不出 · 结构体检 ${SCHEMA_SHORT:-算不出}"
+  # ALTER 只给一次：同一句打三遍，人会以为要跑三次
+  [ -n "$SCHEMA_ALTER" ] && echo "   粘这句（整个库都受影响，只需跑一次）：${SCHEMA_ALTER}"
+  echo "   （只读：没发布、没建静默、没上报、没写单子）"
+  return 0
 }
 
 run_status() {
@@ -1808,6 +1912,12 @@ run_status() {
   # 体检本来就是只读，--dry-run 对它没有意义；不清掉的话 versions_hit 的 dry-run 分支
   # 只打印 URL、台账那行会变成「查不到（dry-run）」——少一行读数，还不如照常读。
   DRY_RUN=0
+  # 一组服务走另一条路：单服务那六行一个字都不动
+  if [ -n "$SERVICES" ]; then
+    status_parse_services
+    run_status_group
+    return 0
+  fi
   env_label="$(env_name)"
   [ -n "$env_label" ] || env_label="未知"
   echo "== 状态：${APPLICATION}（ns=${NAMESPACE}）"
@@ -2143,6 +2253,13 @@ FAKE
   cat > "$fakes/curl" <<'FAKE'
 #!/usr/bin/env bash
 echo "curl $*" >> "${FAKE_LOG:?}"
+# 组模式（--services）要能演「组里某一个连不上」：FAKE_FAIL_APP 指定的那个应用，
+# 所有请求都失败；其余照常。写口不受影响——体检本来就不写。
+if [ -n "${FAKE_FAIL_APP-}" ]; then
+  case "$*" in
+    *"application=${FAKE_FAIL_APP}"*) exit "${FAKE_FAIL_APP_EXIT:-1}" ;;
+  esac
+fi
 # 发布后体检要 GET /release/stats：按 URL 分发，默认「没有样本」（不提示）。
 # FAKE_STATS_MAX=12.5 演「近 7 天有快速回滚」；FAKE_STATS_MAX=null 演「有回滚但都活得够久」。
 # FAKE_STATS_CURL_EXIT=1 演「alert-service 读不到」。
@@ -2182,6 +2299,12 @@ case "$*" in
     fi
     exit "${FAKE_VERSIONS_CURL_EXIT:-0}" ;;
   *"/release/history"*)
+    # 组模式里的「还没发过的那一个」：FAKE_EMPTY_APP 指定的应用给空 data。
+    case "$*" in
+      *"application=${FAKE_EMPTY_APP-__none__}"*)
+        echo '{"code":"0","message":"ok","data":[]}'
+        exit 0 ;;
+    esac
     # 回滚单的「以前退回来过」：FAKE_ROLLBACK_HISTORY=N 演「除本次外还有 N 次退到这版」。
     # 第 1 行是本次（刚发生，10 分钟内），脚本该跳掉它；N=0 就只有这一行，于是不写这行。
     # FAKE_ROLLBACK_REPEAT=N：只给 N 条历史（不含「刚发生」那条），演发布单看到的「以前被退回来过 N 次」
@@ -2235,7 +2358,12 @@ case "$*" in
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
     # releases / failed 供发布单的「近期表现」；默认 0 次 → 不写那行（老剧本不受影响）
-    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"releases\":${FAKE_STATS_RELEASES-0},\"failed\":${FAKE_STATS_FAILED-0},\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"reboots\":${FAKE_STATS_REBOOTS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
+    # 组模式里的「还没发过的那一个」：它的 stats 就该是 0 次，否则会显示成「发了 5 次」
+    _st_total="${FAKE_STATS_RELEASES-0}"
+    case "$*" in
+      *"application=${FAKE_EMPTY_APP-__none__}"*) _st_total=0 ;;
+    esac
+    echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"releases\":${_st_total},\"failed\":${FAKE_STATS_FAILED-0},\"rollbacks\":${FAKE_STATS_ROLLBACKS-0},\"reboots\":${FAKE_STATS_REBOOTS-0},\"rollbackSamples\":${FAKE_STATS_SAMPLES-0},\"avgRollbackAfterMinutes\":${FAKE_STATS_MAX-null},\"maxRollbackAfterMinutes\":${FAKE_STATS_MAX-null}}}"
     exit "${FAKE_STATS_CURL_EXIT:-0}" ;;
   *"/release/rollback-targets"*)
     # 两个用途共用这个端点，按窗口大小分开给数：
@@ -4261,13 +4389,109 @@ FAKE
   assert_contains "结构体检算不出就说算不出" "$tmp/schema-fail.out" \
     "- 结构体检：算不出（读不到 /release/schema）"
 
+  echo "== 自检 48/48：一次看一组服务（--services）"
+  # A：三个服务都通。结构体检只该问一次——组内同库，读两次既浪费又会出现「前半缺、后半在位」
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-ok.log" \
+    FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 FAKE_STATS_ROLLBACKS=1 \
+    "$0" --status --services order-service,stock-service,point-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-ok.out" 2>&1 || code=$?
+  assert_eq "一组服务退出 0" "$code" "0"
+  assert_contains "标题说清是几个服务" "$tmp/group-ok.out" "== 状态：3 个服务（ns=athena）"
+  assert_eq "每个服务一段" "$(grep -c '^-- .*-service$' "$tmp/group-ok.out")" "3"
+  assert_eq "结构体检三个服务写同一句" \
+    "$(grep -c '^   - 结构体检：OK（idx_release_image 在位）$' "$tmp/group-ok.out")" "3"
+  assert_eq "结构体检只问一次（库级事实）" "$(grep -c 'release/schema' "$tmp/group-ok.log")" "1"
+  # 每服务四个读口（history / stats / versions / targets）都按环境筛：3 × 4
+  assert_eq "每个服务的读口都按环境筛" "$(grep -c '&environment=athena-prod' "$tmp/group-ok.log")" "12"
+  assert_contains "汇总三个数加起来是 3" "$tmp/group-ok.out" \
+    "== 汇总：3 个服务 · 最近一版 3 个读到、0 个还没发过、0 个算不出 · 结构体检 OK（idx_release_image 在位）"
+
+  # B：组里有一个从没发过版——逐个敲时最容易漏掉的就是它
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-none.log" \
+    FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 FAKE_EMPTY_APP=stock-service \
+    "$0" --status --services order-service,stock-service,point-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-none.out" 2>&1 || code=$?
+  assert_eq "有没发过的也退出 0" "$code" "0"
+  assert_contains "没发过就说没发过" "$tmp/group-none.out" "- 最近一次发布：还没发过（监控里没有发布记录）"
+  # 这行不能写「读不到 /release/stats」：stats 答的是 0 次，把人往查链路上带是错的
+  assert_contains "近 7 天不冒充读不到" "$tmp/group-none.out" "- 近 7 天：还没发过，没什么可算的"
+  assert_contains "汇总里单独点出没发过的" "$tmp/group-none.out" \
+    "== 汇总：3 个服务 · 最近一版 2 个读到、1 个还没发过、0 个算不出"
+
+  # C：组里有一个连不上——只有它那几行写算不出，其余服务读数照旧
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-fail.log" \
+    FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 FAKE_FAIL_APP=point-service \
+    "$0" --status --services order-service,stock-service,point-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-fail.out" 2>&1 || code=$?
+  assert_eq "有读不到的也退出 0" "$code" "0"
+  assert_contains "读不到的写算不出" "$tmp/group-fail.out" "- 最近一次发布：算不出（读不到 /release/history）"
+  assert_eq "另外两个照常读到" \
+    "$(grep -c '^   - 最近一次发布：order:1.4.0（revision 42）成功' "$tmp/group-fail.out")" "2"
+  assert_contains "汇总里单独点出算不出的" "$tmp/group-fail.out" \
+    "== 汇总：3 个服务 · 最近一版 2 个读到、0 个还没发过、1 个算不出"
+
+  # D：结构体检缺索引——每个服务那行只写短话，ALTER 只在汇总里给一次（打三遍像要跑三次）
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-missing.log" \
+    FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 FAKE_SCHEMA_STATE=MISSING \
+    "$0" --status --services order-service,stock-service,point-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-missing.out" 2>&1 || code=$?
+  assert_eq "缺索引也退出 0" "$code" "0"
+  assert_eq "每个服务那行只写短话" \
+    "$(grep -c '^   - 结构体检：缺 idx_release_image$' "$tmp/group-missing.out")" "3"
+  assert_eq "ALTER 只在汇总里给一次" "$(grep -c '粘这句' "$tmp/group-missing.out")" "1"
+  assert_contains "ALTER 全文在汇总里" "$tmp/group-missing.out" \
+    "ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind);"
+
+  # E：用法错误——一组与一个不能混，--services 也不能用在发布/回滚上
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-both.log" \
+    "$0" --application order-service --status --services order-service,stock-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-both.out" 2>&1 || code=$?
+  assert_eq "--application 与 --services 同给退出 2" "$code" "2"
+  assert_contains "说清二选一" "$tmp/group-both.out" "只能给一个"
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-nostatus.log" \
+    "$0" --services order-service,stock-service --alert-url http://127.0.0.1:18085 \
+    >"$tmp/group-nostatus.out" 2>&1 || code=$?
+  assert_eq "--services 不给 --status 退出 2" "$code" "2"
+  assert_contains "说清只能配合 --status" "$tmp/group-nostatus.out" "只能和 --status 一起用"
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-empty.log" \
+    "$0" --status --services ",,," --alert-url http://127.0.0.1:18085 \
+    >"$tmp/group-empty.out" 2>&1 || code=$?
+  assert_eq "全是逗号退出 2（不能「0 个服务都正常」）" "$code" "2"
+  assert_contains "说清清单里没有名字" "$tmp/group-empty.out" "里没有服务名"
+  many="s1"
+  for _i in 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23; do
+    many="${many},s${_i}"
+  done
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-many.log" \
+    "$0" --status --services "$many" --alert-url http://127.0.0.1:18085 \
+    >"$tmp/group-many.out" 2>&1 || code=$?
+  assert_eq "超过 20 个退出 2" "$code" "2"
+  assert_contains "说清上限" "$tmp/group-many.out" "最多 20 个服务"
+  # 去重：同一个服务写三遍只算一个，否则汇总里「3 个服务」只有 1 个是真的
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-dup.log" \
+    FAKE_STATS_RELEASES=5 \
+    "$0" --status --services "order-service, order-service ,order-service" \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-dup.out" 2>&1 || code=$?
+  assert_eq "重复的也退出 0" "$code" "0"
+  assert_contains "去重后只算一个服务" "$tmp/group-dup.out" "== 状态：1 个服务（ns=athena）"
+  assert_eq "同一个服务不打两遍" "$(grep -c '^-- order-service$' "$tmp/group-dup.out")" "1"
+
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
   [ "$FAIL" -eq 0 ]
 }
 
 if [ "$STATUS" -eq 1 ]; then
-  [ -n "$APPLICATION" ] || die_usage "--status 需要 --application"
+  [ -n "$APPLICATION" ] || [ -n "$SERVICES" ] || die_usage "--status 需要 --application 或 --services"
   [ "$ROLLBACK" -eq 1 ] && die_usage "--status 只做只读体检，不能和 --rollback 一起用"
   run_status
   exit $?

@@ -86,6 +86,9 @@ curl ".../release/rollback-targets?application=order-service&days=7"         # �
 
 「查不动」不摆 `ALTER`：表都没建就叫人去 `ALTER` 一张不存在的表，是把人往更坏的方向带。
 
+一次看一组服务（`--services a,b,c`）走的是另一条路，见
+[一次看一组服务](release-status-services.md)；单服务这六行一个字都不改。
+
 ## 3. 边界
 
 | 情形 | 行为 |

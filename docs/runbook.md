@@ -337,6 +337,16 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 只读，六行：环境、最近一次发布、近 7 天、台账、回滚核对、结构体检。设计见
 [值班先看状态](design/release-status-command.md)。
 
+一组服务（这次故障牵到的几个）一次看完：
+
+```bash
+./scripts/release.sh --status --services order-service,stock-service,point-service --alert-url "$ALERT_SERVICE_URL"
+```
+
+每个服务六行，末尾一行汇总「几个读到、几个还没发过、几个算不出」。结构体检只查一次（组内同库），
+缺索引时 `ALTER` 只在汇总里给一次——同一句打三遍会让人以为要跑三次。设计见
+[一次看一组服务](design/release-status-services.md)。
+
 怎么用它决定下一步：
 
 - 「最近一次发布」是失败 → 先看那条记录（`/release/record?id=…`），别在当前状态上叠新版本。
@@ -346,6 +356,8 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 - 「回滚核对」里上次漏填 → 这次回滚记得带 `--rolled-back-to`（核对率算的是填了的单子）。
 - 「结构体检」说缺 `idx_release_image` → 把那一行里的 `ALTER` 直接跑一次（不重启就会变 OK）；
   这条读完不刷新也没关系，服务端每次调用都现查。
+- 汇总里「还没发过」不为 0 → 先确认那个服务是不是本该有发布记录（新加的服务没发过是正常的，
+  老服务「发过但记录为空」说明上报断了）。
 
 读不到的那行会写「算不出（读不到 …）」并仍然退出 0——这不是故障，是监控没答上来；
 该修的是 alert-service 或网络，不是重试这条命令。
