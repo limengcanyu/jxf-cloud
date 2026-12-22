@@ -89,3 +89,13 @@ ALTER TABLE point_adjust
 2. **HTTP**（`PointAdjustHttpTest`，真实 Tomcat）：换账户 409、换模式 409，
    换回原参数 200 且 `applied=false`。
 3. **变异**：① 去掉 `mode` 比较 → 换模式那条红；② `reused` 记成 `duplicate` → 单测红。
+
+## 7. 已开发并测过（2026-12-22）
+
+- `docs/sql/point.sql`：`point_adjust` 加 `mode VARCHAR(16) NULL`（已上线的库按第 3 节手工 `ALTER` 一次）。
+- `PointAdjustRepository`：`findByAdjustNo` → `findStored`（多读 `mode`，返回 `StoredAdjust`），
+  `insertAdjust` 多一个 `mode` 参数；`PointAdjustResult` 未动，对外契约不变。
+- `PointAdjustService`：命中与并发两条路径都先 `ensureSameAdjust`；新增 `reusedCounter`；
+  两处 `insertAdjust` 分别写 `MODE_COMPENSATE` / `MODE_REPAIR`。
+- 测试：`PointAdjustServiceTest` 10 → 13 条、`PointAdjustHttpTest` 5 → 7 条，模块全量 **118 → 123** 条全绿。
+- 变异两条各自被抓（见第 6 节第 3 点）。

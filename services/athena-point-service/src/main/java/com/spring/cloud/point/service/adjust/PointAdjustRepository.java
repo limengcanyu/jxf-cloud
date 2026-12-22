@@ -30,14 +30,18 @@ public class PointAdjustRepository {
     }
 
     /**
-     * 按幂等键查审计记录，没有返回 null。
+     * 按幂等键查审计记录（连同 mode），没有返回 null。
+     *
+     * <p>{@code mode} 可能为 NULL：本次改动之前写的老行没有这一列。
+     * 老行的 {@code count} 语义不可考（{@code REPAIR} 存的是差额），所以调用方对老行只比账户。</p>
      */
-    public PointAdjustResult findByAdjustNo(String adjustNo) {
-        List<PointAdjustResult> rows = jdbcTemplate.query("""
-                SELECT adjust_no, point_code, count, balance_before, balance_after
+    public StoredAdjust findStored(String adjustNo) {
+        List<StoredAdjust> rows = jdbcTemplate.query("""
+                SELECT adjust_no, point_code, count, mode, balance_before, balance_after
                 FROM point_adjust WHERE adjust_no = ?""",
-                (rs, rowNum) -> new PointAdjustResult(rs.getString("adjust_no"), rs.getString("point_code"),
-                        rs.getInt("count"), rs.getInt("balance_before"), rs.getInt("balance_after"), false),
+                (rs, rowNum) -> new StoredAdjust(new PointAdjustResult(rs.getString("adjust_no"),
+                        rs.getString("point_code"), rs.getInt("count"), rs.getInt("balance_before"),
+                        rs.getInt("balance_after"), false), rs.getString("mode")),
                 adjustNo);
         return rows.isEmpty() ? null : rows.get(0);
     }
@@ -64,12 +68,12 @@ public class PointAdjustRepository {
      * 写审计记录。撞 {@code uk_adjust_no} 抛 {@link org.springframework.dao.DuplicateKeyException}，
      * 由 service 判断是并发同号请求。
      */
-    public void insertAdjust(PointAdjustResult result, String reason, String operator) {
+    public void insertAdjust(PointAdjustResult result, String mode, String reason, String operator) {
         jdbcTemplate.update("""
-                INSERT INTO point_adjust(adjust_no, point_code, count, balance_before, balance_after, reason,
+                INSERT INTO point_adjust(adjust_no, point_code, count, mode, balance_before, balance_after, reason,
                                          operator, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                result.adjustNo(), result.pointCode(), result.count(), result.balanceBefore(),
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                result.adjustNo(), result.pointCode(), result.count(), mode, result.balanceBefore(),
                 result.balanceAfter(), reason, operator, LocalDateTime.now(ZONE));
     }
 
@@ -121,5 +125,11 @@ public class PointAdjustRepository {
         Integer total = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM point_adjust WHERE adjust_no = ?", Integer.class, adjustNo);
         return total == null ? 0 : total;
+    }
+
+    /**
+     * 审计记录连同它的 mode。{@code mode} 为 NULL 表示本次改动之前写的老行。
+     */
+    public record StoredAdjust(PointAdjustResult result, String mode) {
     }
 }

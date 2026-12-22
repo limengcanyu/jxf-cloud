@@ -1,6 +1,7 @@
 package com.spring.cloud.point.service.adjust;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.adjust.PointAdjustRepository.StoredAdjust;
 import com.spring.cloud.point.service.dto.PointAdjustRequest;
 import com.spring.cloud.point.service.dto.PointAdjustResult;
 import com.spring.cloud.point.service.dto.PointAdjustSummary;
@@ -80,6 +81,8 @@ public class PointAdjustService {
 
     private final Counter rejectedCounter;
 
+    private final Counter reusedCounter;
+
     public PointAdjustService(PointAdjustRepository repository, PointLotRepository lotRepository,
                               PointLotProperties lotProperties, PlatformTransactionManager transactionManager,
                               MeterRegistry meterRegistry) {
@@ -91,6 +94,7 @@ public class PointAdjustService {
         this.duplicateCounter = counter(meterRegistry, "duplicate");
         this.noopCounter = counter(meterRegistry, "noop");
         this.rejectedCounter = counter(meterRegistry, "rejected");
+        this.reusedCounter = counter(meterRegistry, "reused");
     }
 
     /**
@@ -105,11 +109,13 @@ public class PointAdjustService {
             throw e;
         }
 
-        PointAdjustResult existing = repository.findByAdjustNo(req.adjustNo());
+        StoredAdjust existing = repository.findStored(req.adjustNo());
         if (existing != null) {
+            ensureSameAdjust(existing, req);
             duplicateCounter.increment();
-            log.info("调账幂等命中，未改动：adjustNo={}, balanceAfter={}", req.adjustNo(), existing.balanceAfter());
-            return existing;
+            log.info("调账幂等命中，未改动：adjustNo={}, balanceAfter={}",
+                    req.adjustNo(), existing.result().balanceAfter());
+            return existing.result();
         }
 
         PointAdjustResult result;
@@ -117,13 +123,15 @@ public class PointAdjustService {
             result = Objects.requireNonNull(transactionTemplate.execute(status -> apply(req)));
         } catch (DuplicateKeyException e) {
             // 并发同号请求：对方先提交，余额随其事务一起回滚，这里只需把已提交的结果返给调用方
-            PointAdjustResult concurrent = repository.findByAdjustNo(req.adjustNo());
+            StoredAdjust concurrent = repository.findStored(req.adjustNo());
             if (concurrent == null) {
                 throw e;
             }
+            // 并发窗口里塞进不同参数，同样不能静默回放
+            ensureSameAdjust(concurrent, req);
             duplicateCounter.increment();
             log.info("调账并发同号，返回已提交结果：adjustNo={}", req.adjustNo());
-            return concurrent;
+            return concurrent.result();
         } catch (ApiException e) {
             rejectedCounter.increment();
             throw e;
@@ -178,7 +186,7 @@ public class PointAdjustService {
                 request.count(), before, (int) after, true);
         // 顺序：改余额 → 写审计 → 写流水，同一事务，任一步失败全部回滚
         repository.saveBalance(request.pointCode(), (int) after);
-        repository.insertAdjust(result, request.reason(), request.operator());
+        repository.insertAdjust(result, MODE_COMPENSATE, request.reason(), request.operator());
         repository.insertFlow(request.adjustNo(), request.pointCode(), request.count());
         // 余额动了批次也得动，否则「余额 = 批次合计」当场失衡：加分建批（按 ttl），扣分先到期先扣
         if (request.count() > 0) {
@@ -208,7 +216,7 @@ public class PointAdjustService {
         PointAdjustResult result = new PointAdjustResult(request.adjustNo(), request.pointCode(),
                 flowTotal - before, before, flowTotal, true);
         repository.saveBalance(request.pointCode(), flowTotal);
-        repository.insertAdjust(result, request.reason(), request.operator());
+        repository.insertAdjust(result, MODE_REPAIR, request.reason(), request.operator());
         // 余额按流水重算后，批次合计也要跟着对齐，否则对账第三条检查会立刻把这条修复记成新差异
         alignLots(request.pointCode(), request.adjustNo(), flowTotal);
         log.info("积分调账[修复]：adjustNo={}, pointCode={}, before={}, after={}, diff={}, operator={}, reason={}",
@@ -240,6 +248,26 @@ public class PointAdjustService {
     private void checkUpperBound(long after) {
         if (after > Integer.MAX_VALUE) {
             throw new ApiException(HttpStatus.CONFLICT, "积分余额超出上限：" + after);
+        }
+    }
+
+    /**
+     * 同一个 {@code adjustNo} 必须是同一笔账：账户相同，模式相同，补偿模式下金额也相同。
+     *
+     * <p>老行（库里 {@code mode} 为 NULL）只比账户：那时存的 {@code count} 在 REPAIR 下是差额，
+     * 拿它跟申请值比会误伤一次合法重试。</p>
+     */
+    private void ensureSameAdjust(StoredAdjust stored, PointAdjustRequest request) {
+        PointAdjustResult found = stored.result();
+        boolean same = Objects.equals(found.pointCode(), request.pointCode());
+        if (same && stored.mode() != null) {
+            same = stored.mode().equals(request.mode())
+                    && (!MODE_COMPENSATE.equals(request.mode()) || found.count() == request.count());
+        }
+        if (!same) {
+            reusedCounter.increment();
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "同一个 adjustNo 之前调的是另一笔（账户、模式或金额不同），请换一个 adjustNo");
         }
     }
 

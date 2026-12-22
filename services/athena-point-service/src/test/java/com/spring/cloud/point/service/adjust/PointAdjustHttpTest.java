@@ -120,6 +120,34 @@ class PointAdjustHttpTest {
     }
 
     @Test
+    @DisplayName("同号换了账户返回 409，换回原参数仍是 200 + applied=false")
+    void rejectsReusedAdjustNo() throws Exception {
+        assertEquals(200, post(body("H-6", 30, "COMPENSATE", "r", "rock")).statusCode());
+
+        String otherAccount = JSON.toJSONString(Map.of("adjustNo", "H-6", "pointCode", "U-other", "count", 30,
+                "mode", "COMPENSATE", "reason", "r", "operator", "rock"));
+        HttpResponse<String> reused = post(otherAccount);
+        assertEquals(409, reused.statusCode(), reused.body());
+        assertEquals("409", JSON.parseObject(reused.body()).getString("code"));
+
+        HttpResponse<String> retry = post(body("H-6", 30, "COMPENSATE", "r", "rock"));
+        assertEquals(200, retry.statusCode());
+        assertFalse(JSON.parseObject(retry.body()).getJSONObject("data").getBooleanValue("applied"));
+        assertEquals(30, getFlow().getIntValue("balance"));
+        assertEquals(1, getFlow().getJSONArray("flows").size());
+    }
+
+    @Test
+    @DisplayName("同号换了模式返回 409")
+    void rejectsReusedAdjustNoWithOtherMode() throws Exception {
+        assertEquals(200, post(body("H-7", 30, "COMPENSATE", "r", "rock")).statusCode());
+
+        HttpResponse<String> reused = post(repairBody("H-7"));
+        assertEquals(409, reused.statusCode(), reused.body());
+        assertEquals(30, getFlow().getIntValue("balance"));
+    }
+
+    @Test
     @DisplayName("count 为 0 返回 400，响应体仍是 Result")
     void rejectsZeroCount() throws Exception {
         HttpResponse<String> response = post(body("H-3", 0, "COMPENSATE", "r", "rock"));

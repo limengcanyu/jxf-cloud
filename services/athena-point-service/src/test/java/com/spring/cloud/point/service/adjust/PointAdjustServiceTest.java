@@ -147,6 +147,57 @@ class PointAdjustServiceTest {
     }
 
     @Test
+    @DisplayName("同一个 adjustNo 换了账户、金额或模式：409，数据一个字节都不改")
+    void rejectsReusedAdjustNo() {
+        assertTrue(service.adjust(request("A-9", 20)).applied());
+
+        List<PointAdjustRequest> reused = List.of(
+                new PointAdjustRequest("A-9", "U-other", 20, PointAdjustService.MODE_COMPENSATE, "对账差异调整", "rock"),
+                request("A-9", 21),
+                new PointAdjustRequest("A-9", ACCOUNT, null, PointAdjustService.MODE_REPAIR, "对账差异修复", "rock"));
+        for (PointAdjustRequest request : reused) {
+            ApiException error = assertThrows(ApiException.class, () -> service.adjust(request));
+            assertEquals(HttpStatus.CONFLICT, error.getStatus());
+            assertTrue(error.getMessage().contains("同一个 adjustNo"), error.getMessage());
+        }
+
+        assertEquals(20, balance());
+        assertEquals(0, balanceOf("U-other"), "换了账户的那次不能给新账户建行");
+        assertEquals(1, adjustRepository.countAdjust("A-9"));
+        assertEquals(20, flowSum());
+        assertEquals(3, counter("reused"));
+        assertEquals(0, counter("duplicate"));
+    }
+
+    @Test
+    @DisplayName("老行没记 mode：只比账户，金额变了也仍按幂等重放")
+    void legacyRowWithoutModeOnlyComparesAccount() {
+        assertTrue(service.adjust(request("A-8", 20)).applied());
+        jdbcTemplate.update("UPDATE point_adjust SET mode = NULL WHERE adjust_no = 'A-8'");
+
+        PointAdjustResult replay = service.adjust(request("A-8", 21));
+
+        assertFalse(replay.applied());
+        assertEquals(20, replay.count(), "回放的是首次那笔，不是这次申请的 21");
+        assertEquals(20, balance());
+        assertEquals(1, adjustRepository.countAdjust("A-8"));
+        assertEquals(1, counter("duplicate"));
+        assertEquals(0, counter("reused"));
+    }
+
+    @Test
+    @DisplayName("审计行记下 mode：补偿写 COMPENSATE，修复写 REPAIR")
+    void recordsModeInAudit() {
+        credit("order-created:1", 50);
+        service.adjust(request("A-6", 10));
+        assertEquals("COMPENSATE", mode("A-6"));
+
+        jdbcTemplate.update("UPDATE point_tbl SET count = 45 WHERE point_code = ?", ACCOUNT);
+        service.adjust(repair("A-7"));
+        assertEquals("REPAIR", mode("A-7"));
+    }
+
+    @Test
     @DisplayName("并发同号只生效一次，另一个拿到已提交结果")
     void concurrentSameAdjustNoAppliesOnce() throws Exception {
         credit("order-created:1", 10);
@@ -296,6 +347,17 @@ class PointAdjustServiceTest {
         List<Integer> rows = jdbcTemplate.queryForList(
                 "SELECT count FROM point_tbl WHERE point_code = ?", Integer.class, ACCOUNT);
         return rows.isEmpty() ? 0 : rows.get(0);
+    }
+
+    private int balanceOf(String pointCode) {
+        List<Integer> rows = jdbcTemplate.queryForList(
+                "SELECT count FROM point_tbl WHERE point_code = ?", Integer.class, pointCode);
+        return rows.isEmpty() ? 0 : rows.get(0);
+    }
+
+    private String mode(String adjustNo) {
+        return jdbcTemplate.queryForObject(
+                "SELECT mode FROM point_adjust WHERE adjust_no = ?", String.class, adjustNo);
     }
 
     private int flowSum() {

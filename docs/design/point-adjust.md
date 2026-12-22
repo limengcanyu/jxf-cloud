@@ -55,6 +55,7 @@ POST /point/adjust
 语义约定：
 
 - **重复 `adjustNo` 返回 200 + 首次结果，`applied=false`**。不用 409：调用方超时重试时最需要知道的是「到底成没成、现在余额多少」。
+- **同一个 `adjustNo` 换了账户、模式或金额返回 409**（「同一个 adjustNo 之前调的是另一笔（账户、模式或金额不同），请换一个 adjustNo」）。身份是 `pointCode` + `mode` +（仅 `COMPENSATE` 时）`count`：`count` 在 `REPAIR` 下是算出来的差额，不是申请值，所以那一档不比。库里 `mode` 为 `NULL` 的老行只比账户——那时的 `count` 语义不可考，宁可放过一次也不误伤合法重试。
 - **REPAIR 时账已平**：返回 200 + `applied=false`、`count=0`，不写审计。重跑安全，也不会用无意义的零变动记录污染审计表。
 - 余额不足（扣成负数）返回 409；参数问题返回 400。错误体都是 `Result`。
 
@@ -68,7 +69,8 @@ CREATE TABLE IF NOT EXISTS point_adjust
     id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     adjust_no      VARCHAR(64)  NOT NULL COMMENT '调用方幂等键',
     point_code     VARCHAR(64)  NOT NULL,
-    count          INT          NOT NULL COMMENT '实际生效差额，正加负减',
+    count          INT          NOT NULL COMMENT '实际生效差额，正加负减；COMPENSATE 是申请值，REPAIR 是算出来的差额',
+    mode           VARCHAR(16)  NULL COMMENT '调账方式：COMPENSATE/REPAIR；本次改动前的老行为 NULL',
     balance_before INT          NOT NULL,
     balance_after  INT          NOT NULL,
     reason         VARCHAR(200) NOT NULL,
@@ -87,7 +89,8 @@ CREATE TABLE IF NOT EXISTS point_adjust
 
 ## 5. 一次调账的写入顺序
 
-先按 `adjustNo` 查审计表，命中就是重试，直接返回首次结果（覆盖绝大多数重复请求）。未命中才进事务。
+先按 `adjustNo` 查审计表（连同 `mode`），命中就比对身份：一致才算重试、直接返回首次结果（覆盖绝大多数重复请求）；
+不一致 409，一个字节都不改。未命中才进事务；并发撞唯一键后重查那条路径走同一套比对，否则并发窗口里塞进不同参数仍会被静默回放。
 
 `COMPENSATE`：
 
@@ -119,7 +122,9 @@ CREATE TABLE IF NOT EXISTS point_adjust
 - `applied` —— 真正改了余额；
 - `duplicate` —— 幂等命中，未改动；
 - `noop` —— REPAIR 时账已平，无需修复；
-- `rejected` —— 余额不足或参数非法。
+- `rejected` —— 余额不足或参数非法；
+- `reused` —— 同一个 `adjustNo` 装了另一笔账，409。不混进 `duplicate`（那是真处理过，混进去命中率虚高），
+  也不混进 `rejected`（那是 400 参数非法，混进去会让面板指向「人参数写错了」）。
 
 不新增告警规则：调账是人工操作，次数本身不说明问题；异常排查看 `operator` 与 `reason` 日志。
 
@@ -135,14 +140,15 @@ CREATE TABLE IF NOT EXISTS point_adjust
 
 | 测试类 | 覆盖点 |
 | --- | --- |
-| `PointAdjustServiceTest`（真实 MySQL） | 加分、扣分、余额不足 409、同号重试与并发同号只生效一次、参数与 mode 校验、COMPENSATE 不改变既有差额、REPAIR 修好余额差额、REPAIR 修孤儿流水、REPAIR 账已平为 noop |
-| `PointAdjustHttpTest`（真实 Tomcat） | 200 + `Result` 形状、调账后流水可见、同号重试 `applied=false`、400/409、REPAIR 返回实际差额 |
+| `PointAdjustServiceTest`（真实 MySQL） | 加分、扣分、余额不足 409、同号重试与并发同号只生效一次、参数与 mode 校验、COMPENSATE 不改变既有差额、REPAIR 修好余额差额、REPAIR 修孤儿流水、REPAIR 账已平为 noop、同号换账户/换金额/换模式 409、老行 `mode=NULL` 只比账户、审计行记下 `mode` |
+| `PointAdjustHttpTest`（真实 Tomcat） | 200 + `Result` 形状、调账后流水可见、同号重试 `applied=false`、400/409、REPAIR 返回实际差额、同号换账户/换模式 409 |
 | `PointAdjustControllerToggleTest` | 不配 `enabled` 时控制器不装配，配了才装配 |
 
 验收标准：
 
 1. COMPENSATE 每次成功都产生 `point_adjust` 与 `point_flow` 各一行，`balance_after` 与 `point_tbl` 一致。
-2. 同一 `adjustNo` 调两次，余额只变一次，第二次 `applied=false` 且 `balanceAfter` 与第一次相同。
+2. 同一 `adjustNo` 调两次，余额只变一次，第二次 `applied=false` 且 `balanceAfter` 与第一次相同；
+   换了账户/模式/金额则 409，余额、流水、审计三者都不动，指标记 `result=reused`。
 3. REPAIR 修好差异后 `PointReconciler.reconcileOnce()` 返回 0；REPAIR 不新增流水。
 4. 全量 `mvn -B -Pexamples,extensions clean install` 通过。
 
