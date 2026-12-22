@@ -1,0 +1,143 @@
+# 批次落库：知道「这一批发全了没有」
+
+> 状态：**设计**（下一步开发：SQL + 上报口 + 只读口 + 脚本 + 自检第 50 种）。
+> 一句话：给 `release_record` 加一列 `batch_no`，让「这一批三个服务发全了吗」变成一条查询，
+> 而不是翻三张发布单。
+
+## 1. 问题
+
+第一百二十九件让发布单上多了一行「同批版本」——那是**单子上的快照**，只有拿到那张单子的人看得见。
+真要回答「这一批发全了没有」，现在只有两条路：
+
+- 翻三张单子，一行一行比（而且三张单子可能在三台机器、三个目录）；
+- 等第二天 `--status --services a,b,c`（只读体检，那时漏发已经过了一夜）。
+
+监控里每条 `release_record` 都记着 `application`，但没有任何一列能把「这三条是同一次上线」串起来。
+
+## 2. 批次号是谁定的
+
+**人给，脚本不生成。** 名字就叫变更单号（`CHG-20261222-01`、`REL-1222-3`，随运维习惯）。
+
+为什么不自动生成：
+
+| 自动方案 | 会怎样 |
+| --- | --- |
+| 清单哈希 | 同一组服务永远同一个号 → 分不清「今天这批」和「上周那批」 |
+| 时间窗（清单 + 当前小时） | 一批发两小时、或冒烟失败隔天重来，就被切成两个号；反过来同一小时内发两次又撞号 |
+| 每次命令生成 UUID | 三条命令三个号，等于没做 |
+
+这跟单据里的 `externalNo` 一个路子：号是外部世界（变更系统、上线单）的事物，我们只负责带上、
+留好位置，不自己造一套编码规则。所以这一列在单子上叫**批次**，在库里叫 `batch_no`，允许空。
+
+## 3. 数据模型
+
+```sql
+ALTER TABLE release_record
+  ADD COLUMN batch_no VARCHAR(64) NULL COMMENT '同一次上线的变更单号（release.sh --batch-no），可空' AFTER trigger_note,
+  ADD KEY idx_release_batch (batch_no, application),
+  ALGORITHM = INPLACE, LOCK = NONE;
+```
+
+- **不加表。** 批次只需要「同一批里面的记录」，一条 `WHERE batch_no = ?` 就够；单独立表要维护生命周期、
+  跟 `release_record` 的留存清理对账、还要处理「记录删了批次还在」。批次是**标签**，不是聚合根。
+- **不加状态机。** 批次没有「开始 / 结束 / 已回滚」这些状态——它只是把几条记录圈在一起。
+  「发全了没有」靠清单（`applications`）和记录比对算出来，不落库。
+- **索引 `(batch_no, application)`。** 查询是「这批里每个服务最近一条」，两列打头能把批内行圈到几十行；
+  不带 `application` 的索引在「按服务取最大 id」时还得回表筛，没必要。
+- **老记录全是 `NULL`。** 按批查永远读不到它们，这是对的：加这列之前的发布没有批次概念，
+  编一个号反而会让人以为「这批当时也发全了」。
+- **结构体检不扩。** `/release/schema` 现在只认 `idx_release_image`（那条是真踩过坑的）。
+  新索引刚加、还没有「谁没跑 ALTER」的症状，等真出现过再进体检——体检项越多，OK 越容易变成噪音。
+
+## 4. 接口
+
+### 4.1 上报口加一个可选参数
+
+`POST /release/report` 增 `batchNo`（可选）：
+
+- 长度 ≤ 64，拒控制字符，其余字符不限（`CHG-20261222-01`、`REL 1222/3` 都要能进）；
+- 空串按「没给」处理（与 `operator` / `environment` 一致）；
+- `POST /release/rollback` **不收** `batchNo`：撤一个服务跟「这批齐不齐」没关系，
+  回滚记录带了批次号反而会让人以为「这次回滚是这批的一部分」。
+
+### 4.2 新只读口：一批现在到哪了
+
+```
+GET /release/batch?batchNo=CHG-20261222-01&applications=order-service,stock-service,point-service&environment=athena-prod
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `batchNo` | 必填；不给 400（全库按批查没有意义） |
+| `applications` | 可选，逗号分隔，上限 20、去重、按 `application` 同一套规则校验；**给了才知道「本该有谁」** |
+| `environment` | 可选，与 `/release/history` 同一个语义（拼了就筛，不拼就全环境） |
+
+返回：
+
+```json
+{
+  "batchNo": "CHG-20261222-01",
+  "expected": 3,
+  "reported": 2,
+  "failed": 0,
+  "missing": ["point-service"],
+  "applications": [
+    {"application": "order-service", "state": "ok", "image": "registry/athena/order:1.4.0",
+     "revision": "42", "finishedAt": "2026-12-22T10:12:03Z", "operator": "zhang.san"},
+    {"application": "stock-service", "state": "ok", "image": "registry/athena/stock:1.4.0",
+     "revision": "7", "finishedAt": "2026-12-22T10:20:41Z", "operator": "zhang.san"},
+    {"application": "point-service", "state": "missing"}
+  ]
+}
+```
+
+- `state`：`ok`（这批里它最近一条成功）/ `failed`（最近一条失败）/ `missing`（这批里没有它的记录）。
+- **同一个服务在同一批里发了两次**（冒烟失败重来）→ 取 `id` 最大那条，`state` 按它算；
+  单子上「谁发了几次」不在这里答，要看去 `/release/history?application=…`（带 `batchNo` 筛选的
+  history 是下一步的事，见第 7 节）。
+- `expected` = 给了 `applications` 时的个数；不给时 `expected` 与 `missing` 都是 `null`
+  （不假装「这批只有 2 个服务」）。
+- 只读：不写记录、不动指标、不建静默。
+
+## 5. 脚本侧（下一步开发）
+
+```
+./scripts/release.sh --application point-service --for 30m \
+    --batch order-service,stock-service,point-service \
+    --batch-no CHG-20261222-01 \
+    --alert-url "$ALERT_SERVICE_URL" --ticket logs/release-point-service.md
+```
+
+- `--batch-no` 只影响两件事：上报地址拼 `&batchNo=`，发布单在「同批版本」上面多一行 `- 批次：CHG-20261222-01`。
+- 成功收尾时若同时给了 `--batch`：读一次 `GET /release/batch`，打一行
+  `== 这批：3 个服务 2 个已发、1 个还没发（point-service）`；全齐就
+  `== 这批：3 个服务都发完了`。
+- 只给 `--batch-no` 不给 `--batch` → 只上报、不打这句（不知道本该有谁，说「都发完了」就是编）。
+- 没配 `--alert-url` / `--dry-run` / 没给 `--ticket` 三种情况：一次请求都不发（与「同批版本」同一组守卫）。
+- 读不到只 `[warn]`，**不改发布结论**。
+- `check_release_reads.py`：新读口要拼 `env_param`（同一批号在 staging 与 prod 可能各发一次），
+  不进免筛名单。
+
+## 6. 兼容
+
+- 老脚本不带 `batchNo` → 列留 `NULL`，其它一切照旧（`/release/history`、`/release/stats`、留存清理都不看这列）。
+- 老库没跑 ALTER → 上报会 500（列不存在）。所以 `docs/sql/alert.sql` 改完要在发布前手工跑一次，
+  和 `idx_release_image` 那次的流程一样（见 [按镜像查记录要给哪一列建索引](release-image-index.md) 第 4 节）。
+
+## 7. 明确不做
+
+- 批次表、批次状态机、「一批只能发一次」的约束；
+- 按批次回滚（撤整批是三个命令，不是一条）；
+- `/release/history?batchNo=` 筛选（等有人真要从历史里翻「这批第一次是什么时候」再加）；
+- 自动生成批次号。
+
+## 8. 验证计划
+
+1. **单测**（`ReleaseReportServiceTest`）：`batchNo` 长度/控制字符/空串；`/release/batch` 的
+   缺 `batchNo` 400、`applications` 超 20 400、`missing` 与 `expected` 的三种组合
+   （给了清单缺一个 / 给了清单全齐 / 不给清单）。
+2. **IT**（Testcontainers MySQL）：真实库里 `batch_no` 写入与按批查询；同服务同批两条记录取最新；
+   老记录 `batch_no IS NULL` 不出现在任何批次里。
+3. **自检第 50 种剧本**：上报地址带 `&batchNo=`、单子写批次行、收尾那句三种写法（齐 / 缺一个 / 只给批次号）、
+   读不到只 warn；变异：不拼 `batchNo`、把 `missing` 当成「都发完了」、
+   只给 `--batch-no` 也去打「都发完了」。
