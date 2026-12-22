@@ -1720,6 +1720,10 @@ class ReleaseReportIntegrationTest {
         assertTrue(json.contains("\"state\":\"missing\""), json);
         assertTrue(json.contains("\"revision\":\"42\""), "同一批发两次取最近那条：" + json);
         assertFalse(json.contains("\"revision\":\"41\""), json);
+        // attempts：order 发了两次、stock 一次、point 一次没发（0）——「改完重发」与「一次就成」要分得开
+        assertTrue(json.contains("\"application\":\"order-service\",\"state\":\"ok\",\"attempts\":2"), json);
+        assertTrue(json.contains("\"application\":\"stock-service\",\"state\":\"ok\",\"attempts\":1"), json);
+        assertTrue(json.contains("\"application\":\"point-service\",\"state\":\"missing\",\"attempts\":0"), json);
 
         // 不给清单：只报这批上报过谁，expected/missing 留空
         String loose = getBatch(batch, null, "athena-prod");

@@ -86,19 +86,18 @@ GET /release/batch?batchNo=CHG-20261222-01&applications=order-service,stock-serv
   "failed": 0,
   "missing": ["point-service"],
   "applications": [
-    {"application": "order-service", "state": "ok", "image": "registry/athena/order:1.4.0",
+    {"application": "order-service", "state": "ok", "attempts": 2, "image": "registry/athena/order:1.4.0",
      "revision": "42", "finishedAt": "2026-12-22T10:12:03Z", "operator": "zhang.san"},
-    {"application": "stock-service", "state": "ok", "image": "registry/athena/stock:1.4.0",
+    {"application": "stock-service", "state": "ok", "attempts": 1, "image": "registry/athena/stock:1.4.0",
      "revision": "7", "finishedAt": "2026-12-22T10:20:41Z", "operator": "zhang.san"},
-    {"application": "point-service", "state": "missing"}
+    {"application": "point-service", "state": "missing", "attempts": 0}
   ]
 }
 ```
 
 - `state`：`ok`（这批里它最近一条成功）/ `failed`（最近一条失败）/ `missing`（这批里没有它的记录）。
-- **同一个服务在同一批里发了两次**（冒烟失败重来）→ 取 `id` 最大那条，`state` 按它算；
-  单子上「谁发了几次」不在这里答，要看去 `/release/history?application=…`（带 `batchNo` 筛选的
-  history 是下一步的事，见第 7 节）。
+- **同一个服务在同一批里发了两次**（冒烟失败重来）→ 取 `id` 最大那条，`state` 按它算，
+  「发了几次」看 `attempts`（见 7.3，第一版没这个字段）。
 - `expected` = 给了 `applications` 时的个数；不给时 `expected` 与 `missing` 都是 `null`
   （不假装「这批只有 2 个服务」）。
 - 只读：不写记录、不动指标、不建静默。
@@ -174,8 +173,8 @@ GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=a
   批内几十行 filesort 可忽略——不为它再加 `(batch_no, finished_at)`。
 - 已开发并测过：单测 `historyFiltersByBatch` / `historyRejectsBadBatchNo`，IT `historyFiltersByBatch`（真库真 HTTP）；
   变异两条各自被抓（service 丢掉批次条件、仓储不拼 `batch_no = ?`）。
-- 不做 `attempts` 字段（「这批里这个服务发了几次」）：`/release/batch` 已经答了状态，
-  次数在 history 里数得出来；加一个要改聚合 SQL 的字段，收益不值。
+- ~~不做 `attempts` 字段~~（当时理由是「次数在 history 里数得出来」）：后来还是加了——
+  见 [7.3](#73-每个服务发了几次后续加的)，加的时候发现不用改 SQL，收益也就不一样了。
 
 ## 7.2 值班时按批看一组（后续加的）
 
@@ -212,6 +211,11 @@ GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=a
   （一批最多 20 个服务、重发几次，量级不是问题）。
 - 不做：按 `attempts` 排序/筛选、第一次/最后一次的时间（那是
   `/release/history?batchNo=` 的活，翻一下就有，不必塞进这个视图）。
+- 已开发并测过：单测 `batchCountsAttempts`（同批三条 → 3、一条 → 1、`reported` 数的是服务不是记录）
+  与 `batchCountsMissing` 补的三条断言（2 / 1 / 0）；IT `batchReportsMissingApplication` 补的三条
+  （`attempts` 2 / 1 / 0，与 `application`、`state` 一起匹配，避免撞上别的服务）。
+  变异两条各自被抓：`attempts.getOrDefault(app, 1)` 写死成 `1`、`merge` 换成 `put(app, 1)`，
+  两条都是 `batchCountsMissing` + `batchCountsAttempts` 一起红。
 
 ## 8. 验证计划
 

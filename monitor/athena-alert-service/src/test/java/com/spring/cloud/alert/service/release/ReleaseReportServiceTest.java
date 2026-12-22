@@ -1515,6 +1515,31 @@ class ReleaseReportServiceTest {
         assertEquals("missing", view.applications().get(2).state());
         assertNull(view.applications().get(2).image(), "没发过就不编镜像");
         assertNull(view.applications().get(2).finishedAt());
+        assertEquals(2, view.applications().get(0).attempts(), "同批发两次要看得出来（42 与 41 两条）");
+        assertEquals(1, view.applications().get(1).attempts());
+        assertEquals(0, view.applications().get(2).attempts(), "没发过的次数是 0，不是 1");
+    }
+
+    @Test
+    @DisplayName("按批看：attempts 数的是这批里的记录条数（重发三次就是 3），只算这个环境的")
+    void batchCountsAttempts() {
+        when(repository.findBatch("CHG-2", "athena-prod")).thenReturn(List.of(
+                new ReleaseBatchRow(12, "order-service", true, "registry/athena/order:1.4.2", "44",
+                        Instant.parse("2026-12-22T11:00:00Z"), "zhang.san"),
+                new ReleaseBatchRow(11, "order-service", false, "registry/athena/order:1.4.2", "44",
+                        Instant.parse("2026-12-22T10:40:00Z"), "zhang.san"),
+                new ReleaseBatchRow(10, "order-service", false, "registry/athena/order:1.4.2", "44",
+                        Instant.parse("2026-12-22T10:20:00Z"), "zhang.san"),
+                new ReleaseBatchRow(9, "stock-service", true, "registry/athena/stock:2.0.1", "7",
+                        Instant.parse("2026-12-22T10:50:00Z"), null)));
+
+        ReleaseBatchView view = service.batch("CHG-2", "order-service,stock-service", "athena-prod");
+
+        assertEquals(3, view.applications().get(0).attempts(), "改了三次才过，次数要留着");
+        assertEquals(1, view.applications().get(1).attempts());
+        assertEquals(2, view.reported(), "reported 是「几个服务发了」的个数（order、stock），不是记录条数 3");
+        assertEquals(0, view.failed(), "最后一个 ok，就算 ok");
+        verify(repository).findBatch("CHG-2", "athena-prod");
     }
 
     @Test

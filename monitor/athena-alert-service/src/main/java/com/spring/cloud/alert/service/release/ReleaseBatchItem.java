@@ -8,12 +8,14 @@ import java.time.Instant;
  * @param application 服务名
  * @param state       {@link #STATE_OK} 这批里它最近一条成功 / {@link #STATE_FAILED} 最近一条失败 /
  *                    {@link #STATE_MISSING} 这批里没有它的记录
+ * @param attempts    这批里它一共发了几次（重发过就大于 1，{@code missing} 是 0）——「改完重发」与
+ *                    「一次就成」在只看最后一条时长得一样，这个数把它们分开
  * @param image       最后那次发布出去的镜像，{@code missing} 时为 {@code null}
  * @param revision    revision，可空
  * @param finishedAt  最后那次冒烟的结束时间，{@code missing} 时为 {@code null}
  * @param operator    发版的人，可空
  */
-public record ReleaseBatchItem(String application, String state, String image, String revision,
+public record ReleaseBatchItem(String application, String state, int attempts, String image, String revision,
                                Instant finishedAt, String operator) {
 
     /** 这批里它最近一条是成功的。 */

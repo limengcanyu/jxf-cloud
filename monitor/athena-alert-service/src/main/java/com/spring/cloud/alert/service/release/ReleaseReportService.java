@@ -442,10 +442,12 @@ public class ReleaseReportService {
         }
         List<String> expected = parseBatchApplications(applications);
         String env = optionalEnvironment(environment);
-        // 仓储按 id 倒序给，所以「每个服务第一次出现」就是它最近的那条
+        // 仓储按 id 倒序给，所以「每个服务第一次出现」就是它最近的那条；同一趟顺带数「发了几次」
         Map<String, ReleaseBatchRow> latest = new LinkedHashMap<>();
+        Map<String, Integer> attempts = new HashMap<>();
         for (ReleaseBatchRow row : repository.findBatch(no, env)) {
             latest.putIfAbsent(row.application(), row);
+            attempts.merge(row.application(), 1, Integer::sum);
         }
         List<ReleaseBatchItem> items = new ArrayList<>(latest.size());
         List<String> missing = expected == null ? null : new ArrayList<>();
@@ -455,11 +457,12 @@ public class ReleaseReportService {
             ReleaseBatchRow row = latest.get(app);
             if (row == null) {
                 missing.add(app);
-                items.add(new ReleaseBatchItem(app, ReleaseBatchItem.STATE_MISSING, null, null, null, null));
+                items.add(new ReleaseBatchItem(app, ReleaseBatchItem.STATE_MISSING, 0, null, null, null, null));
                 continue;
             }
             items.add(new ReleaseBatchItem(app,
                     row.ok() ? ReleaseBatchItem.STATE_OK : ReleaseBatchItem.STATE_FAILED,
+                    attempts.getOrDefault(app, 1),
                     row.image(), row.revision(), row.finishedAt(), row.operator()));
             reported++;
             if (!row.ok()) {
