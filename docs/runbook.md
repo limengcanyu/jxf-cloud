@@ -372,6 +372,24 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 「服务 版本（revision）」——漏发那个服务一眼看得出来。读的是监控记录、不是集群实时，
 刚发完还没上报就是旧值，所以当快照看。设计见 [同批版本](design/release-ticket-batch.md)。
 
+再给一个变更单号，第二天复盘才查得到「这一批发全了没有」：
+
+```bash
+./scripts/release.sh --application point-service --for 30m \
+    --batch order-service,stock-service,point-service \
+    --batch-no CHG-20261222-01 \
+    --alert-url "$ALERT_SERVICE_URL" --ticket logs/release-point-service.md
+```
+
+- 上报带上批次号，单子多一行 `- 批次：CHG-20261222-01`；
+- 发布成功后多一行判读：
+  - `== 这批（CHG-…）：3 个服务 2 个已发、1 个还没发（point-service）` → 去补发 point；
+  - `== 这批（CHG-…）：3 个服务都发完了，其中 1 个没过` → 都发过，但有服务冒烟没过，去看那张单子；
+  - `== 这批（CHG-…）：3 个服务都发完了` → 齐了；
+- 只给 `--batch-no` 不给 `--batch` 时只上报、不打这句（不知道本该有谁）；
+- 随时想查：`curl "$ALERT_SERVICE_URL/release/batch?batchNo=CHG-20261222-01&applications=a,b,c&environment=athena-prod"`。
+  设计见 [批次落库](design/release-batch-record.md)。
+
 读不到的那行会写「算不出（读不到 …）」并仍然退出 0——这不是故障，是监控没答上来；
 该修的是 alert-service 或网络，不是重试这条命令。
 
