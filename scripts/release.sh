@@ -28,8 +28,10 @@
 #   再加 --batch-no CHG-20261222-01（变更单号，人给）：上报时带上，发布成功后再读一次
 #     GET /release/batch 打一行「== 这批（CHG-…）：3 个服务 2 个已发、1 个还没发（point-service）」，
 #     单子多一行「批次：CHG-…」；只给 --batch-no 不给 --batch 时只上报、不打这句（不知道本该有谁）。
+#     值班时也能按批看一组：--status --services a,b,c --batch-no CHG-… 会在汇总下多说一句
+#     「这批（CHG-…）：…」——必须配 --services（清单是「本该有谁」的唯一来源），仍只读。
 #     见 docs/design/release-batch-record.md
-#   ./scripts/release.sh --self-check        # 用假实现把五十种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --self-check        # 用假实现把五十一种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -261,9 +263,12 @@ if [ -n "$BATCH" ]; then
   [ "$STATUS" -eq 0 ] || die_usage "--batch 是发布时记「这一批」的，看一组状态请用 --services"
   [ "$ROLLBACK" -eq 0 ] || die_usage "--batch 只用在发布上（回滚单不记同批版本）"
 fi
-# --batch-no 同理只在发布时用：回滚单不属于任何一批，状态查询更不用批次
+# --batch-no 有两个用处：发布时把批次记进单子与上报；值班时 --status --services 按批看一组。
+# 单服务状态（没给 --services）与回滚都不带它：一个服务谈不上「这批齐了没有」，撤一个服务更无关。
 if [ -n "$BATCH_NO" ]; then
-  [ "$STATUS" -eq 0 ] || die_usage "--batch-no 是发布时记批次的，看一组状态请用 --services"
+  if [ "$STATUS" -eq 1 ]; then
+    [ -n "$SERVICES" ] || die_usage "--batch-no 是发布时记批次的，看一组状态请用 --services"
+  fi
   [ "$ROLLBACK" -eq 0 ] || die_usage "--batch-no 只用在发布上（回滚单不记批次）"
   [ "${#BATCH_NO}" -le 64 ] || die_usage "--batch-no 最多 64 字符（变更单号，不是备注）"
   case "$BATCH_NO" in
@@ -1956,38 +1961,38 @@ batch_version_snapshot() {
 }
 
 # 这一批现在到哪了：读一次 GET /release/batch，把 expected/reported/missing 说成一句人话。
-# 只给 --batch-no 而没有 --batch 时不打这句——不知道本该有谁，「都发完了」就是编。
-# 读不到只 warn，不改发布结论（发布已经成了，这句话只是给人第二天复盘用的）。
-batch_view_text() {
-  [ "${#BATCH_LIST[@]}" -gt 0 ] || return 0
-  [ -n "$BATCH_NO" ] || return 0
-  [ -n "$ALERT_URL" ] || return 0
-  local apps url out expected reported failed missing text
-  apps="$(printf '%s' "${BATCH_LIST[*]}" | tr ' ' ',')"
-  url="$ALERT_URL/release/batch?batchNo=$(url_encode "$BATCH_NO")&applications=$(url_encode "$apps")$(env_param)"
+# 成功时结果放 BATCH_TEXT、返回 0；读不到/看不懂时原因放 BATCH_ERR、返回 1——
+# 怎么说（发布流程 warn、值班写成「算不出」）由调用方决定，这里不 echo。
+# $1 批次号  $2 逗号分隔的清单（调用方已去重，例如 --batch / --services 拆出来的）
+batch_state_text() {
+  local batch_no="$1" apps="$2" url out expected reported failed missing text
+  BATCH_TEXT=""
+  BATCH_ERR=""
+  [ -n "$ALERT_URL" ] || { BATCH_ERR="没配 --alert-url"; return 1; }
+  url="$ALERT_URL/release/batch?batchNo=$(url_encode "$batch_no")&applications=$(url_encode "$apps")$(env_param)"
   if ! out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)"; then
-    echo "   [warn] 这批到底发全没有读不到（请求失败），第二天用 --status --services 再看一眼" >&2
-    return 0
+    BATCH_ERR="读不到 /release/batch"
+    return 1
   fi
   case "$out" in
     *'"code":"0"'*|*'"code": "0"'*) ;;
     *)
-      echo "   [warn] 这批到底发全没有读不到：$(printf '%s' "$out" | head -c 200)" >&2
-      return 0 ;;
+      BATCH_ERR="读不到 /release/batch：$(printf '%s' "$out" | head -c 200)"
+      return 1 ;;
   esac
   # 没带清单的回执（老服务端）：expected/missing 是 null，说不出谁没发就不再往下算
   case "$out" in
     *'"expected":null'*)
-      echo "   [warn] 这批的回执里没有应有的服务清单（服务端还没升级？），跳过" >&2
-      return 0 ;;
+      BATCH_ERR="回执里没有应有的服务清单（服务端还没升级？），跳过"
+      return 1 ;;
   esac
   expected="$(printf '%s' "$out" | sed -n 's/.*"expected":\([0-9][0-9]*\).*/\1/p' | head -1)"
   reported="$(printf '%s' "$out" | sed -n 's/.*"reported":\([0-9][0-9]*\).*/\1/p' | head -1)"
   failed="$(printf '%s' "$out" | sed -n 's/.*"failed":\([0-9][0-9]*\).*/\1/p' | head -1)"
   missing="$(printf '%s' "$out" | sed -n 's/.*"missing":\[\([^]]*\)\].*/\1/p' | head -1 | tr -d '"' | tr ',' ' ')"
   if [ -z "$expected" ] || [ -z "$reported" ]; then
-    echo "   [warn] 这批的回执看不懂（缺 expected/reported），跳过" >&2
-    return 0
+    BATCH_ERR="回执看不懂（缺 expected/reported），跳过"
+    return 1
   fi
   if [ "$reported" -lt "$expected" ]; then
     text="${expected} 个服务 ${reported} 个已发"
@@ -1997,7 +2002,23 @@ batch_view_text() {
     text="${expected} 个服务都发完了"
     [ "${failed:-0}" -gt 0 ] && text="${text}，其中 ${failed} 个没过"
   fi
-  echo "== 这批（${BATCH_NO}）：${text}"
+  BATCH_TEXT="$text"
+  return 0
+}
+
+# 这一批现在到哪了：读一次 GET /release/batch，把 expected/reported/missing 说成一句人话。
+# 只给 --batch-no 而没有 --batch 时不打这句——不知道本该有谁，「都发完了」就是编。
+# 读不到只 warn，不改发布结论（发布已经成了，这句话只是给人第二天复盘用的）。
+batch_view_text() {
+  [ "${#BATCH_LIST[@]}" -gt 0 ] || return 0
+  [ -n "$BATCH_NO" ] || return 0
+  local apps
+  apps="$(printf '%s' "${BATCH_LIST[*]}" | tr ' ' ',')"
+  if ! batch_state_text "$BATCH_NO" "$apps"; then
+    echo "   [warn] 这批到底发全没有${BATCH_ERR}，第二天用 --status --services 再看一眼" >&2
+    return 0
+  fi
+  echo "== 这批（${BATCH_NO}）：${BATCH_TEXT}"
 }
 
 # 把 "--services a, b ,a" 这种清单拆成去空白、去重的数组（status 与 --batch 共用）。
@@ -2063,6 +2084,21 @@ status_version_align() {
   echo "   版本对不齐：${line}"
 }
 
+# 值班按批看一组：给了 --batch-no 就在汇总下面说一句这批齐没齐。
+# 清单直接用 --services 那份（去重后的 SERVICE_LIST）——它就是「本该有谁」。
+status_batch() {
+  [ -n "$BATCH_NO" ] || return 0
+  local apps
+  apps="$(printf '%s,' "${SERVICE_LIST[@]}")"
+  apps="${apps%,}"
+  if batch_state_text "$BATCH_NO" "$apps"; then
+    echo "   - 这批（${BATCH_NO}）：${BATCH_TEXT}"
+  else
+    echo "   - 这批（${BATCH_NO}）：算不出（${BATCH_ERR}）"
+  fi
+  return 0
+}
+
 run_status_group() {
   local env_label app
   env_label="$(env_name)"
@@ -2093,6 +2129,7 @@ run_status_group() {
   echo "== 汇总：${#SERVICE_LIST[@]} 个服务 · 最近一版 ${GROUP_OK} 个读到、${GROUP_NONE} 个还没发过、${GROUP_UNKNOWN} 个算不出 · 结构体检 ${SCHEMA_SHORT:-算不出}"
   # ALTER 只给一次：同一句打三遍，人会以为要跑三次
   [ -n "$SCHEMA_ALTER" ] && echo "   粘这句（整个库都受影响，只需跑一次）：${SCHEMA_ALTER}"
+  status_batch
   status_version_align
   echo "   （只读：没发布、没建静默、没上报、没写单子）"
   return 0
@@ -4887,6 +4924,45 @@ FAKE
     --batch-no "$(printf 'x%.0s' $(seq 1 65))" >"$tmp/bno-i.out" 2>&1 || code=$?
   assert_eq "批次号超 64 字符退出 2" "$code" "2"
   assert_contains "说清那是变更单号不是备注" "$tmp/bno-i.out" "变更单号，不是备注"
+
+  echo "== 自检 51/51：值班按批看一组（--status --services 带 --batch-no，汇总下多说一句）"
+  # A：这一批里 stock 还没发 → 汇总下面点它的名；仍是只读，不许上报、不许建静默
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/sbno-a.log" FAKE_BATCH_MODE=partial \
+    "$0" --status --services order-service,stock-service --batch-no CHG-20261222-01 \
+    --alert-url http://127.0.0.1:18085 >"$tmp/sbno-a.out" 2>&1 || code=$?
+  assert_eq "按批体检退出 0" "$code" "0"
+  assert_contains "汇总下面点名还没发的" "$tmp/sbno-a.out" \
+    "   - 这批（CHG-20261222-01）：2 个服务 1 个已发、1 个还没发（stock-service）"
+  # 清单来自 --services（去重后），地址要按编码后的样子比——逗号会被 url_encode 编成 %2C
+  assert_contains "按批查拼的是这一组服务" "$tmp/sbno-a.log" \
+    "release/batch?batchNo=CHG-20261222-01&applications=order-service%2Cstock-service&environment=athena-prod"
+  assert_eq "按批体检不上报" "$(grep -c '/release/report' "$tmp/sbno-a.log")" "0"
+  # 顺序：这批那行要在「汇总」之后、也要在「版本对不齐」之前（有对不齐时才有意义，这里先钉汇总）
+  assert_eq "这批那行在汇总之后" \
+    "$(awk '/^== 汇总/{a=NR} /- 这批（/{b=NR} END{print (a && b && a < b) ? "在" : "不在"}' "$tmp/sbno-a.out")" "在"
+  # B：整批都发完 → 一句话，不点名
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/sbno-b.log" \
+    "$0" --status --services order-service,stock-service --batch-no CHG-20261222-01 \
+    --alert-url http://127.0.0.1:18085 >"$tmp/sbno-b.out" 2>&1 || code=$?
+  assert_contains "都发完就一句话" "$tmp/sbno-b.out" "   - 这批（CHG-20261222-01）：2 个服务都发完了"
+  # C：读不到整批 → 写算不出、退出 0（和其它读数一个口径）
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/sbno-c.log" FAKE_BATCH_CURL_EXIT=1 \
+    "$0" --status --services order-service,stock-service --batch-no CHG-20261222-01 \
+    --alert-url http://127.0.0.1:18085 >"$tmp/sbno-c.out" 2>&1 || code=$?
+  assert_eq "读不到也退出 0" "$code" "0"
+  assert_contains "读不到写算不出" "$tmp/sbno-c.out" \
+    "   - 这批（CHG-20261222-01）：算不出（读不到 /release/batch）"
+  # D：不给 --batch-no → 一个字都不多说，也不去查整批
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/sbno-d.log" \
+    "$0" --status --services order-service,stock-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/sbno-d.out" 2>&1 || code=$?
+  assert_eq "不看批次也退出 0" "$code" "0"
+  assert_eq "没给批次就不打这批" "$(grep -c '这批（' "$tmp/sbno-d.out")" "0"
+  assert_eq "没给批次就不查整批" "$(grep -c '/release/batch' "$tmp/sbno-d.log")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
