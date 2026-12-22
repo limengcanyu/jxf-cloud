@@ -360,6 +360,18 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
   老服务「发过但记录为空」说明上报断了）。
 - 汇总下多出「版本对不齐」→ 有一次发布漏了落后的那个服务：按它的六行走一遍，别整组一起重发。
 
+发布时把这一批一起写进单子（「同批版本」）：
+
+```bash
+./scripts/release.sh --application stock-service --for 30m \
+    --batch order-service,stock-service,point-service \
+    --alert-url "$ALERT_SERVICE_URL" --ticket logs/release-stock-service.md
+```
+
+单子「版本变化」下会多一行：整批同版就一句「这批 3 个服务都是 1.4.0」，不一致就逐一列出
+「服务 版本（revision）」——漏发那个服务一眼看得出来。读的是监控记录、不是集群实时，
+刚发完还没上报就是旧值，所以当快照看。设计见 [同批版本](design/release-ticket-batch.md)。
+
 读不到的那行会写「算不出（读不到 …）」并仍然退出 0——这不是故障，是监控没答上来；
 该修的是 alert-service 或网络，不是重试这条命令。
 

@@ -22,7 +22,10 @@
 #   ./scripts/release.sh --status --services order-service,stock-service --alert-url http://127.0.0.1:8085
 #                                            # 一组服务一起看：每个服务六行，末尾一行汇总
 #                                            # （几个读到 / 几个还没发过 / 几个算不出；结构体检只查一次）
-#   ./scripts/release.sh --self-check        # 用假实现把四十八种剧本跑一遍（不需要集群）
+#   发布时把这一批一起写进单子：在发布命令上加 --batch order-service,stock-service,point-service
+#                                            # （必须包含 --application；只在发布用，与 --status/--rollback 互斥）
+#                                            # 单子在「版本变化」下多一行「同批版本：…」，见 docs/design/release-ticket-batch.md
+#   ./scripts/release.sh --self-check        # 用假实现把四十九种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -168,6 +171,10 @@ SCHEMA_ALTER=""
 # --services：一次看一组（只在 --status 下有效），拆完放这里
 SERVICES=""
 SERVICE_LIST=()
+# --batch：这一批一起发的服务（发布单里记一行「同批版本」），只在发布时用
+BATCH=""
+BATCH_LIST=()
+BATCH_TEXT=""
 GROUP_OK=0
 GROUP_NONE=0
 GROUP_UNKNOWN=0
@@ -223,6 +230,7 @@ while [ $# -gt 0 ]; do
     --rollback) ROLLBACK=1; shift ;;
     --status) STATUS=1; shift ;;
     --services) SERVICES="${2:?--services 需要逗号分隔的服务名}"; shift 2 ;;
+    --batch) BATCH="${2:?--batch 需要逗号分隔的服务名}"; shift 2 ;;
     --rolled-back-to) ROLLED_BACK_TO="${2:?--rolled-back-to 需要版本号或 revision}"; shift 2 ;;
     --skip-rollout) SKIP_ROLLOUT=1; shift ;;
     --skip-check) SKIP_CHECK=1; shift ;;
@@ -239,6 +247,12 @@ done
 if [ -n "$SERVICES" ]; then
   [ -z "$APPLICATION" ] || die_usage "--services 和 --application 只能给一个"
   [ "$STATUS" -eq 1 ] || die_usage "--services 只能和 --status 一起用（发布/回滚一次只针对一个服务）"
+fi
+# --batch 是「这一批一起发的那些」（发布单里记一行同批版本），只在发布时用；
+# 看一组状态是 --services，两件事别混。
+if [ -n "$BATCH" ]; then
+  [ "$STATUS" -eq 0 ] || die_usage "--batch 是发布时记「这一批」的，看一组状态请用 --services"
+  [ "$ROLLBACK" -eq 0 ] || die_usage "--batch 只用在发布上（回滚单不记同批版本）"
 fi
 
 step() {
@@ -343,6 +357,7 @@ write_ticket() {
     echo "- deployment：${DEPLOY}（ns=${NAMESPACE}）"
     echo "- 版本：$(version_line)"
     echo "- 版本变化：${VERSION_STATE}"
+    [ -n "$BATCH_TEXT" ] && echo "- 同批版本：${BATCH_TEXT}"
     [ -n "$ROLLBACK_OPTION_STATE" ] && echo "- 若回滚：${ROLLBACK_OPTION_STATE}"
     [ -n "$VERSION_GAP_STATE" ] && echo "- 版本跨度：${VERSION_GAP_STATE}"
     [ -n "$GAP_DETAIL_STATE" ] && echo "- 中间的发布：${GAP_DETAIL_STATE}"
@@ -1505,6 +1520,15 @@ hint_fast_rollback() {
 }
 
 run_release() {
+  # --batch：拆清单并确认「要发的这个」就在这一批里——不在的话多半是打错了服务名
+  if [ -n "$BATCH" ]; then
+    parse_service_list "$BATCH" "--batch"
+    BATCH_LIST=("${SERVICE_LIST[@]}")
+    case " ${BATCH_LIST[*]} " in
+      *" ${APPLICATION} "*) ;;
+      *) die_usage "--batch 里要包含 --application（${APPLICATION}），不然记的是别人那一批" ;;
+    esac
+  fi
   [ -n "$ORDER_BASE" ] || ORDER_BASE="http://127.0.0.1:8011"
   [ -n "$REPORT_DIR" ] || REPORT_DIR="$ROOT_DIR/logs"
   REPORT="$REPORT_DIR/release-$(printf '%s' "$APPLICATION" | tr '/ ' '--')-$(date -u +%Y%m%dT%H%M%SZ).json"
@@ -1659,6 +1683,7 @@ run_release() {
   read_recent_stats
   hint_fast_rollback
   warn_retention_pressure
+  batch_version_snapshot
   write_ticket "成功" "发布完成。把这份发布单与冒烟报告（本地 ${REPORT}｜线上 ${REPORT_LINK:-没进监控}）贴进发布单/群里。"
 }
 
@@ -1845,22 +1870,86 @@ status_schema() {
   esac
 }
 
-# 组模式：把 "--services a, b ,a" 拆成去空白、去重的清单。
+# 镜像里那个版本号：registry/athena/order:1.4.0 → 1.4.0。
+# digest（…@sha256:…）没有版本号，返回空——调用方据此闭嘴，而不是拿哈希比。
+image_version() {
+  local img="$1" tag
+  [ -n "$img" ] || return 0
+  case "$img" in *@*) return 0 ;; esac
+  tag="${img##*/}"
+  case "$tag" in *:*) printf '%s' "${tag##*:}" ;; esac
+}
+
+# 某个服务最近一次发布的版本：「1.4.0|42」/「none」（还没发过）/ 空（读不到）。
+read_app_version() {
+  local app="$1" url out image revision
+  url="$ALERT_URL/release/history?application=$(url_encode "$app")&kind=release&limit=1$(env_param)"
+  out="$("$CURL" -sS --max-time 5 "$url" 2>/dev/null)" || return 0
+  case "$out" in
+    *'"code":"0"'*|*'"code": "0"'*) ;;
+    *) return 0 ;;
+  esac
+  image="$(printf '%s' "$out" | sed -n 's/.*"imageTag":"\([^"]*\)".*/\1/p' | head -1)"
+  [ -n "$image" ] || { printf '%s' "none"; return 0; }
+  revision="$(printf '%s' "$out" | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p' | head -1)"
+  printf '%s' "$(image_version "$image")|${revision}"
+}
+
+# 这一批一起发的服务，各自现在是什么版本：漏发常常第二天复盘才想起来，单子里留一份快照。
+# 数字来自监控记录（不是集群实时）——刚发完还没上报就还是旧值，所以只当快照看，不当结论。
+batch_version_snapshot() {
+  BATCH_TEXT=""
+  [ "${#BATCH_LIST[@]}" -gt 0 ] || return 0
+  # 没单子可写、只是预演、没配监控地址：这三种一次请求都不发
+  [ -n "$TICKET" ] || return 0
+  [ "$DRY_RUN" -eq 0 ] || return 0
+  [ -n "$ALERT_URL" ] || return 0
+  local cur app row ver rev label all_same=1 line=""
+  cur="$(image_version "$DEPLOY_IMAGE")"
+  # 本次是 digest：连「这一批都是几」都说不出口，整行不写（与 --status 同一个取舍）
+  [ -n "$cur" ] || return 0
+  for app in "${BATCH_LIST[@]}"; do
+    row="$(read_app_version "$app")"
+    case "$row" in
+      '') label="${app} 读不到"; ver="" ;;
+      none) label="${app} 还没发过"; ver="none" ;;
+      *)
+        ver="${row%%|*}"
+        rev="${row#*|}"
+        if [ -z "$ver" ]; then
+          label="${app}（digest，版本不可比）"
+        else
+          label="${app} ${ver}（revision ${rev:--}）"
+        fi
+        ;;
+    esac
+    # 「读不到」「digest」都不算同一版：宁可列明细，也不能把不知道的当成齐了
+    [ -n "$ver" ] && [ "$ver" = "$cur" ] || all_same=0
+    line="${line}${line:+｜}${label}"
+  done
+  if [ "$all_same" -eq 1 ]; then
+    BATCH_TEXT="这批 ${#BATCH_LIST[@]} 个服务都是 ${cur}"
+  else
+    BATCH_TEXT="$line"
+  fi
+}
+
+# 把 "--services a, b ,a" 这种清单拆成去空白、去重的数组（status 与 --batch 共用）。
 # 去重不是讲究——同一个服务写两遍，会让汇总里「3 个服务」只有 2 个是真的。
-status_parse_services() {
+parse_service_list() {
   SERVICE_LIST=()
   local item name seen=" "
   local IFS=','
-  for item in $SERVICES; do
+  for item in $1; do
     name="$(printf '%s' "$item" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')"
     [ -n "$name" ] || continue
     case "$seen" in *" ${name} "*) continue ;; esac
     seen="${seen}${name} "
     SERVICE_LIST+=("$name")
   done
-  [ "${#SERVICE_LIST[@]}" -gt 0 ] || die_usage "--services 里没有服务名"
+  [ "${#SERVICE_LIST[@]}" -gt 0 ] || die_usage "${2} 里没有服务名"
   # 一次看一组，不是看整个平台：超过 20 个多半是把整份服务清单粘进来了
-  [ "${#SERVICE_LIST[@]}" -le 20 ] || die_usage "--services 最多 20 个服务"
+  [ "${#SERVICE_LIST[@]}" -le 20 ] || die_usage "${2} 最多 20 个服务"
 }
 
 # 组模式下单个服务：前五行各读各的，第六行用组内那一次读数（库级事实只查一次）
@@ -1951,7 +2040,7 @@ run_status() {
   DRY_RUN=0
   # 一组服务走另一条路：单服务那六行一个字都不动
   if [ -n "$SERVICES" ]; then
-    status_parse_services
+    parse_service_list "$SERVICES" "--services"
     run_status_group
     return 0
   fi
@@ -4566,6 +4655,70 @@ FAKE
   assert_eq "重复的也退出 0" "$code" "0"
   assert_contains "去重后只算一个服务" "$tmp/group-dup.out" "== 状态：1 个服务（ns=athena）"
   assert_eq "同一个服务不打两遍" "$(grep -c '^-- order-service$' "$tmp/group-dup.out")" "1"
+
+  echo "== 自检 49/49：发布单记一行「同批版本」（漏发第二天复盘才想起来）"
+  # A：这一批里 order 刚发完、stock 还停在 1.3.1 → 单子列明细，一眼看出谁落后
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/batch-a.log" \
+    FAKE_TAGS="stock-service=stock:1.3.1" FAKE_REVS="stock-service=39" \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-batch-a.md" \
+    --batch order-service,stock-service >"$tmp/batch-a.out" 2>&1 || code=$?
+  assert_eq "带 --batch 发布退出 0" "$code" "0"
+  assert_contains "单子写清这一批各自是什么版本" "$tmp/ticket-batch-a.md" \
+    "- 同批版本：order-service 1.4.0（revision 42）｜stock-service 1.3.1（revision 39）"
+  # 两个服务各问一次 + 发布流程自己补「上次发布」那次 = 3
+  assert_eq "每个服务各查一次最近一条" "$(grep -c 'kind=release&limit=1' "$tmp/batch-a.log")" "3"
+  assert_contains "同批那条也按环境筛" "$tmp/batch-a.log" \
+    "application=stock-service&kind=release&limit=1&environment=athena-prod"
+  # B：整批都在 1.4.0 → 不列明细，一句话说「都是几」
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/batch-b.log" \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-batch-b.md" \
+    --batch order-service,point-service >"$tmp/batch-b.out" 2>&1 || code=$?
+  assert_eq "整批一致也退出 0" "$code" "0"
+  assert_contains "一致就说都是几" "$tmp/ticket-batch-b.md" "- 同批版本：这批 2 个服务都是 1.4.0"
+  # C：这一批里有一个还没发过版 → 明细里点名，别写成「读不到」
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/batch-c.log" FAKE_EMPTY_APP=point-service \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-batch-c.md" \
+    --batch order-service,point-service >"$tmp/batch-c.out" 2>&1 || code=$?
+  assert_contains "还没发过的点名" "$tmp/ticket-batch-c.md" "point-service 还没发过"
+  # D：用法错误——--batch 不含自己要发的那个最危险（记的是别人那一批），必须拦住
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/batch-d.log" \
+    "$0" --application point-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --alert-url http://127.0.0.1:18085 --ticket "$tmp/ticket-batch-d.md" \
+    --batch order-service,stock-service >"$tmp/batch-d.out" 2>&1 || code=$?
+  assert_eq "--batch 不含 --application 退出 2" "$code" "2"
+  assert_contains "说清记错批了" "$tmp/batch-d.out" "要包含 --application"
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/batch-e.log" \
+    "$0" --status --batch order-service,stock-service --alert-url http://127.0.0.1:18085 \
+    >"$tmp/batch-e.out" 2>&1 || code=$?
+  assert_eq "--batch 配 --status 退出 2" "$code" "2"
+  assert_contains "指路 --services" "$tmp/batch-e.out" "看一组状态请用 --services"
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/batch-f.log" \
+    "$0" --application order-service --rollback --batch order-service,stock-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/batch-f.out" 2>&1 || code=$?
+  assert_eq "--batch 配 --rollback 退出 2" "$code" "2"
+  assert_contains "说清只用在发布上" "$tmp/batch-f.out" "只用在发布上"
+  # E：没配 --alert-url 就没记录可读 → 这一行不写（发布照常成功，不编数）
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/batch-g.log" \
+    "$0" --application order-service --for 30m --order http://127.0.0.1:1 \
+    --report-dir "$rdir" --ticket "$tmp/ticket-batch-g.md" \
+    --batch order-service,stock-service >"$tmp/batch-g.out" 2>&1 || code=$?
+  assert_eq "没配监控也照常发布" "$code" "0"
+  assert_eq "读不到记录就不写这行" "$(grep -c '同批版本' "$tmp/ticket-batch-g.md")" "0"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
