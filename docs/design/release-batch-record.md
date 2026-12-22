@@ -1,6 +1,7 @@
 # 批次落库：知道「这一批发全了没有」
 
-> 状态：**设计**（下一步开发：SQL + 上报口 + 只读口 + 脚本 + 自检第 50 种）。
+> 状态：**服务端已开发并测过**（SQL / 上报口 / 只读口 / 单测 5 条 / IT 3 条）；
+> 脚本侧（`--batch-no`、收尾那句、自检第 50 种）是下一步。
 > 一句话：给 `release_record` 加一列 `batch_no`，让「这一批三个服务发全了吗」变成一条查询，
 > 而不是翻三张发布单。
 
@@ -50,6 +51,9 @@ ALTER TABLE release_record
   新索引刚加、还没有「谁没跑 ALTER」的症状，等真出现过再进体检——体检项越多，OK 越容易变成噪音。
 
 ## 4. 接口
+
+接口数 12 → 13。`/release/batch` **收 `environment`**、不进 `EXPLAINED` 名单：同一批号在 staging 与 prod
+可能各发一次，不筛就是两边的记录混在一起数。`ReleaseReportControllerEnvironmentTest` 的钉子同步改成 13。
 
 ### 4.1 上报口加一个可选参数
 
@@ -117,6 +121,16 @@ GET /release/batch?batchNo=CHG-20261222-01&applications=order-service,stock-serv
 - 读不到只 `[warn]`，**不改发布结论**。
 - `check_release_reads.py`：新读口要拼 `env_param`（同一批号在 staging 与 prod 可能各发一次），
   不进免筛名单。
+
+## 5.1 实现时定下的三件小事
+
+- **`/release/record` 不显示批次。** 记录实体（`ReleaseRecord`/`ReleaseRecordDetail`）没加这一列，
+  按批查走 `ReleaseBatchRow` 这个只读模型。理由：批次只用来归并，单条详情里再放一份「我是哪一批」
+  会让人以为「一条记录的批次」有意义；要按批看就走 `/release/batch`。
+- **同一批发两次不覆盖。** 两条记录都在库里，按批查取 `id` 最大的那条；「这批发了几次」将来要答，
+  得靠历史，不能靠覆盖。
+- **回滚记录 `batch_no` 恒为 `NULL`**，由服务层写死（不是由「调用方没传」顺带得来）。
+  这样即使有人给回滚口加了参数，也不会悄悄把回滚单算进某一批。
 
 ## 6. 兼容
 

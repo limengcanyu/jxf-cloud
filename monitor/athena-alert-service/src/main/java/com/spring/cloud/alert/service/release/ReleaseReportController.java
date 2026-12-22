@@ -11,8 +11,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 发布记录十一个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
- * 版本台账、留存视图与清理，以及结构体检（按镜像查记录那条索引在不在）。
+ * 发布记录十三个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
+ * 版本台账、留存视图与清理、按批看「发全了没有」，以及结构体检（按镜像查记录那条索引在不在）。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
 @RestController
@@ -35,10 +35,11 @@ public class ReleaseReportController {
                          @RequestParam(value = "operator", required = false) String operator,
                          @RequestParam(value = "environment", required = false) String environment,
                          @RequestParam(value = "trigger", required = false) String trigger,
+                         @RequestParam(value = "batchNo", required = false) String batchNo,
                          @RequestBody(required = false) String body) {
         try {
             return success(service.record(application, ticketPath, image, revision, operator, environment, trigger,
-                    body));
+                    batchNo, body));
         } catch (ReleaseReportException e) {
             return failure(e);
         }
@@ -196,6 +197,20 @@ public class ReleaseReportController {
     }
 
     /** 最近一条（含报告原文）；{@code environment} 只看这个集群，脚本回执没带主键时拼上它。 */
+    /**
+     * 一批现在到哪了：给了 {@code applications} 才算得出「谁没发」。
+     */
+    @GetMapping(path = "/release/batch")
+    public Result batch(@RequestParam(value = "batchNo", required = false) String batchNo,
+                        @RequestParam(value = "applications", required = false) String applications,
+                        @RequestParam(value = "environment", required = false) String environment) {
+        try {
+            return success(service.batch(batchNo, applications, environment));
+        } catch (ReleaseReportException e) {
+            return failure(e);
+        }
+    }
+
     @GetMapping(path = "/release/last")
     public Result last(@RequestParam(value = "application", required = false) String application,
                        @RequestParam(value = "environment", required = false) String environment) {

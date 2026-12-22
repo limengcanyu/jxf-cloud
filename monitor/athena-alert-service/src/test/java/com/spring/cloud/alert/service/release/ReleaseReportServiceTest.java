@@ -1420,4 +1420,99 @@ class ReleaseReportServiceTest {
                 "x".repeat(ReleaseReportService.MAX_OPERATOR_LENGTH + 1)));
         verify(repository, never()).findHistory(any(), any(), any(), anyInt(), any(), eq("zhang\nsan"), any(), any());
     }
+
+    @Test
+    @DisplayName("批次：上报带上就落库（前后空白去掉），不给就留空；回滚记录永不带批次")
+    void recordsBatchNo() {
+        service.record("order-service", null, null, null, null, null, null, " CHG-20261222-01 ",
+                report(true, 1, 0, "1"));
+        ArgumentCaptor<ReleaseRecordWrite> captor = ArgumentCaptor.forClass(ReleaseRecordWrite.class);
+        verify(repository).insert(captor.capture());
+        assertEquals("CHG-20261222-01", captor.getValue().batchNo());
+
+        clearInvocations(repository);
+        service.record("order-service", null, report(true, 1, 0, "1"));
+        verify(repository).insert(captor.capture());
+        assertNull(captor.getValue().batchNo(), "没给批次就落 NULL，与加这列之前一样");
+
+        clearInvocations(repository);
+        service.recordRollback("order-service", null, "41");
+        verify(repository).insert(captor.capture());
+        assertNull(captor.getValue().batchNo(), "回滚不属于任何一批");
+    }
+
+    @Test
+    @DisplayName("批次号：控制符与超长 400，空白当没给（空变量拼进 URL 是常事）")
+    void rejectsBadBatchNo() {
+        assertCode("400", () -> service.record("order-service", null, null, null, null, null, null, "CHG\n1",
+                report(true, 1, 0, "1")));
+        assertCode("400", () -> service.record("order-service", null, null, null, null, null, null,
+                "x".repeat(ReleaseReportService.MAX_BATCH_NO_LENGTH + 1), report(true, 1, 0, "1")));
+        verify(repository, never()).insert(any());
+
+        // 空白与空串都当没给：不 400、落 NULL
+        service.record("order-service", null, null, null, null, null, null, "   ", report(true, 1, 0, "1"));
+        ArgumentCaptor<ReleaseRecordWrite> captor = ArgumentCaptor.forClass(ReleaseRecordWrite.class);
+        verify(repository).insert(captor.capture());
+        assertNull(captor.getValue().batchNo());
+    }
+
+    @Test
+    @DisplayName("按批看：给了清单才说得出谁没发；每服务取最近一条（id 大的）")
+    void batchCountsMissing() {
+        when(repository.findBatch("CHG-1", "athena-prod")).thenReturn(List.of(
+                new ReleaseBatchRow(9, "order-service", true, "registry/athena/order:1.4.0", "42",
+                        Instant.parse("2026-12-22T10:12:03Z"), "zhang.san"),
+                new ReleaseBatchRow(8, "order-service", false, "registry/athena/order:1.4.0", "41",
+                        Instant.parse("2026-12-22T09:00:00Z"), "zhang.san"),
+                new ReleaseBatchRow(7, "stock-service", true, "registry/athena/stock:1.4.0", "7",
+                        Instant.parse("2026-12-22T10:20:41Z"), null)));
+
+        ReleaseBatchView view = service.batch("CHG-1",
+                " order-service , stock-service , point-service , order-service ", "athena-prod");
+
+        assertEquals("CHG-1", view.batchNo());
+        assertEquals(3, view.expected(), "清单去重后是 3 个");
+        assertEquals(2, view.reported());
+        assertEquals(0, view.failed());
+        assertEquals(List.of("point-service"), view.missing());
+        assertEquals(List.of("order-service", "stock-service", "point-service"),
+                view.applications().stream().map(ReleaseBatchItem::application).toList(), "顺序按清单");
+        assertEquals("ok", view.applications().get(0).state());
+        assertEquals("42", view.applications().get(0).revision(), "取最近那条，不是更早失败那条");
+        assertEquals("missing", view.applications().get(2).state());
+        assertNull(view.applications().get(2).image(), "没发过就不编镜像");
+        assertNull(view.applications().get(2).finishedAt());
+    }
+
+    @Test
+    @DisplayName("按批看：不给清单只报上报过的，expected/missing 留空——不假装这批只有他们")
+    void batchWithoutApplicationList() {
+        when(repository.findBatch("CHG-1", null)).thenReturn(List.of(
+                new ReleaseBatchRow(7, "stock-service", false, "registry/athena/stock:1.3.0", "6",
+                        Instant.parse("2026-12-22T10:20:41Z"), null)));
+
+        ReleaseBatchView view = service.batch("CHG-1", "   ", null);
+
+        assertNull(view.expected(), "不知道本该有谁，就不能说「应有 1 个」");
+        assertNull(view.missing());
+        assertEquals(1, view.reported());
+        assertEquals(1, view.failed());
+        assertEquals("failed", view.applications().get(0).state());
+        verify(repository).findBatch("CHG-1", null);
+    }
+
+    @Test
+    @DisplayName("按批看：缺 batchNo / 空清单 / 超 20 个 / 非法服务名 / 超长批次号都是 400，一次库都不查")
+    void batchRejectsBadInput() {
+        assertCode("400", () -> service.batch(null, null, null));
+        assertCode("400", () -> service.batch("   ", null, null));
+        assertCode("400", () -> service.batch("CHG-1", " , , ", null));
+        assertCode("400", () -> service.batch("CHG-1", "order service", null));
+        assertCode("400", () -> service.batch("CHG-1",
+                java.util.stream.IntStream.rangeClosed(1, ReleaseReportService.MAX_BATCH_APPLICATIONS + 1)
+                        .mapToObj(i -> "app" + i).collect(java.util.stream.Collectors.joining(",")), null));
+        assertCode("400", () -> service.batch("x".repeat(ReleaseReportService.MAX_BATCH_NO_LENGTH + 1), null, null));
+        verify(repository, never()).findBatch(any(), any());
+    }
 }

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS release_record (
   operator VARCHAR(128) NULL COMMENT '发版/回滚的人（release.sh 解析后的名字），可空',
   environment VARCHAR(120) NULL COMMENT '发布/回滚所在环境（kubectl context 名），可空',
   trigger_note VARCHAR(200) NULL COMMENT '这次是怎么发起的（CI pipeline / cron / 一条命令），可空',
+  batch_no VARCHAR(64) NULL COMMENT '同一次上线的变更单号（release.sh --batch-no），可空：加这列之前的老记录没有',
   received_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) COMMENT '入库时间',
   KEY idx_release_app_finished (application, finished_at DESC),
   KEY idx_release_finished (finished_at DESC),
@@ -58,6 +59,9 @@ CREATE TABLE IF NOT EXISTS release_record (
   -- 都是 image_tag 精确匹配；已有两个索引都不以它打头，没这条就是全表扫。
   -- 顺序不能反：?image= 允许不给 kind，以 kind 打头的索引在那条上用不上。
   -- 已有库不会因为改了这里就自动加索引，按 docs/design/release-image-index.md 第 4 节手工 ALTER 一次。
-  KEY idx_release_image (image_tag, kind)
+  KEY idx_release_image (image_tag, kind),
+  -- 按批查「每个服务最近一条」：batch_no 打头把范围圈到这批的几十行，application 再分服务。
+  -- 加这列之前的老记录 batch_no 为 NULL，按批查永远读不到它们（那时没有批次概念，不补号）。
+  KEY idx_release_batch (batch_no, application)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '发布冒烟记录';
 

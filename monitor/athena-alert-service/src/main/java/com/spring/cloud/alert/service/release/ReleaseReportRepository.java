@@ -28,8 +28,8 @@ public class ReleaseReportRepository {
     private static final String INSERT = """
             INSERT INTO release_record (application, kind, started_at, finished_at, smoke_ok, request_no, order_id,
                                         passed, failed, ticket_path, image_tag, revision, operator, environment,
-                                        trigger_note, report_json, received_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        trigger_note, batch_no, report_json, received_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """;
 
     /**
@@ -46,6 +46,11 @@ public class ReleaseReportRepository {
     private static final RowMapper<ReleaseRecordDetail> DETAIL_MAPPER = ReleaseReportRepository::toDetail;
 
     private static final RowMapper<ReleaseHistoryItem> HISTORY_MAPPER = ReleaseReportRepository::toHistoryItem;
+
+    private static final RowMapper<ReleaseBatchRow> BATCH_MAPPER = (rs, rowNum) -> new ReleaseBatchRow(
+            rs.getLong("id"), rs.getString("application"), rs.getBoolean("smoke_ok"),
+            rs.getString("image_tag"), rs.getString("revision"), instant(rs, "finished_at"),
+            rs.getString("operator"));
 
     /**
      * 一次发布之后、且中间没再发过别的那张回滚单。用 id 而不是 received_at 比先后：
@@ -91,12 +96,39 @@ public class ReleaseReportRepository {
             statement.setString(13, write.operator());
             statement.setString(14, write.environment());
             statement.setString(15, write.trigger());
-            statement.setString(16, write.reportJson());
-            statement.setTimestamp(17, timestamp(write.receivedAt()));
+            statement.setString(16, write.batchNo());
+            statement.setString(17, write.reportJson());
+            statement.setTimestamp(18, timestamp(write.receivedAt()));
             return statement;
         }, keyHolder);
         Number key = keyHolder.getKey();
         return key == null ? 0L : key.longValue();
+    }
+
+    /**
+     * 一批里所有服务的发布记录，按 id 倒序（新的在前）。
+     * <p>
+     * 批内行数很少（一批几个服务、偶尔重发一两次），所以一条 SQL 全取回来、在服务层按
+     * 「每个服务第一条」归并，比每个服务一次 {@code LIMIT 1} 少打 N 次库。
+     * <p>
+     * 加 {@code batch_no} 这列之前的老记录是 {@code NULL}，任何批次号都匹配不到它们：那时没有批次概念，
+     * 编一个号归进去反而会让人以为「这批当时也发全了」。
+     *
+     * @param batchNo     变更单号，调用方已确认非空
+     * @param environment 只看这个集群，可空（同一批号在 staging 与 prod 可能各发一次）
+     */
+    public List<ReleaseBatchRow> findBatch(String batchNo, String environment) {
+        List<String> conditions = new ArrayList<>(2);
+        List<Object> args = new ArrayList<>(2);
+        conditions.add("batch_no = ?");
+        args.add(batchNo);
+        if (environment != null) {
+            conditions.add("environment = ?");
+            args.add(environment);
+        }
+        return jdbcTemplate.query("SELECT id, application, smoke_ok, image_tag, revision, finished_at, operator "
+                        + "FROM release_record WHERE " + String.join(" AND ", conditions) + " ORDER BY id DESC",
+                BATCH_MAPPER, args.toArray());
     }
 
     /**

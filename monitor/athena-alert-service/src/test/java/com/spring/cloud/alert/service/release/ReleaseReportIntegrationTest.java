@@ -1273,6 +1273,46 @@ class ReleaseReportIntegrationTest {
         return postReport(application, null, json);
     }
 
+
+    private String postReportInBatch(String application, String environment, String batchNo, String image,
+                                     String revision, String json) {
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromUriString("http://127.0.0.1:" + port + "/release/report")
+                .queryParam("application", application)
+                .queryParam("batchNo", batchNo);
+        if (image != null) {
+            builder.queryParam("image", image);
+        }
+        if (revision != null) {
+            builder.queryParam("revision", revision);
+        }
+        if (environment != null) {
+            builder.queryParam("environment", environment);
+        }
+        return RestClient.create()
+                .post().uri(builder.encode().build().toUri())
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(json)
+                .retrieve()
+                .body(String.class);
+    }
+
+    private String getBatch(String batchNo, String applications, String environment) {
+        UriComponentsBuilder builder = UriComponentsBuilder
+                .fromUriString("http://127.0.0.1:" + port + "/release/batch")
+                .queryParam("batchNo", batchNo);
+        if (applications != null) {
+            builder.queryParam("applications", applications);
+        }
+        if (environment != null) {
+            builder.queryParam("environment", environment);
+        }
+        return RestClient.create()
+                .get().uri(builder.encode().build().toUri())
+                .retrieve()
+                .body(String.class);
+    }
+
     private String postReport(String application, String ticketPath, String json) {
         return postReport(application, ticketPath, null, null, json);
     }
@@ -1615,5 +1655,57 @@ class ReleaseReportIntegrationTest {
             }
         }
         throw new IllegalStateException("未找到 docs/sql/" + fileName + "，集成测试无法初始化表结构");
+    }
+
+    // ---- 批次 ----
+
+    @Test
+    @DisplayName("按批看：给了清单就点名漏发的那个，每个服务取最近一条，老记录不带批次不掺进来")
+    void batchReportsMissingApplication() {
+        String batch = "CHG-IT-" + System.nanoTime();
+        postReportInBatch("order-service", "athena-prod", batch, "registry/athena/order:1.4.0", "41", report(true, 11, 0, "1001", at(0, 10, 0)));
+        postReportInBatch("order-service", "athena-prod", batch, "registry/athena/order:1.4.0", "42", report(true, 11, 0, "1002", at(0, 10, 5)));
+        postReportInBatch("stock-service", "athena-prod", batch, "registry/athena/stock:1.4.0", "7", report(true, 9, 0, "1003", at(0, 10, 9)));
+        // 同一批里又发了别的集群/别的批：都不该混进来
+        postReportInBatch("point-service", "athena-staging", batch, "registry/athena/point:1.4.0", "3", report(true, 7, 0, "1004", at(0, 10, 11)));
+        postReportInBatch("point-service", "athena-prod", batch + "-other", "registry/athena/point:1.4.0", "3", report(true, 7, 0, "1005", at(0, 10, 12)));
+
+        String json = getBatch(batch, "order-service,stock-service,point-service", "athena-prod");
+        assertTrue(json.contains("\"expected\":3"), json);
+        assertTrue(json.contains("\"reported\":2"), json);
+        assertTrue(json.contains("\"missing\":[\"point-service\"]"), json);
+        assertTrue(json.contains("\"state\":\"missing\""), json);
+        assertTrue(json.contains("\"revision\":\"42\""), "同一批发两次取最近那条：" + json);
+        assertFalse(json.contains("\"revision\":\"41\""), json);
+
+        // 不给清单：只报这批上报过谁，expected/missing 留空
+        String loose = getBatch(batch, null, "athena-prod");
+        assertTrue(loose.contains("\"expected\":null"), loose);
+        assertTrue(loose.contains("\"missing\":null"), loose);
+        assertTrue(loose.contains("\"reported\":2"), loose);
+
+        assertEquals(2, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM release_record WHERE batch_no = ? AND application = 'order-service'",
+                Integer.class, batch), "同一批发两次，两条记录都留着（重发的历史不覆盖）");
+    }
+
+    @Test
+    @DisplayName("按批看：缺 batchNo 是 400，不查库")
+    void batchRequiresBatchNo() {
+        String json = get("/release/batch?applications=order-service");
+        assertTrue(json.contains("\"code\":\"400\""), json);
+        assertTrue(json.contains("batchNo 不能为空"), json);
+    }
+
+    @Test
+    @DisplayName("批次索引在：(batch_no, application)")
+    void batchIndexExists() {
+        List<Map<String, Object>> rows = jdbcTemplate.queryForList(
+                "SELECT COLUMN_NAME FROM information_schema.STATISTICS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'release_record'"
+                        + " AND INDEX_NAME = 'idx_release_batch' ORDER BY SEQ_IN_INDEX");
+        List<String> columns = rows.stream().map(row -> String.valueOf(row.get("COLUMN_NAME"))).toList();
+        assertEquals(List.of("batch_no", "application"), columns,
+                "按批查是 batch_no 打头圈范围、application 分服务");
     }
 }

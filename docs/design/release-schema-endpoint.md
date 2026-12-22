@@ -43,6 +43,10 @@
 
 ## 3. 接口数从 11 变 12：这是要表态的一次
 
+> 后来又加了一个：`/release/batch`（[批次落库](release-batch-record.md)），12 → 13。规则不变——
+> 它收 `environment`，所以不进 `EXPLAINED`；钉子跟着改成 13。
+
+
 `ReleaseReportControllerEnvironmentTest` 把 `/release/*` 的接口数钉在 11，多一个就红，逼人回来写理由。
 `/release/schema` 进 `EXPLAINED` 名单，理由：
 

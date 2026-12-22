@@ -78,7 +78,7 @@ class ReleaseReportControllerEnvironmentTest {
     void endpointCountIsPinned() {
         // 不是数字洁癖：新增一个接口时，如果没人强迫自己回来看一眼，默认结果就是「又一个不分环境的读口」。
         // 数字对不上会逼人打开 EXPLAINED 想一遍——这个动作本身就是目的。
-        assertEquals(12, endpoints().size(),
+        assertEquals(13, endpoints().size(),
                 "端点数量变了：新增/删除接口后，要么给它加 environment 参数，要么写进 EXPLAINED 并改这个数");
     }
 

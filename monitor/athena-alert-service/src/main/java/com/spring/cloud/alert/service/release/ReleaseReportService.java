@@ -80,6 +80,12 @@ public class ReleaseReportService {
     /** 触发说明上限：等于 {@code trigger_note VARCHAR(200)} 的列宽（脚本侧还会先截到 120）。 */
     static final int MAX_TRIGGER_LENGTH = 200;
 
+    /** 变更单号：够装 CHG-20261222-01 这类，也够长一点的上线单号；比这长就说明拿错字段了。 */
+    static final int MAX_BATCH_NO_LENGTH = 64;
+
+    /** 一批最多 20 个服务，与脚本侧 {@code --batch} / {@code --services} 同一个上限。 */
+    static final int MAX_BATCH_APPLICATIONS = 20;
+
     /** 请求号上限：等于 {@code request_no VARCHAR(128)} 的列宽，写入与查询共用这一档。 */
     static final int MAX_REQUEST_NO_LENGTH = 128;
 
@@ -136,6 +142,16 @@ public class ReleaseReportService {
      */
     public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
                                 String operator, String environment, String trigger, String body) {
+        return record(application, ticketPath, imageTag, revision, operator, environment, trigger, null, body);
+    }
+
+    /**
+     * @param batchNo 同一次上线的变更单号（{@code release.sh --batch-no}），可空：
+     *                不给就落 {@code NULL}，与加这一列之前完全一样
+     */
+    public ReleaseRecord record(String application, String ticketPath, String imageTag, String revision,
+                                String operator, String environment, String trigger, String batchNo,
+                                String body) {
         String app = requireApplication(application);
         String ticket = optionalTicketPath(ticketPath);
         String image = optionalImage(imageTag);
@@ -143,6 +159,7 @@ public class ReleaseReportService {
         String op = optionalOperator(operator);
         String env = optionalEnvironment(environment);
         String trg = optionalTrigger(trigger);
+        String batch = optionalBatchNo(batchNo);
         if (body == null || body.isBlank()) {
             throw new ReleaseReportException("400", "请求体不能为空：应为 smoke.sh --report 输出的 JSON");
         }
@@ -166,7 +183,7 @@ public class ReleaseReportService {
         String requestNo = optionalRequestNo(report.requestNo());
         String orderId = optionalOrderId(report.orderId());
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
-                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op, env, trg,
+                report.ok(), requestNo, orderId, passed, failed, ticket, image, rev, op, env, trg, batch,
                 body, Instant.now());
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_RELEASE, startedAt, finishedAt,
@@ -231,8 +248,9 @@ public class ReleaseReportService {
             payload.put("rolledBackTo", rolledBackToValue);
         }
         String body = payload.toJSONString();
+        // 回滚不记批次：撤一个服务跟「这批齐不齐」没关系
         ReleaseRecordWrite write = new ReleaseRecordWrite(app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
-                null, null, 0, 0, ticket, image, rev, op, env, trg, body, finishedAt);
+                null, null, 0, 0, ticket, image, rev, op, env, trg, null, body, finishedAt);
         long id = repository.insert(write);
         ReleaseRecord record = new ReleaseRecord(id, app, ReleaseRecord.KIND_ROLLBACK, null, finishedAt, true,
                 null, null, 0, 0, ticket, image, rev, op, env, trg, write.receivedAt());
@@ -389,6 +407,78 @@ public class ReleaseReportService {
         return repository.findHistory(app, optionalKind(kind), cutoff(sinceHours), clamp(limit),
                 optionalImage(image), optionalOperator(operator), optionalEnvironment(environment),
                 optionalTrigger(trigger));
+    }
+
+    /**
+     * 一批现在到哪了：这批里每个服务取最近一条记录，按调用方给的清单算出「谁没发」。
+     * <p>
+     * 清单（{@code applications}）是关键：库里只知道「谁上报过这一批」，不知道「本该有谁」。
+     * 不给清单时只报「这批上报了哪几个」，{@code expected} 与 {@code missing} 都留 {@code null}——
+     * 不假装「这批只有这两个」，那样漏发的那个永远不出现。
+     *
+     * @param batchNo      变更单号，必填；空格子等于没给（400）
+     * @param applications 逗号分隔的应有服务，可空；去空白、去重，上限 {@value #MAX_BATCH_APPLICATIONS}
+     * @param environment  只看这个集群，可空（同一批号在 staging 与 prod 可能各发一次）
+     */
+    public ReleaseBatchView batch(String batchNo, String applications, String environment) {
+        String no = optionalBatchNo(batchNo);
+        if (no == null) {
+            throw new ReleaseReportException("400", "batchNo 不能为空：按批查总得说清是哪一批");
+        }
+        List<String> expected = parseBatchApplications(applications);
+        String env = optionalEnvironment(environment);
+        // 仓储按 id 倒序给，所以「每个服务第一次出现」就是它最近的那条
+        Map<String, ReleaseBatchRow> latest = new LinkedHashMap<>();
+        for (ReleaseBatchRow row : repository.findBatch(no, env)) {
+            latest.putIfAbsent(row.application(), row);
+        }
+        List<ReleaseBatchItem> items = new ArrayList<>(latest.size());
+        List<String> missing = expected == null ? null : new ArrayList<>();
+        int reported = 0;
+        int failed = 0;
+        for (String app : expected == null ? latest.keySet() : expected) {
+            ReleaseBatchRow row = latest.get(app);
+            if (row == null) {
+                missing.add(app);
+                items.add(new ReleaseBatchItem(app, ReleaseBatchItem.STATE_MISSING, null, null, null, null));
+                continue;
+            }
+            items.add(new ReleaseBatchItem(app,
+                    row.ok() ? ReleaseBatchItem.STATE_OK : ReleaseBatchItem.STATE_FAILED,
+                    row.image(), row.revision(), row.finishedAt(), row.operator()));
+            reported++;
+            if (!row.ok()) {
+                failed++;
+            }
+        }
+        return new ReleaseBatchView(no, expected == null ? null : expected.size(), reported, failed, missing, items);
+    }
+
+    /**
+     * 清单按 {@code application} 同一套规则校验；不给返回 {@code null}（与「给了空清单」区分开：
+     * 给了却一个都没有是 400，静默当成「没给」会让人以为在查整批）。
+     */
+    private static List<String> parseBatchApplications(String applications) {
+        String value = trim(applications);
+        if (value == null) {
+            return null;
+        }
+        List<String> apps = new ArrayList<>();
+        for (String item : value.split(",")) {
+            String app = trim(item);
+            if (app == null || apps.contains(app)) {
+                continue;
+            }
+            requireApplicationStatic(app);
+            apps.add(app);
+        }
+        if (apps.isEmpty()) {
+            throw new ReleaseReportException("400", "applications 里没有服务名");
+        }
+        if (apps.size() > MAX_BATCH_APPLICATIONS) {
+            throw new ReleaseReportException("400", "applications 最多 " + MAX_BATCH_APPLICATIONS + " 个服务");
+        }
+        return apps;
     }
 
     /**
@@ -925,17 +1015,21 @@ public class ReleaseReportService {
         return normalized;
     }
 
+    private static void requireApplicationStatic(String application) {
+        if (application.length() > MAX_APPLICATION_LENGTH) {
+            throw new ReleaseReportException("400", "application 超过 " + MAX_APPLICATION_LENGTH + " 字符");
+        }
+        if (!APPLICATION_PATTERN.matcher(application).matches()) {
+            throw new ReleaseReportException("400", "application 只允许字母、数字、点、下划线、中划线：" + application);
+        }
+    }
+
     private String requireApplication(String application) {
         String app = trim(application);
         if (app == null) {
             throw new ReleaseReportException("400", "缺 application（服务名，同时是 metric 标签）");
         }
-        if (app.length() > MAX_APPLICATION_LENGTH) {
-            throw new ReleaseReportException("400", "application 超过 " + MAX_APPLICATION_LENGTH + " 字符");
-        }
-        if (!APPLICATION_PATTERN.matcher(app).matches()) {
-            throw new ReleaseReportException("400", "application 只接受字母数字和 ._-：" + app);
-        }
+        requireApplicationStatic(app);
         return app;
     }
 
@@ -1004,6 +1098,24 @@ public class ReleaseReportService {
      * 操作人：可空、与 ticketPath/revision 同一套校验——超标会让 MySQL 报 Data too long，
      * 那在调用方看来只是「上传失败」，错因得留在入口。
      */
+    /**
+     * 变更单号：只做长度与控制字符校验，字符集不限制（{@code CHG-20261222-01}、{@code REL 1222/3} 都要能进）。
+     * 空白按「没给」处理：调用方把空变量拼进 URL 是常事，不该因此 400。
+     */
+    private static String optionalBatchNo(String batchNo) {
+        String value = trim(batchNo);
+        if (value == null) {
+            return null;
+        }
+        if (value.length() > MAX_BATCH_NO_LENGTH) {
+            throw new ReleaseReportException("400", "batchNo 超过 " + MAX_BATCH_NO_LENGTH + " 字符");
+        }
+        if (CONTROL_CHAR_PATTERN.matcher(value).find()) {
+            throw new ReleaseReportException("400", "batchNo 不允许控制字符（换行、制表符等）");
+        }
+        return value;
+    }
+
     private static String optionalOperator(String operator) {
         String value = trim(operator);
         if (value == null) {
