@@ -172,6 +172,12 @@ GROUP_OK=0
 GROUP_NONE=0
 GROUP_UNKNOWN=0
 LAST_KIND=""
+# 组里每个读到最近一版的：服务|版本号|revision；有一个是 digest 就整组不比（版本号不存在）
+GROUP_ROWS=()
+GROUP_HAS_DIGEST=0
+# 最近一版的短 tag（order:1.4.0）与 revision：组模式要并排比「整组是不是同一批发的」
+STATUS_TAG=""
+STATUS_REVISION=""
 ROLLED_BACK_TO=""
 TICKET=""
 TICKET_TITLE="发布单"
@@ -1736,8 +1742,12 @@ status_last_release() {
   # 台账用完整镜像精确匹配，所以留着原值；给人看的只取 tag
   STATUS_IMAGE="$image"
   STATUS_KIND="ok"
+  STATUS_TAG="${image##*/}"
+  STATUS_DIGEST=0
+  case "$image" in *@*) STATUS_DIGEST=1 ;; esac
   parts="${image##*/}"
   revision="$(printf '%s' "$out" | sed -n 's/.*"revision":"\([^"]*\)".*/\1/p' | head -1)"
+  STATUS_REVISION="$revision"
   [ -n "$revision" ] && parts="${parts}（revision ${revision}）"
   # 没有 ok 字段就是没有：「没记成败」不能当成「成功」
   case "$out" in
@@ -1878,6 +1888,26 @@ status_one() {
 
 # 一次看一组：结构体检只查一次——组内同库，读两次中间有人跑 ALTER 会得到互相矛盾的两行。
 # 汇总只说三件事（读到几个、还没发过几个、算不出几个），成败明细在那六行里已经有了。
+# 整组版本对不对得齐：一次发布通常整组一起发，几个服务版本不一致说明有一次漏了某个服务。
+# 比的是 tag 里的版本号（order:1.4.0 / stock:1.4.0 都是 1.4.0），不比 revision——revision 是每个
+# deployment 自己数的，42 与 7 并排并不代表谁落后。digest 发布时版本号不存在，宁可不说话。
+status_version_align() {
+  [ "${#GROUP_ROWS[@]}" -ge 2 ] || return 0
+  [ "$GROUP_HAS_DIGEST" -eq 0 ] || return 0
+  local row app ver rev first="" differ=0 line=""
+  for row in "${GROUP_ROWS[@]}"; do
+    IFS='|' read -r app ver rev <<< "$row"
+    [ -n "$first" ] || first="$ver"
+    [ "$ver" = "$first" ] || differ=1
+  done
+  [ "$differ" -eq 1 ] || return 0
+  for row in "${GROUP_ROWS[@]}"; do
+    IFS='|' read -r app ver rev <<< "$row"
+    line="${line}${line:+｜}${app} ${ver}（revision ${rev:--}）"
+  done
+  echo "   版本对不齐：${line}"
+}
+
 run_status_group() {
   local env_label app
   env_label="$(env_name)"
@@ -1888,10 +1918,16 @@ run_status_group() {
   GROUP_OK=0
   GROUP_NONE=0
   GROUP_UNKNOWN=0
+  GROUP_ROWS=()
+  GROUP_HAS_DIGEST=0
   for app in "${SERVICE_LIST[@]}"; do
     echo ""
     echo "-- ${app}"
     status_one "$app"
+    if [ "$LAST_KIND" = "ok" ]; then
+      GROUP_ROWS+=("${app}|${STATUS_TAG##*:}|${STATUS_REVISION}")
+      [ "$STATUS_DIGEST" -eq 0 ] || GROUP_HAS_DIGEST=1
+    fi
     case "$LAST_KIND" in
       ok) GROUP_OK=$((GROUP_OK + 1)) ;;
       none) GROUP_NONE=$((GROUP_NONE + 1)) ;;
@@ -1902,6 +1938,7 @@ run_status_group() {
   echo "== 汇总：${#SERVICE_LIST[@]} 个服务 · 最近一版 ${GROUP_OK} 个读到、${GROUP_NONE} 个还没发过、${GROUP_UNKNOWN} 个算不出 · 结构体检 ${SCHEMA_SHORT:-算不出}"
   # ALTER 只给一次：同一句打三遍，人会以为要跑三次
   [ -n "$SCHEMA_ALTER" ] && echo "   粘这句（整个库都受影响，只需跑一次）：${SCHEMA_ALTER}"
+  status_version_align
   echo "   （只读：没发布、没建静默、没上报、没写单子）"
   return 0
 }
@@ -2260,6 +2297,21 @@ if [ -n "${FAKE_FAIL_APP-}" ]; then
     *"application=${FAKE_FAIL_APP}"*) exit "${FAKE_FAIL_APP_EXIT:-1}" ;;
   esac
 fi
+# 组模式要能演「组里版本对不齐」：FAKE_TAGS="stock-service=stock:1.3.1" 这种映射，
+# 按 URL 里的 application 取；没配就全给默认的 order:1.4.0 / revision 42。
+_maplookup() {
+  _m_app="$2"
+  _m_out=""
+  _m_ifs="$IFS"
+  IFS=','
+  for _m_kv in $1; do
+    case "$_m_kv" in
+      "${_m_app}="*) _m_out="${_m_kv#*=}" ;;
+    esac
+  done
+  IFS="$_m_ifs"
+  printf '%s' "$_m_out"
+}
 # 发布后体检要 GET /release/stats：按 URL 分发，默认「没有样本」（不提示）。
 # FAKE_STATS_MAX=12.5 演「近 7 天有快速回滚」；FAKE_STATS_MAX=null 演「有回滚但都活得够久」。
 # FAKE_STATS_CURL_EXIT=1 演「alert-service 读不到」。
@@ -2353,7 +2405,12 @@ case "$*" in
     if [ -n "${FAKE_HISTORY_GAP-}" ]; then
       echo '{"code":"0","message":"ok","data":[{"id":42,"application":"order-service","kind":"release","finishedAt":"2026-12-19T12:00:00Z","ok":true,"imageTag":"registry/athena/order:1.4.0","revision":"42"},{"id":9,"application":"order-service","kind":"release","finishedAt":"2026-12-19T10:20:00Z","ok":true,"imageTag":"registry/athena/order:1.3.1","revision":"41"},{"id":8,"application":"order-service","kind":"release","finishedAt":"2026-12-19T09:05:00Z","ok":false,"imageTag":"registry/athena/order:1.3.0","revision":"40"}]}' 
     else
-      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${fin}\",\"ok\":true,\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/order:1.4.0}\",\"revision\":\"42\"}]}"
+      _h_app="$(printf '%s' "$*" | sed -n 's/.*application=\([^&]*\).*/\1/p')"
+      _h_tag="$(_maplookup "${FAKE_TAGS-}" "$_h_app")"
+      [ -n "$_h_tag" ] || _h_tag="order:1.4.0"
+      _h_rev="$(_maplookup "${FAKE_REVS-}" "$_h_app")"
+      [ -n "$_h_rev" ] || _h_rev="42"
+      echo "{\"code\":\"0\",\"message\":\"ok\",\"data\":[{\"id\":7,\"application\":\"order-service\",\"kind\":\"release\",\"finishedAt\":\"${fin}\",\"ok\":true,\"imageTag\":\"${FAKE_RELEASE_IMAGE-registry/athena/${_h_tag}}\",\"revision\":\"${_h_rev}\"}]}"
     fi
     exit "${FAKE_HISTORY_CURL_EXIT:-0}" ;;
   *"/release/stats"*)
@@ -4406,6 +4463,8 @@ FAKE
   assert_eq "每个服务的读口都按环境筛" "$(grep -c '&environment=athena-prod' "$tmp/group-ok.log")" "12"
   assert_contains "汇总三个数加起来是 3" "$tmp/group-ok.out" \
     "== 汇总：3 个服务 · 最近一版 3 个读到、0 个还没发过、0 个算不出 · 结构体检 OK（idx_release_image 在位）"
+  # 三个服务都是 1.4.0：整组是同一批发的，不多一行
+  assert_eq "版本都齐时不说话" "$(grep -c '版本对不齐' "$tmp/group-ok.out")" "0"
 
   # B：组里有一个从没发过版——逐个敲时最容易漏掉的就是它
   code=0
@@ -4419,6 +4478,8 @@ FAKE
   assert_contains "近 7 天不冒充读不到" "$tmp/group-none.out" "- 近 7 天：还没发过，没什么可算的"
   assert_contains "汇总里单独点出没发过的" "$tmp/group-none.out" \
     "== 汇总：3 个服务 · 最近一版 2 个读到、1 个还没发过、0 个算不出"
+  # 只剩两个能比的、版本还一样：不算「对不齐」（还没发过那件事汇总已经说了）
+  assert_eq "少一个可比的也不报对不齐" "$(grep -c '版本对不齐' "$tmp/group-none.out")" "0"
 
   # C：组里有一个连不上——只有它那几行写算不出，其余服务读数照旧
   code=0
@@ -4445,6 +4506,27 @@ FAKE
   assert_eq "ALTER 只在汇总里给一次" "$(grep -c '粘这句' "$tmp/group-missing.out")" "1"
   assert_contains "ALTER 全文在汇总里" "$tmp/group-missing.out" \
     "ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind);"
+
+  # F：组里版本对不齐——一次发布通常整组一起发，有一个还停在旧版本说明那次漏了它
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-tag.log" \
+    FAKE_STATS_RELEASES=5 FAKE_STATS_FAILED=2 \
+    FAKE_TAGS="stock-service=stock:1.3.1" FAKE_REVS="stock-service=39" \
+    "$0" --status --services order-service,stock-service,point-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-tag.out" 2>&1 || code=$?
+  assert_eq "版本对不齐也退出 0" "$code" "0"
+  assert_contains "说清谁落后" "$tmp/group-tag.out" \
+    "   版本对不齐：order-service 1.4.0（revision 42）｜stock-service 1.3.1（revision 39）｜point-service 1.4.0（revision 42）"
+  assert_eq "对不齐只说一次" "$(grep -c '版本对不齐' "$tmp/group-tag.out")" "1"
+  # digest 发布时 tag 里没有版本号，和 revision 一样比不了：宁可不说话，也不报一条假的不齐
+  code=0
+  KUBECTL="$fakes/kubectl" CURL="$fakes/curl" FAKE_LOG="$tmp/group-digest.log" \
+    FAKE_STATS_RELEASES=5 \
+    FAKE_TAGS="order-service=order@sha256:aaaa1111" \
+    "$0" --status --services order-service,stock-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/group-digest.out" 2>&1 || code=$?
+  assert_eq "digest 也退出 0" "$code" "0"
+  assert_eq "digest 不比版本（比了就是假警报）" "$(grep -c '版本对不齐' "$tmp/group-digest.out")" "0"
 
   # E：用法错误——一组与一个不能混，--services 也不能用在发布/回滚上
   code=0
