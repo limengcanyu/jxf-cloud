@@ -388,6 +388,8 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
   - `== 这批（CHG-…）：3 个服务都发完了` → 齐了；
 - 只给 `--batch-no` 不给 `--batch` 时只上报、不打这句（不知道本该有谁）；
 - 随时想查：`curl "$ALERT_SERVICE_URL/release/batch?batchNo=CHG-20261222-01&applications=a,b,c&environment=athena-prod"`。
+  想知道「这批里谁重发过、几点发的」，看历史那一侧：`GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20`
+  （可再叠 `&application=`、`&environment=`；每行带 `batchNo`，平时翻「最近十次」也能看出哪几条是同一次上线）。
   设计见 [批次落库](design/release-batch-record.md)。
 
 读不到的那行会写「算不出（读不到 …）」并仍然退出 0——这不是故障，是监控没答上来；

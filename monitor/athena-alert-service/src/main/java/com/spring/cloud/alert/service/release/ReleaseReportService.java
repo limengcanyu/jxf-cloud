@@ -400,13 +400,28 @@ public class ReleaseReportService {
      */
     public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours,
                                            String image, String operator, String environment, String trigger) {
+        return history(application, limit, kind, sinceHours, image, operator, environment, trigger, null);
+    }
+
+    /**
+     * 同上，再多一个批次条件：按 {@code batch_no} 精确筛，翻「这批里谁重发过、几点发的」。
+     * <p>
+     * 与上报口共用同一份判据（{@link #optionalBatchNo}）：空白当没给、≤{@value #MAX_BATCH_NO_LENGTH}、
+     * 拒控制字符。没有批次的记录（老数据、回滚、没给 {@code --batch-no} 的发布）任何批次条件都匹配不到。
+     *
+     * @param batchNo 只看这一批，可空
+     * @see #history(String, Integer, String, Integer, String, String, String, String)
+     */
+    public List<ReleaseHistoryItem> history(String application, Integer limit, String kind, Integer sinceHours,
+                                           String image, String operator, String environment, String trigger,
+                                           String batchNo) {
         String app = trim(application);
         if (app != null) {
             requireApplication(app);
         }
         return repository.findHistory(app, optionalKind(kind), cutoff(sinceHours), clamp(limit),
                 optionalImage(image), optionalOperator(operator), optionalEnvironment(environment),
-                optionalTrigger(trigger));
+                optionalTrigger(trigger), optionalBatchNo(batchNo));
     }
 
     /**

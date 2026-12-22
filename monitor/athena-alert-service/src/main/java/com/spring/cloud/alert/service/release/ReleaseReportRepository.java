@@ -37,7 +37,7 @@ public class ReleaseReportRepository {
      */
     private static final String COLUMNS = "id, application, kind, started_at, finished_at, smoke_ok, request_no, "
             + "order_id, passed, failed, ticket_path, image_tag, revision, operator, environment, trigger_note, "
-            + "received_at";
+            + "received_at, batch_no";
 
     private static final String DETAIL_COLUMNS = COLUMNS + ", report_json";
 
@@ -427,8 +427,22 @@ public class ReleaseReportRepository {
      */
     public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
                                                 String image, String operator, String environment, String trigger) {
-        List<String> conditions = new ArrayList<>(7);
-        List<Object> args = new ArrayList<>(8);
+        return findHistory(application, kind, finishedSince, limit, image, operator, environment, trigger, null);
+    }
+
+    /**
+     * 同上，再多一个批次条件：精确匹配 {@code batch_no}。
+     * <p>
+     * 走 {@code idx_release_batch (batch_no, application)} 的左前缀；加这一列之前的老记录是
+     * {@code NULL}，任何批次条件都匹配不到它们——「不属于任何一批」不是「属于某一批」。
+     *
+     * @param batchNo 为空表示不限批次
+     */
+    public List<ReleaseHistoryItem> findHistory(String application, String kind, Instant finishedSince, int limit,
+                                                String image, String operator, String environment, String trigger,
+                                                String batchNo) {
+        List<String> conditions = new ArrayList<>(8);
+        List<Object> args = new ArrayList<>(9);
         if (application != null) {
             conditions.add("application = ?");
             args.add(application);
@@ -456,6 +470,10 @@ public class ReleaseReportRepository {
         if (trigger != null) {
             conditions.add("trigger_note = ?");
             args.add(trigger);
+        }
+        if (batchNo != null) {
+            conditions.add("batch_no = ?");
+            args.add(batchNo);
         }
         StringBuilder sql = new StringBuilder("SELECT ").append(COLUMNS).append(" FROM release_record");
         if (!conditions.isEmpty()) {
@@ -855,7 +873,8 @@ public class ReleaseReportRepository {
                 instant(rs, "finished_at"), rs.getBoolean("smoke_ok"), rs.getString("request_no"), rs.getString("order_id"),
                 rs.getInt("passed"), rs.getInt("failed"), rs.getString("ticket_path"),
                 rs.getString("image_tag"), rs.getString("revision"), rs.getString("operator"),
-                rs.getString("environment"), rs.getString("trigger_note"), instant(rs, "received_at"));
+                rs.getString("environment"), rs.getString("trigger_note"), instant(rs, "received_at"),
+                rs.getString("batch_no"));
     }
 
     private static Timestamp timestamp(Instant instant) {

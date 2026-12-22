@@ -172,6 +172,8 @@ GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=a
   但平时翻「最近十次」时能一眼看出「这两条是同一次上线」，比再点开每张单子便宜。
 - 索引就用 `idx_release_batch (batch_no, application)` 的左前缀；排序仍是 `finished_at DESC, id DESC`，
   批内几十行 filesort 可忽略——不为它再加 `(batch_no, finished_at)`。
+- 已开发并测过：单测 `historyFiltersByBatch` / `historyRejectsBadBatchNo`，IT `historyFiltersByBatch`（真库真 HTTP）；
+  变异两条各自被抓（service 丢掉批次条件、仓储不拼 `batch_no = ?`）。
 - 不做 `attempts` 字段（「这批里这个服务发了几次」）：`/release/batch` 已经答了状态，
   次数在 history 里数得出来；加一个要改聚合 SQL 的字段，收益不值。
 

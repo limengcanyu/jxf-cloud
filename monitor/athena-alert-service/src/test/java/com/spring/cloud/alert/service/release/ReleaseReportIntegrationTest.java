@@ -294,6 +294,49 @@ class ReleaseReportIntegrationTest {
     }
 
     @Test
+    @DisplayName("/release/history?batchNo=：只回这一批，行里也带批次号；没批次的记录不算进任何一批")
+    void historyFiltersByBatch() {
+        postReportInBatch("order-service", null, "CHG-20261222-01", "registry/athena/order:1.4.0", "42",
+                report(true, 11, 0, "1001", at(3, 12, 0)));
+        postReportInBatch("order-service", null, "CHG-20261222-01", "registry/athena/order:1.4.0", "42",
+                report(true, 11, 0, "1002", at(3, 12, 5)));
+        postReportInBatch("stock-service", null, "CHG-20261222-01", "registry/athena/stock:2.0.1", "7",
+                report(false, 9, 2, "1003", at(3, 12, 10)));
+        // 另一批，和没给批次的
+        postReportInBatch("order-service", null, "CHG-20261220-02", "registry/athena/order:1.3.9", "41",
+                report(true, 11, 0, "1004", at(3, 12, 15)));
+        postReport("order-service", report(true, 11, 0, "1005", at(3, 12, 20)));
+
+        String batch = get("/release/history?batchNo=CHG-20261222-01");
+        assertEquals(3, occurrences(batch, "\"batchNo\":\"CHG-20261222-01\""),
+                "这一批三条，别的批和不带批的一条都不能带出来：" + batch);
+        assertTrue(!batch.contains("CHG-20261220-02"), "别批的记录不该混进来：" + batch);
+        assertTrue(!batch.contains("\"batchNo\":null"), "没批次的记录匹配不到任何批次条件：" + batch);
+
+        // 行里平时也带批次号：翻「最近几次」时能看出哪几条是同一批
+        String all = get("/release/history?application=order-service");
+        assertTrue(all.contains("\"batchNo\":\"CHG-20261222-01\""), "history 每一行都要带批次号：" + all);
+        assertTrue(all.contains("\"batchNo\":null"), "没给批次的记录该是 null：" + all);
+
+        // 和 application 一起用：两个条件都要对上
+        String narrowed = get("/release/history?batchNo=CHG-20261222-01&application=stock-service");
+        assertEquals(1, occurrences(narrowed, "\"application\":\"stock-service\""), narrowed);
+
+        // 空值当没传：五条都回来
+        assertEquals(5, occurrences(get("/release/history?batchNo="), "\"application\":"),
+                "空 batchNo 就是不过滤");
+
+        // 脏值走和上报同一套校验：换行 400
+        String bad = RestClient.create()
+                .get().uri(UriComponentsBuilder
+                        .fromUriString("http://127.0.0.1:" + port + "/release/history")
+                        .queryParam("batchNo", "CHG\n1")
+                        .encode().build().toUri())
+                .retrieve().body(String.class);
+        assertTrue(bad.contains("\"code\":\"400\""), "控制字符要在入口挡住：" + bad);
+    }
+
+    @Test
     @DisplayName("两个服务的记录：/release/last 不带参数取全局最新，带参数各取各的")
     void latestIsPerApplicationAndGlobal() {
         postReport("order-service", report(true, 11, 0, "1001", at(3, 12, 0)));

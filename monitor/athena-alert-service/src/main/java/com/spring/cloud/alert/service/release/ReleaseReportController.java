@@ -70,10 +70,11 @@ public class ReleaseReportController {
                           @RequestParam(value = "image", required = false) String image,
                           @RequestParam(value = "operator", required = false) String operator,
                           @RequestParam(value = "environment", required = false) String environment,
-                          @RequestParam(value = "trigger", required = false) String trigger) {
+                          @RequestParam(value = "trigger", required = false) String trigger,
+                          @RequestParam(value = "batchNo", required = false) String batchNo) {
         try {
             return success(service.history(application, limit, kind, sinceHours, image, operator, environment,
-                    trigger));
+                    trigger, batchNo));
         } catch (ReleaseReportException e) {
             return failure(e);
         }

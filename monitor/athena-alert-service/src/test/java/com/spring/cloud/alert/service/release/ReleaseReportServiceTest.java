@@ -287,13 +287,13 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("history：环境与触发两个条件都往下透传，trim 之后才交出去")
     void historyPassesEnvironmentAndTrigger() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any()))
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any()))
                 .thenReturn(List.of());
 
         assertTrue(service.history("order-service", 5, null, null, null, null,
                 " athena-prod ", " ci/gitlab#1234 ").isEmpty());
         verify(repository).findHistory("order-service", null, null, 5, null, null,
-                "athena-prod", "ci/gitlab#1234");
+                "athena-prod", "ci/gitlab#1234", null);
 
         assertCode("400", () -> service.history("order-service", 5, null, null, null, null,
                 "x".repeat(ReleaseReportService.MAX_ENVIRONMENT_LENGTH + 1), null));
@@ -1113,15 +1113,15 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史 limit：null/0/负数按默认 10，超上限夹到 50，application 照常校验")
     void historyClampsLimit() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(List.of());
 
         service.history("order-service", null, null, null);
         service.history("order-service", 0, null, null);
         service.history("order-service", -3, null, null);
         service.history("order-service", 999, null, null);
 
-        verify(repository, times(3)).findHistory("order-service", null, null, 10, null, null, null, null);
-        verify(repository).findHistory("order-service", null, null, 50, null, null, null, null);
+        verify(repository, times(3)).findHistory("order-service", null, null, 10, null, null, null, null, null);
+        verify(repository).findHistory("order-service", null, null, 50, null, null, null, null, null);
 
         assertCode("400", () -> service.history("order service", 5, null, null));
     }
@@ -1129,19 +1129,19 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史 kind：大小写归一、空白当不传、拼错 400（不许静默当成全部）")
     void historyNormalizesKind() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(List.of());
 
         service.history("order-service", 5, " ROLLBACK ", null);
-        verify(repository).findHistory("order-service", ReleaseRecord.KIND_ROLLBACK, null, 5, null, null, null, null);
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_ROLLBACK, null, 5, null, null, null, null, null);
 
         service.history("order-service", 5, "Release", null);
-        verify(repository).findHistory("order-service", ReleaseRecord.KIND_RELEASE, null, 5, null, null, null, null);
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_RELEASE, null, 5, null, null, null, null, null);
 
         service.history("order-service", 5, "  ", null);
-        verify(repository, times(1)).findHistory("order-service", null, null, 5, null, null, null, null);
+        verify(repository, times(1)).findHistory("order-service", null, null, 5, null, null, null, null, null);
 
         assertCode("400", () -> service.history("order-service", 5, "deploy", null));
-        verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt(), any(), any(), any(), any());
+        verify(repository, never()).findHistory(any(), eq("deploy"), any(), anyInt(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -1344,11 +1344,11 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史每行带 id：拿它才能再去取原文")
     void historyRowsCarryId() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any())).thenReturn(List.of(
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(List.of(
                 new ReleaseHistoryItem(42L, "order-service", ReleaseRecord.KIND_RELEASE,
                         Instant.parse("2026-12-14T09:30:12Z"), false, "smoke-1", "1001", 9, 2,
                         "logs/ticket.md", "registry/athena/order:1.4.0", "43", null, null, null,
-                        Instant.parse("2026-12-14T09:30:13Z"))));
+                        Instant.parse("2026-12-14T09:30:13Z"), null)));
 
         List<ReleaseHistoryItem> rows = service.history("order-service", 10, null, null, null);
 
@@ -1359,17 +1359,17 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史时间窗：非正数不限，N 小时按 N 小时算，超上限夹到 30 天")
     void historyClampsWindow() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(List.of());
 
         service.history("order-service", 5, null, 0);
         service.history("order-service", 5, null, -2);
-        verify(repository, times(2)).findHistory("order-service", null, null, 5, null, null, null, null);
+        verify(repository, times(2)).findHistory("order-service", null, null, 5, null, null, null, null, null);
 
         ArgumentCaptor<Instant> captor = ArgumentCaptor.forClass(Instant.class);
         clearInvocations(repository);
         service.history("order-service", 5, null, 48);
         service.history("order-service", 5, null, ReleaseReportService.MAX_HISTORY_SINCE_HOURS * 10);
-        verify(repository, times(2)).findHistory(eq("order-service"), isNull(), captor.capture(), eq(5), isNull(), isNull(), isNull(), isNull());
+        verify(repository, times(2)).findHistory(eq("order-service"), isNull(), captor.capture(), eq(5), isNull(), isNull(), isNull(), isNull(), isNull());
 
         Instant now = Instant.now();
         Instant twoDays = captor.getAllValues().get(0);
@@ -1383,42 +1383,74 @@ class ReleaseReportServiceTest {
     @Test
     @DisplayName("历史按镜像筛：精确透传（大小写与 @sha256: 不折叠），空白当不传，控制符/超长 400")
     void historyFiltersByImage() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(List.of());
         String image = "registry/athena/order:1.4.0@sha256:" + "a".repeat(64);
 
         service.history("order-service", 5, null, null, image);
-        verify(repository).findHistory("order-service", null, null, 5, image, null, null, null);
+        verify(repository).findHistory("order-service", null, null, 5, image, null, null, null, null);
 
         service.history("order-service", 5, null, null, "   ");
-        verify(repository).findHistory("order-service", null, null, 5, null, null, null, null);
+        verify(repository).findHistory("order-service", null, null, 5, null, null, null, null, null);
 
         assertCode("400", () -> service.history("order-service", 5, null, null, "repo/order:1.4\n0"));
         assertCode("400", () -> service.history("order-service", 5, null, null,
                 "x".repeat(ReleaseReportService.MAX_IMAGE_LENGTH + 1)));
-        verify(repository, never()).findHistory(any(), any(), any(), anyInt(), any(), eq("repo/order:1.4\n0"), any(), any());
+        verify(repository, never()).findHistory(any(), any(), any(), anyInt(), any(), eq("repo/order:1.4\n0"), any(), any(), any());
     }
 
     @Test
     @DisplayName("历史按人筛：前后空白 trim、空白当不传、控制符与超长 400，能和镜像一起用")
     void historyFiltersByOperator() {
-        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any())).thenReturn(List.of());
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any())).thenReturn(List.of());
 
         service.history("order-service", 5, null, null, null, "  zhang.san  ");
         service.history("order-service", 5, null, null, null, "zhang.san");
-        verify(repository, times(2)).findHistory("order-service", null, null, 5, null, "zhang.san", null, null);
+        verify(repository, times(2)).findHistory("order-service", null, null, 5, null, "zhang.san", null, null, null);
 
         service.history("order-service", 5, null, null, null, "   ");
-        verify(repository).findHistory("order-service", null, null, 5, null, null, null, null);
+        verify(repository).findHistory("order-service", null, null, 5, null, null, null, null, null);
 
         // 和镜像一起用：两个条件都要透传，不能只剩一个
         service.history("order-service", 5, null, null, "registry/athena/order:1.4.0", "zhang.san");
         verify(repository).findHistory("order-service", null, null, 5,
-                "registry/athena/order:1.4.0", "zhang.san", null, null);
+                "registry/athena/order:1.4.0", "zhang.san", null, null, null);
 
         assertCode("400", () -> service.history("order-service", 5, null, null, null, "zhang\nsan"));
         assertCode("400", () -> service.history("order-service", 5, null, null, null,
                 "x".repeat(ReleaseReportService.MAX_OPERATOR_LENGTH + 1)));
-        verify(repository, never()).findHistory(any(), any(), any(), anyInt(), any(), eq("zhang\nsan"), any(), any());
+        verify(repository, never()).findHistory(any(), any(), any(), anyInt(), any(), eq("zhang\nsan"), any(), any(), any());
+    }
+
+    @Test
+    @DisplayName("历史按批筛：trim 后透传、空白当不传，能和 kind 一起用")
+    void historyFiltersByBatch() {
+        when(repository.findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(), any()))
+                .thenReturn(List.of());
+
+        service.history("order-service", 10, null, null, null, null, null, null, "  CHG-20261222-01  ");
+        service.history("order-service", 10, null, null, null, null, null, null, "CHG-20261222-01");
+        verify(repository, times(2)).findHistory("order-service", null, null, 10, null, null, null, null,
+                "CHG-20261222-01");
+
+        // 只给一堆空白：等于没给批次，不能把 batch_no = '   ' 拼进 SQL
+        service.history("order-service", 10, null, null, null, null, null, null, "   ");
+        verify(repository).findHistory("order-service", null, null, 10, null, null, null, null, null);
+
+        // 和 kind 一起用：两个条件都要透传
+        service.history("order-service", 10, "release", null, null, null, null, null, "CHG-20261222-01");
+        verify(repository).findHistory("order-service", ReleaseRecord.KIND_RELEASE, null, 10, null, null, null,
+                null, "CHG-20261222-01");
+    }
+
+    @Test
+    @DisplayName("历史按批筛：批次号控制符与超长 400（判据与上报口同一份）")
+    void historyRejectsBadBatchNo() {
+        assertCode("400", () -> service.history("order-service", 10, null, null, null, null, null, null,
+                "CHG\n1"));
+        assertCode("400", () -> service.history("order-service", 10, null, null, null, null, null, null,
+                "x".repeat(ReleaseReportService.MAX_BATCH_NO_LENGTH + 1)));
+        verify(repository, never()).findHistory(any(), any(), any(), anyInt(), any(), any(), any(), any(),
+                eq("CHG\n1"));
     }
 
     @Test
