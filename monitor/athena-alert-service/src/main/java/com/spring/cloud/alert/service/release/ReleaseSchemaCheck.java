@@ -55,40 +55,62 @@ public class ReleaseSchemaCheck {
         UNKNOWN
     }
 
+    /** 一次查询的结论；{@code note} 只在 {@link State#UNKNOWN} 时有值（异常消息），给人看为什么没查成。 */
+    public record Result(State state, List<String> columns, String note) {
+    }
+
+    private final JdbcTemplate jdbcTemplate;
+
     private final State state;
 
     private final List<String> columns;
 
     public ReleaseSchemaCheck(JdbcTemplate jdbcTemplate) {
-        List<String> found;
-        State decided;
-        try {
-            found = jdbcTemplate.queryForList(QUERY, String.class).stream()
-                    .filter(Objects::nonNull)
-                    .toList();
-            decided = INDEX_COLUMNS.equals(found) ? State.OK : State.MISSING;
-        } catch (DataAccessException e) {
-            // 表还没建好、库还没起来、账号没 information_schema 权限：都按「没查成」处理
-            found = List.of();
-            decided = State.UNKNOWN;
-            log.warn("没查成发布记录索引（表不存在、库不可用或没权限），不影响启动：{}", e.getMessage());
-        }
-        this.columns = found;
-        this.state = decided;
-        if (decided == State.MISSING) {
+        this.jdbcTemplate = jdbcTemplate;
+        Result startup = check();
+        this.columns = startup.columns();
+        this.state = startup.state();
+        if (state == State.UNKNOWN) {
+            log.warn("没查成发布记录索引（表不存在、库不可用或没权限），不影响启动：{}", startup.note());
+        } else if (state == State.MISSING) {
             log.warn("release_record 缺 {}（现在是 {}）：按镜像查记录会退回全表扫。"
                     + "补上这条索引（只跑一次，重复执行会报 Duplicate key name）：{}",
-                    INDEX_NAME, found.isEmpty() ? "不存在" : found, ALTER_STATEMENT);
-        } else if (decided == State.OK) {
+                    INDEX_NAME, columns.isEmpty() ? "不存在" : columns, ALTER_STATEMENT);
+        } else {
             log.info("发布记录索引在位：{} {}", INDEX_NAME, INDEX_COLUMNS);
         }
     }
 
+    /**
+     * 现查一次：{@code /release/schema} 每次调用都走这里，不做缓存。
+     * <p>
+     * 为什么要现查：这个端点存在的全部理由就是「刚跑完 ALTER 的人能立刻看到 OK」。字典表的一次读很便宜，
+     * 缓存换回来的只有「修好了还报缺」。
+     * <p>
+     * 与构造函数里那次（{@link #state()}）的区别只是时机：那次负责启动时打一行日志，这次负责回答「现在呢」。
+     */
+    public Result check() {
+        try {
+            List<String> found = jdbcTemplate.queryForList(QUERY, String.class).stream()
+                    .filter(Objects::nonNull)
+                    .toList();
+            return new Result(INDEX_COLUMNS.equals(found) ? State.OK : State.MISSING, found, null);
+        } catch (DataAccessException e) {
+            // 表还没建好、库还没起来、账号没 information_schema 权限：都按「没查成」处理。
+            // 取最里层的原因：Spring 那层的 getMessage() 是「bad SQL grammar [...]」，真正有用的
+            // 「Table ... doesn't exist」在 cause 里，拿外层消息等于让人自己猜。
+            Throwable cause = e.getMostSpecificCause();
+            String note = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+            return new Result(State.UNKNOWN, List.of(), note);
+        }
+    }
+
+    /** 启动那一刻的结论；回答「现在呢」要用 {@link #check()}。 */
     public State state() {
         return state;
     }
 
-    /** 库里实际读到的列顺序；{@link State#UNKNOWN} 时是空表。 */
+    /** 启动那一刻读到的列顺序；{@link State#UNKNOWN} 时是空表。 */
     public List<String> columns() {
         return columns;
     }

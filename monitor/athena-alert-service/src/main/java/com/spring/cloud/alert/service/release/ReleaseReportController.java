@@ -7,9 +7,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
+
 /**
- * 发布记录十个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
- * 版本台账、留存视图与清理。
+ * 发布记录十一个接口：发布流程推报告、回滚收尾推记录、值班/面板查最近一次、历史、单条详情、统计、
+ * 版本台账、留存视图与清理，以及结构体检（按镜像查记录那条索引在不在）。
  * 错误统一走 {@code Result} 的 code（400 参数、404 没有记录），HTTP 状态保持 200。
  */
 @RestController
@@ -17,8 +20,11 @@ public class ReleaseReportController {
 
     private final ReleaseReportService service;
 
-    public ReleaseReportController(ReleaseReportService service) {
+    private final ReleaseSchemaCheck schemaCheck;
+
+    public ReleaseReportController(ReleaseReportService service, ReleaseSchemaCheck schemaCheck) {
         this.service = service;
+        this.schemaCheck = schemaCheck;
     }
 
     @PostMapping(path = "/release/report")
@@ -164,6 +170,29 @@ public class ReleaseReportController {
         } catch (ReleaseReportException e) {
             return failure(e);
         }
+    }
+
+    /**
+     * 结构体检：{@code idx_release_image} 在不在、列顺序对不对。
+     * <p>
+     * 每次调用**现查**，不返回启动快照：刚照着 WARN 跑完 {@code ALTER} 的人应当立刻看到 {@code OK}，
+     * 不用等重启。索引结构是库级事实，与 kubectl context 无关，所以不收 {@code environment}
+     * （理由写在 {@code ReleaseReportControllerEnvironmentTest} 的名单里）。
+     */
+    @GetMapping(path = "/release/schema")
+    public Result schema() {
+        ReleaseSchemaCheck.Result result = schemaCheck.check();
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("state", result.state().name());
+        data.put("index", ReleaseSchemaCheck.INDEX_NAME);
+        data.put("columns", result.columns());
+        if (result.state() == ReleaseSchemaCheck.State.MISSING) {
+            data.put("alter", schemaCheck.alterStatement());
+        } else if (result.state() == ReleaseSchemaCheck.State.UNKNOWN) {
+            // 连表都没建就叫人去 ALTER 是误导，只给「为什么没查成」
+            data.put("note", result.note());
+        }
+        return success(data);
     }
 
     /** 最近一条（含报告原文）；{@code environment} 只看这个集群，脚本回执没带主键时拼上它。 */

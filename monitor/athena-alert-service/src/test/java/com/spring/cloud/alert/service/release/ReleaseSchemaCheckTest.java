@@ -64,6 +64,33 @@ class ReleaseSchemaCheckTest {
     }
 
     @Test
+    @DisplayName("现查：构造时缺、之后补上，check() 必须能变回 OK（不缓存）")
+    void checkSeesIndexAddedAfterStartup() {
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class)))
+                .thenReturn(List.of())
+                .thenReturn(List.of("image_tag", "kind"));
+
+        ReleaseSchemaCheck check = new ReleaseSchemaCheck(jdbcTemplate);
+
+        assertEquals(ReleaseSchemaCheck.State.MISSING, check.state(), "构造那一刻是缺的");
+        assertEquals(ReleaseSchemaCheck.State.OK, check.check().state(),
+                "补上索引后现查要能看到 OK——快照留在字段里，不拿来回答「现在呢」");
+    }
+
+    @Test
+    @DisplayName("现查：查不动时给 note，不给 alter（连表都没建就叫人 ALTER 是误导）")
+    void checkReportsUnknownWithNote() {
+        when(jdbcTemplate.queryForList(anyString(), eq(String.class)))
+                .thenThrow(new BadSqlGrammarException("索引体检", "SELECT ...", new SQLException("no such table")));
+
+        ReleaseSchemaCheck.Result result = new ReleaseSchemaCheck(jdbcTemplate).check();
+
+        assertEquals(ReleaseSchemaCheck.State.UNKNOWN, result.state());
+        assertTrue(result.columns().isEmpty());
+        assertTrue(result.note() != null && result.note().contains("no such table"), "note 要带上原因：" + result.note());
+    }
+
+    @Test
     @DisplayName("查不动（表还没建 / 没权限）：UNKNOWN，绝不把服务挡在门外")
     void reportsUnknownWhenQueryFails() {
         when(jdbcTemplate.queryForList(anyString(), eq(String.class)))

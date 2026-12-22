@@ -1524,6 +1524,26 @@ class ReleaseReportIntegrationTest {
                 "补回索引后应当回到 OK");
     }
 
+    @Test
+    @DisplayName("GET /release/schema：现查，drop 索引后同一个地址立刻变 MISSING 并给 ALTER")
+    void schemaEndpointSeesChangeWithoutRestart() {
+        assertTrue(get("/release/schema").contains("\"state\":\"OK\""),
+                "建表脚本带索引，端点应当报 OK：" + get("/release/schema"));
+
+        jdbcTemplate.execute("DROP INDEX idx_release_image ON release_record");
+        try {
+            String missing = get("/release/schema");
+            assertTrue(missing.contains("\"state\":\"MISSING\""), "drop 之后必须报 MISSING：" + missing);
+            assertTrue(missing.contains("ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind);"),
+                    "缺了就要给能直接粘的 ALTER：" + missing);
+        } finally {
+            jdbcTemplate.execute("ALTER TABLE release_record ADD KEY idx_release_image (image_tag, kind)");
+        }
+
+        assertTrue(get("/release/schema").contains("\"state\":\"OK\""),
+                "补回索引后不重启也应当回到 OK：" + get("/release/schema"));
+    }
+
     private static final String RELEASE_IMAGE_PREFIX = "registry/athena/order:release-";
 
     private static final String ROLLBACK_IMAGE = "registry/athena/order:rollback-7";

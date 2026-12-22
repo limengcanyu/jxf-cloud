@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 服务端的「读口表态」：十个 `/release/*` 接口，要么收 {@code environment}，要么进下面这张名单。
+ * 服务端的「读口表态」：十一个 `/release/*` 接口，要么收 {@code environment}，要么进下面这张名单。
  *
  * <p>为什么要有这条：脚本侧已经用 {@code check_release_reads.py} 保证了「该传的都传了」，但服务端
  * 要是某个接口没接这个参数，脚本传了也是白传，而且不报错——查询悄悄退回全量，单子上的数和面板上的数
@@ -37,6 +37,8 @@ class ReleaseReportControllerEnvironmentTest {
         EXPLAINED.put("/release/record", "按 id 查单条记录：id 已经唯一定位，跨集群也不会有歧义");
         EXPLAINED.put("/release/retention", "容量视图：问的是这张表攒了多少、能删多少，与集群无关");
         EXPLAINED.put("/release/retention/cleanup", "清理作用在整张表上，没有「按环境删」这回事");
+        EXPLAINED.put("/release/schema", "索引结构是库级事实（一个库一份表结构），与 kubectl context 无关；"
+                + "按环境筛只会筛出「同一张表在两个集群里结构不同」的假差异");
     }
 
     @Test
@@ -76,7 +78,7 @@ class ReleaseReportControllerEnvironmentTest {
     void endpointCountIsPinned() {
         // 不是数字洁癖：新增一个接口时，如果没人强迫自己回来看一眼，默认结果就是「又一个不分环境的读口」。
         // 数字对不上会逼人打开 EXPLAINED 想一遍——这个动作本身就是目的。
-        assertEquals(11, endpoints().size(),
+        assertEquals(12, endpoints().size(),
                 "端点数量变了：新增/删除接口后，要么给它加 environment 参数，要么写进 EXPLAINED 并改这个数");
     }
 
