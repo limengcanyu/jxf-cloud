@@ -74,7 +74,9 @@ CREATE TABLE IF NOT EXISTS point_idempotency_conflict
     created_at     DATETIME(3)  NOT NULL,
     PRIMARY KEY (id),
     KEY idx_kind_created (kind, created_at),
-    KEY idx_biz_key (biz_key)
+    KEY idx_biz_key (biz_key),
+    -- 归档按 created_at 扫保留窗口；(kind, created_at) 最左前缀是 kind，服务不了只按时间的范围。
+    KEY idx_created (created_at)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='幂等键冲突明细：同一把钥匙被用来记另一笔账';
 

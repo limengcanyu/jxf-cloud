@@ -78,3 +78,16 @@ DELETE FROM point_idempotency_conflict WHERE created_at < ? ORDER BY id LIMIT ?
    `interval <= 0` 抛；`runOnce` 连续两轮；持锁时再跑返回 `skipped=true`；失败轮记 `failed` 且执行时间照常刷新。
 3. **端点**（`PointConflictArchiveEndpointTest`）：快照字段（保留窗口、累计删除、失败轮数、行数、下一轮时间）；
    触发返回本轮结果。默认不装配由配置类的 `@ConditionalOnProperty` 保证，不再重复测。
+## 8. 已开发并测过
+
+- 代码：`conflict` 包新增 `PointConflictArchiveProperties`（`athena.point.conflict-archive.*`）、
+  `PointConflictArchiveMetrics`、`PointConflictArchiver`、`PointConflictArchiveScheduler`、
+  `PointConflictArchiveEndpoint`、`PointConflictArchiveConfiguration`；`docs/sql/point.sql` 的建表语句补
+  `KEY idx_created (created_at)`。
+- 测试 11 条：`PointConflictArchiveTest`（3，真实 MySQL）、`PointConflictArchiveSchedulerTest`（5）、
+  `PointConflictArchiveEndpointTest`（3）。point-service 模块从 136 条涨到 **147** 条。
+- 变异两条都被抓住：① 单轮批数上限写成 `max-batches × 2` → 分批用例期望 4 实得 5；
+  ② 行数在删除前采样 → 「只删窗口外」的行数断言期望 2 实得 5。
+- 踩到的坑：验证「已有一轮在跑时跳过」时，测试若在同一线程里先 `lock()` 再调 `runOnce()`，
+  `ReentrantLock` 可重入会让 `tryLock()` 成功，用例变成假绿——必须另起线程占锁。
+  生产上调度线程与端点线程本就不同，不受影响。

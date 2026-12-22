@@ -88,7 +88,7 @@ GET /point/idempotency-conflict?kind=&limit=20&beforeId=
 
 - 不做聚合计数端点：按 `kind` 数条数是 Prometheus 的活，表只提供明细；
 - 不加告警规则：与调账、入账两件同一口径，面板常驻易疲劳，靠日志与查询口按需看；
-- 不做归档任务：冲突是低频异常事件，先人工清理；真要归档另起一件（要定窗口、分批与指标）；
+- ~~不做归档任务~~ → 已另起一件落地（[冲突明细的归档](point-conflict-archive.md)）：保留窗口 90 天、分批删、`athena.point.conflict.archive{result=deleted|failed}` 与 `rows`/`duration`；归档默认关闭，且只删窗口外的行——幂等不靠这张表，删不会让去重失效；
 - 不做「从明细表反推并修正账」：修正账仍走 `REPAIR` 调账，明细只作线索；
 - 不把这张表当幂等键用：唯一键还是原来的 `uk_deduct_no` / `uk_adjust_no` / `uk_message_id`。
 
