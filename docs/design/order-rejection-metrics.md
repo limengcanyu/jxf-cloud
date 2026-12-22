@@ -2,7 +2,7 @@
 
 ## 1. 问题
 
-`POST /order/placeOrder` 的拒绝有八种来源，HTTP 状态码只有三个（400 / 409 / 503）：
+`POST /order/placeOrder` 的拒绝有九种来源，HTTP 状态码只有三个（400 / 409 / 503）：
 
 | 情形 | 现在看到的现象 |
 | --- | --- |
@@ -11,6 +11,7 @@
 | `commodityCode` 空白或超长 | 400 |
 | `count` 缺失或 < 1 | 400 |
 | 同一 `requestNo` 正在处理（幂等记录还没回填 `orderId`） | 409 |
+| 同一 `requestNo` 装的是另一笔（用户、商品或数量不同） | 409 |
 | 库存不足（下游 409） | 503 |
 | 库存/积分服务不可用（熔断、超时、5xx） | 503 |
 
@@ -21,7 +22,7 @@
 | 决定 | 值 |
 | --- | --- |
 | 指标 | `athena.order.request.rejected`（Counter，Prometheus 里 `..._total`） |
-| 标签 | `reason`，八值闭集（下表） |
+| 标签 | `reason`，九值闭集（下表） |
 | 计数点 | **抛出 `ApiException` 之前**，与 HTTP 响应一一对应 |
 | 不计数 | 幂等重放成功、`IllegalStateException`（主键未回填等内部错误） |
 
@@ -33,10 +34,13 @@
 | `invalid-commodity` | `commodityCode` 空白或超 64 字符 | 400 |
 | `invalid-count` | `count` 缺失或 < 1 | 400 |
 | `in-flight-conflict` | 撞唯一键但幂等记录还没回填 `orderId` | 409 |
+| `request-no-reused` | 撞唯一键且原订单的用户/商品/数量与本次不同 | 409 |
 | `stock-insufficient` | 库存服务返回 `409` | 503 |
 | `downstream-unavailable` | 库存/积分返回其它非成功码，或为 `null` | 503 |
 
-**为什么是八值闭集而不是「把 message 当标签」**：message 里带字段值和长度（`requestNo 最长 64 个字符`），甚至是下游透传的文案，基数无界。`reason` 由代码在抛出点显式指定，和 `ApiException` 文案解耦——文案改了不影响指标。
+**为什么是九值闭集而不是「把 message 当标签」**：message 里带字段值和长度（`requestNo 最长 64 个字符`），甚至是下游透传的文案，基数无界。`reason` 由代码在抛出点显式指定，和 `ApiException` 文案解耦——文案改了不影响指标。
+
+**为什么键复用要和 in-flight 分开**：`in-flight-conflict` 是并发——同一笔请求撞在一起，稍后重试就能成；`request-no-reused` 是调用方 bug——键里装的是另一笔，重试一万次都还是 409，要换键。混在一起，「是不是有人在复用 requestNo」这个问题就永远被并发噪声盖住。
 
 **为什么库存不足要和下游不可用分开**：两者的处置完全不同。库存不足是业务结果（补货后同一个 `requestNo` 还能重试），下游不可用是故障（重试有风险）。混在 503 里，告警会同时被「客户下单量大于库存」和「库存服务挂了」触发，等于没有告警。
 

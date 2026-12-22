@@ -28,6 +28,7 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
+import java.util.Objects;
 
 /**
  * <p>
@@ -93,9 +94,10 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
 
         if (!claim(requestNo)) {
-            // 撞唯一键：这次请求之前已经受理过，返回原订单，库存与事件都不动
+            // 撞唯一键：这次请求之前已经受理过。只有参数一致才算「重发」——
+            // 同一个键装了两笔不同的请求时，拿旧单当答案是假成功（见 order-idempotent-payload.md）
             return Result.builder().code(Result.SUCCESS_CODE).message("下单成功")
-                    .data(replay(requestNo)).build();
+                    .data(replay(requestNo, userId, commodityCode, count)).build();
         }
 
         Order order = new Order().setUserId(userId).setCommodityCode(commodityCode).setCount(count)
@@ -143,12 +145,12 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     }
 
     /**
-     * 重发：读出原订单原样返回。
+     * 重发：读出原订单原样返回；参数对不上就不是重发，是幂等键被复用了。
      *
      * <p>用 {@code FOR UPDATE} 做当前读——REPEATABLE READ 下事务快照在第一次读时就定了，
      * 等唯一键冲突返回时另一笔事务虽然已提交，普通 SELECT 仍可能看不见它。</p>
      */
-    private PlaceOrderView replay(String requestNo) {
+    private PlaceOrderView replay(String requestNo, String userId, String commodityCode, Integer count) {
         OrderRequest recorded = orderRequestMapper.selectOne(new QueryWrapper<OrderRequest>()
                 .eq("request_no", requestNo)
                 .last("FOR UPDATE"));
@@ -160,7 +162,20 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         if (order == null) {
             throw new IllegalStateException("幂等记录指向的订单不存在：" + recorded.getOrderId());
         }
+        if (!sameRequest(order, userId, commodityCode, count)) {
+            throw reject(HttpStatus.CONFLICT, OrderRejectionMetrics.REQUEST_NO_REUSED,
+                    "同一个 requestNo 之前下的是另一笔（用户、商品或数量不同），请换一个 requestNo");
+        }
         return PlaceOrderView.of(order, true);
+    }
+
+    /**
+     * 同一个 requestNo 是否就是同一笔请求：比业务三要素，不比金额（金额是数量派生出来的）。
+     */
+    private boolean sameRequest(Order order, String userId, String commodityCode, Integer count) {
+        return Objects.equals(order.getUserId(), userId)
+                && Objects.equals(order.getCommodityCode(), commodityCode)
+                && Objects.equals(order.getCount(), count);
     }
 
     /**

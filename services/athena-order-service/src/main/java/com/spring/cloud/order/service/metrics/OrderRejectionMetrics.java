@@ -10,7 +10,7 @@ import java.util.concurrent.ConcurrentHashMap;
 /**
  * 下单拒绝原因计数：{@code athena.order.request.rejected{reason=<闭集>}}。
  *
- * <p>HTTP 状态码只有 400/409/503 三个，而拒绝来源有八种；按 reason 分开之后，
+ * <p>HTTP 状态码只有 400/409/503 三个，而拒绝来源有九种；按 reason 分开之后，
  * 才能回答「是不是某个客户端一直在发错 requestNo」，而不是只看「400 变多了」。</p>
  *
  * <p>reason 必须是这里声明的常量：它由代码在抛出点显式指定，和 {@code ApiException} 文案解耦——
@@ -53,6 +53,14 @@ public class OrderRejectionMetrics {
      * 同一 requestNo 正在处理（幂等记录还没回填 orderId）。
      */
     public static final String IN_FLIGHT_CONFLICT = "in-flight-conflict";
+
+    /**
+     * 同一个 requestNo 之前下的是另一笔（用户、商品或数量不同）：客户端把幂等键复用了。
+     *
+     * <p>与 {@link #IN_FLIGHT_CONFLICT} 分开：那个是并发、稍后重试就能成；这个是调用方 bug，
+     * 换一个 requestNo 才有意义。</p>
+     */
+    public static final String REQUEST_NO_REUSED = "request-no-reused";
 
     /**
      * 库存不足：业务结果，补货后同一个 requestNo 还能重试。

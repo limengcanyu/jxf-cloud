@@ -139,6 +139,29 @@ class OrderRequestIdempotentIntegrationTest {
     }
 
     @Test
+    @DisplayName("同号换了参数：409 并把请求挡回去，不拿旧单当成功；换回原参数还能重放")
+    void rejectsReusedRequestNo() throws Exception {
+        JSONObject first = place("R-7", "U1", "product-1", 1);
+
+        HttpResponse<String> reused = post("{\"requestNo\":\"R-7\",\"userId\":\"U1\","
+                + "\"commodityCode\":\"product-1\",\"count\":3}");
+        assertEquals(409, reused.statusCode(), reused.body());
+        assertTrue(reused.body().contains("同一个 requestNo"), reused.body());
+        assertEquals(1, countOf("SELECT COUNT(*) FROM order_tbl"), "换了参数也不能再落一单");
+        assertEquals(1, STOCK_HITS.get(), "更不能去扣库存");
+
+        HttpResponse<String> otherCommodity = post("{\"requestNo\":\"R-7\",\"userId\":\"U1\","
+                + "\"commodityCode\":\"product-2\",\"count\":1}");
+        assertEquals(409, otherCommodity.statusCode(), otherCommodity.body());
+        assertEquals(1, countOf("SELECT COUNT(*) FROM order_tbl"));
+
+        JSONObject replay = place("R-7", "U1", "product-1", 1);
+        assertTrue(replay.getBooleanValue("duplicated"), "参数一致时仍是重放，键没被这次冲突污染");
+        assertEquals(first.getIntValue("orderId"), replay.getIntValue("orderId"));
+        assertEquals(1, STOCK_HITS.get());
+    }
+
+    @Test
     @DisplayName("并发同号：两个线程同时提交，只落一笔订单、库存只扣一次")
     void concurrentSameRequestNoPlacesOnce() throws Exception {
         List<Integer> statuses = runConcurrently(List.of(

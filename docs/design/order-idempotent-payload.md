@@ -7,7 +7,7 @@
 `POST /order/placeOrder` 的幂等是这样做的：
 
 1. 先往 `order_request` 插一行 `request_no`——插进去就是「我受理了这笔」；
-2. 撞唯一键说明这笔之前受理过，`replay()` 按 `request_no` 读回原订单，`replayed=true` 原样返回；
+2. 撞唯一键说明这笔之前受理过，`replay()` 按 `request_no` 读回原订单，`duplicated=true` 原样返回；
 3. 库存与事件都不动。
 
 这解决的是「同一笔请求被重发」，但没管「同一个 `requestNo` 装了两笔不同的请求」。现在的行为是：
@@ -24,7 +24,7 @@
 **`requestNo` 是一笔请求的身份，不是随便一个去重 token。** 同一个键必须对应同一份业务参数；
 参数变了，就不能再用「重放」来回答。
 
-- 参数一致 → 维持现状：`replayed=true`、返回原订单、不碰库存和事件。
+- 参数一致 → 维持现状：`duplicated=true`、返回原订单、不碰库存和事件。
 - 参数不一致 → `409`，文案说清「同一个 `requestNo` 之前下的是另一笔」，不回滚已存在的订单、
   不动库存、不发事件、不插新订单。
 - 只给 `requestNo` 换了个「更新后的数量」也不能当作「改单」——改单是另一件事，这里不做。
@@ -68,9 +68,24 @@
 1. **单测**（`OrderServiceImplTest`）：
    - 三项任一不同（`userId` / `commodityCode` / `count`）→ 409、reason 是 `request-no-reused`、
      `stockFeignClient.deduct` 与 outbox 一次都没被调；
-   - 三项全同 → 仍是 `replayed=true`、返回原订单、不扣库存；
+   - 三项全同 → 仍是 `duplicated=true`、返回原订单、不扣库存；
    - in-flight（`order_id` 为 null）→ 仍是 `in-flight-conflict`，不被新分支抢走。
 2. **IT**（`OrderRequestIdempotentIntegrationTest`，真库真 HTTP）：
    - 同参重放 → 同一个 `orderId`、库里一张单、库存只扣一次；
    - 改 `count` 重放 → 409、库里仍只有一张单、库存数量没变；再改回原参数重放 → 又能拿到原单（键没被污染）。
 3. **变异**：① 去掉三项比较 → 单测红（409 那条变成 200）；② reason 写成 `in-flight-conflict` → 单测红。
+
+## 8. 已开发并测过
+
+- 服务端：`OrderServiceImpl.replay` 多收三个参数（已校验过的 `userId`/`commodityCode`/`count`），
+  `FOR UPDATE` 读到订单后比一次，不同就 `409` + `request-no-reused`；`OrderRejectionMetrics`
+  加常量、注释八种 → 九种。
+- 单测 `rejectsReusedRequestNo`（`OrderServiceImplTest`，10 → 11 条）：用户、商品、数量各改一处
+  都 409、文案含「同一个 requestNo」、`request-no-reused` 记三次、`in-flight-conflict` 一次没记、
+  订单不落、库存不扣、事件不发。已有的重放用例（三项全同）与 in-flight 用例不变、照旧绿。
+- IT `rejectsReusedRequestNo`（`OrderRequestIdempotentIntegrationTest`，6 → 7 条）：先下 `R-7`，
+  再把数量改成 3 → 409 且库里仍一张单、库存仍只扣一次；换商品再来一次 → 同样 409；
+  最后用原参数重放 → `duplicated=true`、还是那张单，键没被污染。
+- 变异两条各自被抓：① 比较那行改成 `if (false)` → 单测红；② `reason` 换回 `in-flight-conflict`
+  → 单测红（`times(3)` 与 `never()` 同时说话）。
+- 结果：`OrderServiceImplTest` 11 条、`OrderRequestIdempotentIntegrationTest` 7 条全绿。

@@ -23,6 +23,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 
 import java.math.BigDecimal;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -216,6 +217,32 @@ class OrderServiceImplTest {
 
         assertEquals(409, exception.getStatus().value());
         verify(rejectionMetrics).record(OrderRejectionMetrics.IN_FLIGHT_CONFLICT);
+    }
+
+    @Test
+    @DisplayName("同一个 requestNo 换了用户/商品/数量：409 request-no-reused，不拿旧单当答案")
+    void rejectsReusedRequestNo() {
+        when(orderRequestMapper.insert(any(OrderRequest.class))).thenThrow(new DuplicateKeyException("uk_request_no"));
+        when(orderRequestMapper.selectOne(any())).thenReturn(new OrderRequest().setRequestNo("R-reuse").setOrderId(77));
+        when(orderMapper.selectById(77)).thenReturn(new Order().setId(77).setUserId("U000001")
+                .setCommodityCode("product-1").setCount(2).setMoney(new BigDecimal("10")));
+
+        List<PlaceOrderRequest> mismatched = List.of(
+                new PlaceOrderRequest("R-reuse", "U000002", "product-1", 2),
+                new PlaceOrderRequest("R-reuse", "U000001", "product-2", 2),
+                new PlaceOrderRequest("R-reuse", "U000001", "product-1", 3));
+        for (PlaceOrderRequest request : mismatched) {
+            ApiException exception = assertThrows(ApiException.class, () -> orderService.placeOrder(request),
+                    "换了参数就不该装作下单成功：" + request);
+            assertEquals(409, exception.getStatus().value());
+            assertTrue(exception.getMessage().contains("同一个 requestNo"), exception.getMessage());
+        }
+
+        verify(rejectionMetrics, times(3)).record(OrderRejectionMetrics.REQUEST_NO_REUSED);
+        verify(rejectionMetrics, never()).record(OrderRejectionMetrics.IN_FLIGHT_CONFLICT);
+        verify(orderMapper, never()).insert(any(Order.class));
+        verify(stockFeignClient, never()).deduct(any(StockDeductCommand.class));
+        verify(orderEventPublisher, never()).orderCreated(any());
     }
 
     private void assertRejected(String reason, PlaceOrderRequest request) {
