@@ -217,6 +217,23 @@ GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=a
   变异两条各自被抓：`attempts.getOrDefault(app, 1)` 写死成 `1`、`merge` 换成 `put(app, 1)`，
   两条都是 `batchCountsMissing` + `batchCountsAttempts` 一起红。
 
+## 7.4 把「发过几次」摆到那句上（后续加的）
+
+`attempts` 只躺在 JSON 里，而发布收尾（`== 这批…`）与值班（`   - 这批…`）看到的是同一句人话——
+那句话才是有人真会在终端里读的界面。所以次数也说到那句话上：
+
+- 只有 `attempts > 1` 的服务才提，挂在句子尾巴：`；发过不止一次：order-service 2 次`。
+- 不提 `attempts = 1`：一批二十个服务全写「1 次」等于什么都没说，这句是要在滚动输出里一眼扫到的。
+- 按回执里的顺序（也就是清单顺序）列，不做排序、不去重（服务名本来就不重复）。
+- 回执里没有 `attempts`（老服务端）→ 就不说，句子与以前逐字相同：这不是错误，是那个数还没搬过来，
+  不 warn、不改退出码。
+- 只改 `batch_state_text` 一处：发布收尾与值班都走它，两边自动一致。
+- 已开发并测过：自检第 52 种剧本 5 条（A 句尾点名 `order-service 2 次` + 一次就成的 `stock-service` 不提；
+  B 回执没有 `attempts` 时一个字都不多说；C 值班那句与发布那句同形；D 既缺人又重发 → 先说缺谁、
+  重发挂在尾巴上）。变异两条各自被抓：删掉那句追加 → 3 条红（发布、值班、缺人+重发）；
+  `attempts > 1` 放宽成 `>= 1` → 「一次就成的不提」红。
+
+
 ## 8. 验证计划
 
 1. **单测**（`ReleaseReportServiceTest`）：`batchNo` 长度/控制字符/空串；`/release/batch` 的
