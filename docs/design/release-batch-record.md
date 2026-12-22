@@ -199,6 +199,20 @@ GET /release/history?batchNo=CHG-20261222-01&kind=release&limit=20&environment=a
   体检不上报 + 这行排在汇总之后；B 都发完一句；C 读不到写「算不出」；D 不给就不查）。
   变异两条各自被抓：删掉 `status_batch` 调用 → 5 条红；清单写死成一个服务 → 地址那条红。
 
+## 7.3 每个服务发了几次（后续加的）
+
+`/release/batch` 每个服务只给「最后那条」的状态。而一批评审里最常问的另一句是
+「这个服务是不是重发过」——第一次冒烟没过、改完重发，第二次才 ok，按原来的回执
+看起来跟一次就成一样干净。
+
+所以每项多一个 `attempts`：**这批里这个服务的记录条数**（与 `environment` 同一筛选口径）。
+
+- `missing` 的服务是 `0`，`ok`/`failed` 至少是 `1`。
+- 不新增 SQL、不 `GROUP BY`：`findBatch` 已经把这一批的行全取回来了，在服务层数一遍就够
+  （一批最多 20 个服务、重发几次，量级不是问题）。
+- 不做：按 `attempts` 排序/筛选、第一次/最后一次的时间（那是
+  `/release/history?batchNo=` 的活，翻一下就有，不必塞进这个视图）。
+
 ## 8. 验证计划
 
 1. **单测**（`ReleaseReportServiceTest`）：`batchNo` 长度/控制字符/空串；`/release/batch` 的
