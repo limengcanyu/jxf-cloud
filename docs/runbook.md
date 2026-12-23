@@ -519,6 +519,12 @@ curl -s -X POST "$BASE/alert/ack" -H 'Content-Type: application/json' \
 
 # 交接班：最近 24 小时发生过什么（since 是 ISO-8601，limit 默认 50）
 curl -s "$BASE/alert/events?since=2026-12-12T00:00:00Z&limit=100" | python3 -m json.tool
+
+# 事件表攒大了：先预演会删多少（deletable 已恢复且超期、firing 永远不会被删）
+curl -s "$BASE/alert/events/retention" | python3 -m json.tool
+
+# 确认数字合理再立即清一轮（定时器默认 24h 自己也会跑）
+curl -s -X POST "$BASE/alert/events/purge" -H 'Content-Type: application/json'
 ```
 
 返回统一是 `Result`：`code=0` 成功，`400` 参数不对（缺 `by`、`since` 不是 ISO-8601），
@@ -597,6 +603,24 @@ curl -s -X POST 'http://127.0.0.1:8085/alert/notify/retries/12/replay' -H 'Conte
 ```
 curl -s -X POST 'http://127.0.0.1:8085/alert/notify/retries/purge' -H 'Content-Type: application/json'
 ```
+
+#### 事件表攒大了怎么看
+
+`alert_event`（每条告警一行）与 `alert_ack`（每个告警指纹一行）也没有免费的增长空间：
+`athena_alert_pending` 每次 Prometheus 抓取都要 count 一遍前者，表越大抓取越慢。
+
+清理规则只有一句：**删 `status='RESOLVED'` 且 `received_at` 早于保留窗口（默认 180 天）的行**。
+`FIRING` 一行都不动——它不是历史，是「现在还在响」的事实，`/alert/pending` 与恢复通知的去重都靠它。
+事件删干净之后，`alert_ack` 里对应的那行就成了孤儿（对应不上任何一次触发，`/alert/pending` 也不会再用），
+跟着一起清；但 `ack_at` 本身也早于窗口才清，避免把人刚点的确认抹掉。
+
+- **先预演**：`GET /alert/events/retention` 给 `deletable`（会删多少）、`orphanAcks`、`firing`（永远不会被删，用来放心）、
+  `days`、`cutoff`、`nextRunAt`、`lastPurged`。`firing` 是 0 才说明没有告警在响，不是「没数据」。
+- **再定时器**：默认 `athena.alert.retention.enabled=true`、`days=180`、`interval=24h`、单批 500 行、最多 20 批。
+  正常情况不用管；`POST /alert/events/purge` 只在「窗口刚从 365 改成 180、想立刻瘦一次」时手动跑。
+- **失败怎么办**：日志关键字「告警事件留存这一轮失败」，指标 `athena_alert_event_retention_failed`；
+  修好连通性后手动跑一轮，`lastPurged` 会更新。这件事不影响收告警、不影响发通知，**不用停机**。
+- **别把窗口调太短**：下限 30 天，配更短启动即失败。事件是复盘与追责的依据，删了就没有第二份。
 
 ## 11. 最近一次发布：冒烟过没过、有没有人回滚，监控侧也要知道
 
