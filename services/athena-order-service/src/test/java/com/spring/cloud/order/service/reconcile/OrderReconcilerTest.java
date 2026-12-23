@@ -294,16 +294,19 @@ class OrderReconcilerTest {
     }
 
     @Test
-    @DisplayName("端点：正常时直接返回本轮报告")
+    @DisplayName("端点：缓存还空着时退回现查，标 LIVE")
     void endpointReturnsReport() {
         insertOrder("p1", 1, "STOCK");
-        OrderReconcilerController controller = new OrderReconcilerController(reconciler(200, 20));
+        OrderReconcilerController controller = new OrderReconcilerController(reconciler(200, 20),
+                new OrderReconcileRounds());
 
-        Result result = controller.reconciler(null, null);
+        Result result = controller.reconciler(null, null, null);
 
         assertEquals(Result.SUCCESS_CODE, result.getCode());
-        assertNotNull(result.getData());
-        assertEquals(0, ((OrderReconcileReport) result.getData()).total());
+        OrderReconcileView view = (OrderReconcileView) result.getData();
+        assertEquals(OrderReconcileView.SOURCE_LIVE, view.source());
+        assertNull(view.round(), "现查这一轮不参与缓存，没有轮次号");
+        assertEquals(0, view.report().total());
     }
 
     @Test
@@ -311,9 +314,10 @@ class OrderReconcilerTest {
     void endpointFailsLoudlyWhenStockUnavailable() {
         insertOrder("p1", 1, "STOCK");
         responder = deductNos -> Result.builder().code("500").message("boom").build();
-        OrderReconcilerController controller = new OrderReconcilerController(reconciler(200, 20));
+        OrderReconcilerController controller = new OrderReconcilerController(reconciler(200, 20),
+                new OrderReconcileRounds());
 
-        ApiException error = assertThrows(ApiException.class, () -> controller.reconciler(null, null));
+        ApiException error = assertThrows(ApiException.class, () -> controller.reconciler(null, null, true));
 
         assertEquals("503", error.getCode());
     }
@@ -323,7 +327,8 @@ class OrderReconcilerTest {
     void schedulerRunsAndRecordsFailure() {
         insertOrder("p1", 1, "STOCK");
         OrderReconciler reconciler = reconciler(200, 20);
-        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler, Duration.ofHours(24), 500);
+        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler, new OrderReconcileRounds(),
+                Duration.ofHours(24), 500);
 
         OrderReconcileScheduler.RunResult success = scheduler.runOnce();
         assertTrue(success.success());
@@ -346,7 +351,7 @@ class OrderReconcilerTest {
     void schedulerSkipsWhileRoundInFlight() throws InterruptedException {
         insertOrder("p1", 1, "STOCK");
         OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler(200, 20),
-                Duration.ofHours(24), 500);
+                new OrderReconcileRounds(), Duration.ofHours(24), 500);
 
         // 锁必须由另一个线程持有：ReentrantLock 同线程可重入，本线程持锁再 tryLock 会成功
         CountDownLatch locked = new CountDownLatch(1);
@@ -383,8 +388,78 @@ class OrderReconcilerTest {
     void schedulerRejectsZeroInterval() {
         OrderReconciler reconciler = reconciler(200, 20);
         assertTrue(assertThrows(IllegalArgumentException.class,
-                () -> new OrderReconcileScheduler(reconciler, Duration.ZERO, 500)).getMessage()
+                () -> new OrderReconcileScheduler(reconciler, new OrderReconcileRounds(), Duration.ZERO, 500))
+                .getMessage()
                 .contains("interval"));
+    }
+
+    @Test
+    @DisplayName("调度器：跑成一轮就往缓存里记一条，带轮次号")
+    void schedulerRecordsSuccessfulRound() {
+        insertOrder("p1", 1, "STOCK");
+        OrderReconcileRounds rounds = new OrderReconcileRounds();
+        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler(200, 20), rounds,
+                Duration.ofHours(24), 500);
+
+        scheduler.runOnce();
+
+        OrderReconcileRound round = rounds.latest().orElseThrow();
+        assertEquals(1, round.round());
+        assertTrue(round.success());
+        assertNull(round.failureMessage());
+        assertNotNull(round.report(), "成功轮必须带着报告，值班要看的就是这个");
+        assertEquals(0, round.report().total());
+        assertNotNull(round.startedAt());
+    }
+
+    @Test
+    @DisplayName("调度器：失败的轮次也留一条，原因为「没有结论」")
+    void schedulerRecordsFailedRound() {
+        insertOrder("p1", 1, "STOCK");
+        responder = deductNos -> Result.builder().code("503").message("熔断").build();
+        OrderReconcileRounds rounds = new OrderReconcileRounds();
+        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler(200, 20), rounds,
+                Duration.ofHours(24), 500);
+
+        scheduler.runOnce();
+
+        OrderReconcileRound round = rounds.latest().orElseThrow();
+        assertFalse(round.success());
+        assertNull(round.report(), "没跑成就不该有报告——半份数据比没有数据更危险");
+        assertTrue(round.failureMessage().contains("没有结论"), round.failureMessage());
+    }
+
+    @Test
+    @DisplayName("调度器：被锁跳过的那次不写缓存（那不是一轮）")
+    void schedulerSkipDoesNotRecord() throws InterruptedException {
+        insertOrder("p1", 1, "STOCK");
+        OrderReconcileRounds rounds = new OrderReconcileRounds();
+        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler(200, 20), rounds,
+                Duration.ofHours(24), 500);
+
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        Thread holder = new Thread(() -> {
+            scheduler.roundLock.lock();
+            locked.countDown();
+            try {
+                release.await(5, TimeUnit.SECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } finally {
+                scheduler.roundLock.unlock();
+            }
+        }, "order-reconcile-holder-2");
+        holder.start();
+        assertTrue(locked.await(5, TimeUnit.SECONDS));
+        try {
+            assertTrue(scheduler.runOnce().skipped());
+            assertEquals(0, rounds.size());
+            assertTrue(rounds.latest().isEmpty(), "跳过不是一轮，缓存里不该多一条空记录");
+        } finally {
+            release.countDown();
+        }
+        holder.join(5000);
     }
 
     private OrderReconciler reconciler(int batchSize, int maxMismatch) {

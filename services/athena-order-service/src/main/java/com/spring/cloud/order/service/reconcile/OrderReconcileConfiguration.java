@@ -20,6 +20,14 @@ import org.springframework.jdbc.core.JdbcTemplate;
 @EnableConfigurationProperties(OrderReconcileProperties.class)
 public class OrderReconcileConfiguration {
 
+    /**
+     * 最近几轮的结论。始终装配：端点默认读它，定时器关着也要能读到「上次跑成了没有」。
+     */
+    @Bean
+    public OrderReconcileRounds orderReconcileRounds() {
+        return new OrderReconcileRounds();
+    }
+
     @Bean
     public OrderReconcileRepository orderReconcileRepository(JdbcTemplate jdbcTemplate) {
         return new OrderReconcileRepository(jdbcTemplate);
@@ -36,7 +44,8 @@ public class OrderReconcileConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "athena.order.reconcile", name = "enabled", havingValue = "true")
     public OrderReconcileScheduler orderReconcileScheduler(OrderReconciler reconciler,
+                                                           OrderReconcileRounds rounds,
                                                            OrderReconcileProperties properties) {
-        return new OrderReconcileScheduler(reconciler, properties.getInterval(), properties.getLimit());
+        return new OrderReconcileScheduler(reconciler, rounds, properties.getInterval(), properties.getLimit());
     }
 }

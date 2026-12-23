@@ -17,11 +17,17 @@ import java.util.concurrent.locks.ReentrantLock;
  *
  * <p>调度线程与 {@code GET /order/reconciler} 都会调 {@link #runOnce()}，
  * 用 {@link #roundLock} 串行化：已有轮次在跑时另一侧拿到 {@code skipped=true}，不排队。</p>
+ *
+ * <p>每跑完一轮（成功或失败）都往 {@link OrderReconcileRounds} 记一条——告警响之后值班要看的
+ * 是「那一轮查到了什么」，现查给不出这个答案（见 reconcile-last-round.md）。被锁跳过的不记：
+ * 那不是一轮，没有结论。</p>
  */
 @Slf4j
 public class OrderReconcileScheduler implements SmartLifecycle {
 
     private final OrderReconciler reconciler;
+
+    private final OrderReconcileRounds rounds;
 
     private final Duration interval;
 
@@ -46,12 +52,14 @@ public class OrderReconcileScheduler implements SmartLifecycle {
 
     private volatile boolean running;
 
-    public OrderReconcileScheduler(OrderReconciler reconciler, Duration interval, int limit) {
+    public OrderReconcileScheduler(OrderReconciler reconciler, OrderReconcileRounds rounds, Duration interval,
+                                   int limit) {
         long millis = interval.toMillis();
         if (millis <= 0) {
             throw new IllegalArgumentException("athena.order.reconcile.interval 必须大于 0：" + interval);
         }
         this.reconciler = reconciler;
+        this.rounds = rounds;
         this.interval = interval;
         this.intervalMillis = millis;
         this.limit = limit;
@@ -97,12 +105,16 @@ public class OrderReconcileScheduler implements SmartLifecycle {
         try {
             OrderReconcileReport report = reconciler.reconcileOnce(limit, null);
             lastTotal.set(report.total());
-            return new RunResult(false, true, report.total(), report, elapsedMillis(start));
+            long elapsed = elapsedMillis(start);
+            rounds.record(report, elapsed);
+            return new RunResult(false, true, report.total(), report, elapsed);
         } catch (Exception e) {
             lastTotal.set(0);
             reconciler.recordFailure();
             log.error("订单履约对账失败（库存服务不可用或降级时会持续出现）：{}", e.getMessage(), e);
-            return new RunResult(false, false, 0, null, elapsedMillis(start));
+            long elapsed = elapsedMillis(start);
+            rounds.recordFailure(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), elapsed);
+            return new RunResult(false, false, 0, null, elapsed);
         } finally {
             nextRunEpochMilli.set(System.currentTimeMillis() + intervalMillis);
             roundLock.unlock();

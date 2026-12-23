@@ -31,9 +31,12 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.ZonedDateTime;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -93,6 +96,9 @@ class OrderReconcilerIntegrationTest {
     @Autowired
     private Resilience4JCircuitBreakerFactory circuitBreakerFactory;
 
+    @Autowired
+    private OrderReconcileRounds rounds;
+
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         String stubUri = "http://localhost:" + STOCK.getAddress().getPort();
@@ -119,6 +125,8 @@ class OrderReconcilerIntegrationTest {
                 .forEach(CircuitBreaker::reset);
         STOCK_FAILING.set(false);
         STOCK_ITEMS = "[]";
+        // 缓存是单例 bean：不清的话上一条用例写的轮次会让这条读到旧结论、根本不去问库存
+        rounds.clear();
         lastMethod = null;
         lastPath = null;
         lastBody = null;
@@ -135,7 +143,9 @@ class OrderReconcilerIntegrationTest {
         assertEquals(200, response.statusCode());
         JSONObject body = JSONObject.parseObject(response.body());
         assertEquals("0", body.getString("code"));
-        JSONObject report = body.getJSONObject("data");
+        JSONObject view = body.getJSONObject("data");
+        assertEquals("LIVE", view.getString("source"), "定时器没开、缓存空着，只能退回现查");
+        JSONObject report = view.getJSONObject("report");
         assertEquals(0, report.getIntValue("total"));
         assertEquals(1, report.getIntValue("scanned"));
 
@@ -155,7 +165,7 @@ class OrderReconcilerIntegrationTest {
         HttpResponse<String> response = get("/order/reconciler");
 
         assertEquals(200, response.statusCode(), response.body());
-        JSONObject report = JSONObject.parseObject(response.body()).getJSONObject("data");
+        JSONObject report = JSONObject.parseObject(response.body()).getJSONObject("data").getJSONObject("report");
         assertEquals(2, report.getIntValue("total"));
         JSONArray missing = report.getJSONArray("missingDeduct");
         assertEquals(2, missing.size());
@@ -177,6 +187,24 @@ class OrderReconcilerIntegrationTest {
         assertEquals("503", body.getString("code"));
         assertTrue(body.getString("message").contains("没有结论"),
                 "必须说清这一轮没结论，否则会被当成「一切正常」");
+    }
+
+    @Test
+    @DisplayName("缓存里有轮次：默认读它，一次都不问库存（告警现场靠这条路保住）")
+    void servesCachedRoundWithoutTouchingStock() throws Exception {
+        insertOrder("p1", 1, "STOCK");
+        rounds.record(new OrderReconcileReport(ZonedDateTime.now(), 1, 1, 1, 20, 0, 3,
+                List.of(), List.of(), List.of()), 55);
+
+        HttpResponse<String> response = get("/order/reconciler");
+
+        assertEquals(200, response.statusCode(), response.body());
+        JSONObject view = JSONObject.parseObject(response.body()).getJSONObject("data");
+        assertEquals("CACHED", view.getString("source"));
+        assertEquals(1, view.getIntValue("round"));
+        assertEquals(55, view.getLongValue("durationMillis"));
+        assertEquals(3, view.getJSONObject("report").getIntValue("total"), "读的是那一轮的结论，不是现在重算的");
+        assertNull(lastMethod, "读缓存不该往下游发请求");
     }
 
     private HttpResponse<String> get(String path) throws IOException, InterruptedException {
