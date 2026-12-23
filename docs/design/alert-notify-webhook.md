@@ -72,3 +72,38 @@
    `timeout` 非正 → 抛；`enabled=false` 时 `url` 空也不抛（默认关就该能起来）。
 3. `AlertReceiptNotifyTest`（真库）：新 FIRING 事件发一次；同一批重投不再发；
    `RESOLVED` 不发；开关关着 `skipped` +1 且不发；发送失败时 `receive` 仍返回 recorded=1。
+
+## 7. 已开发并测过
+
+改动面：
+
+- 新增 `receipt/AlertNotifyProperties`（`athena.alert.notify.webhook.*`）；
+- 新增 `receipt/AlertWebhookNotifier`：`HttpClient` + 构造期校验 + HMAC 签名 + `fire(AlertEventWrite)`；
+- 新增 `receipt/AlertNotifyConfiguration`：开关关着也装配（只记 `skipped`），这样「有多少告警没被推出去」能看见；
+- `AlertReceiptMetrics` 加 `notify(channel, result)`；`AlertReceiptRepository` 加 `exists(fingerprint, startsAt)`；
+- `AlertReceiptService#receive` 每条先判「是否首次入库」，`upsertEvent` 之后只在「首次 + FIRING」时 fire；
+- `application.yml` 补 `athena.alert.notify.webhook`（`enabled: false` 起步）。
+
+测试（alert-service 200 → 212）：
+
+| 用例 | 钉住什么 |
+| --- | --- |
+| `AlertWebhookNotifierTest`（7） | 2xx 记 `sent` 且报文带 `alertname`；非 2xx 记 `failed`；连不上记 `failed`；超时记 `failed`；有 `secret` 时签名头等于对 body 独立算的 HMAC；关着开关一个请求都不发且记 `skipped`；四种坏配置（缺 url / 非 http / 零超时 / 关着且无 url）分别在构造期决定抛或不抛 |
+| `AlertNotifyIntegrationTest`（5） | 真库：首次响推一条、重投不再推（`recorded` 仍为 1）；`RESOLVED` 不推；同 `fingerprint` 下一轮 `FIRING` 是新事件要再推；`503` 时 `receive` 不抛、`recorded=1`、`failed` 为 1；开关关着落库照常、一条不发 |
+| `AlertReceiptServiceTest`（原 10 条） | 构造器多一个参数，其余断言不变；`verifyNoInteractions(repository)` 那条仍成立（跳过的告警连 `exists` 都不查） |
+
+两条变异都被抓住：① `fresh && STATUS_FIRING` 改成只看 `fresh` → 恢复不发那条红（期望 0 实得 1）；
+② `fresh` 恒为 `true` → 重投只推一次那条红（期望 1 实得 2）。还原后模块 212 条全绿。
+
+开发过程中被真库测试抓住的两个真问题：
+
+1. **`queryForObject` 查不到行会抛 `EmptyResultDataAccessException`**。第一版 `exists` 写成
+   `queryForObject("SELECT 1 ... LIMIT 1")`，在「第一次收到该告警」这条最常见路径上直接抛异常，
+   等于所有新告警都进不了库。改成 `queryForList` 判空后正常。单测因为 mock 仓库根本没暴露它。
+2. **`ObjectMapper` 不是 Bean**。Boot 4 的 Jackson 装配不再提供 `com.fasterxml.jackson.databind.ObjectMapper`
+   bean，构造器注入直接让整个上下文起不来（65 条真库用例连坐）。改成 notifier 内部 `new ObjectMapper()`：
+   报文只有字符串与 null，没有共享配置要继承。
+
+顺带记一句：模块回归时踩到过一次 Testcontainers 的 Ryuk 超时（`Could not connect to Ryuk`），
+表现是 65 条用例全部 `ApplicationContext failure threshold` 连坐。清掉残留容器与匿名卷后重跑即好，
+与代码无关——但排查时先看「是不是所有真库用例一起红」，别去改业务代码。

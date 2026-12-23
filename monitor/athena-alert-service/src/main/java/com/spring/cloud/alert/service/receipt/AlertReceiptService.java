@@ -24,9 +24,13 @@ public class AlertReceiptService {
 
     private final AlertReceiptMetrics metrics;
 
-    public AlertReceiptService(AlertReceiptRepository repository, AlertReceiptMetrics metrics) {
+    private final AlertWebhookNotifier notifier;
+
+    public AlertReceiptService(AlertReceiptRepository repository, AlertReceiptMetrics metrics,
+                               AlertWebhookNotifier notifier) {
         this.repository = repository;
         this.metrics = metrics;
+        this.notifier = notifier;
     }
 
     /**
@@ -55,6 +59,7 @@ public class AlertReceiptService {
                     trim(labels.get("severity")), trim(labels.get("application")), status,
                     trim(annotations.get("summary")), trim(annotations.get("runbook_url")),
                     trim(payload.groupKey()), alert.startsAt(), alert.endsAt(), now);
+            boolean fresh = !repository.exists(fingerprint, alert.startsAt());
             try {
                 repository.upsertEvent(write);
             } catch (RuntimeException e) {
@@ -63,6 +68,11 @@ public class AlertReceiptService {
             }
             recorded++;
             metrics.event(status.toLowerCase());
+            if (fresh && STATUS_FIRING.equals(status)) {
+                notifier.fire(write);
+            } else {
+                metrics.notify("webhook", "skipped");
+            }
         }
         return new Receipt(recorded, skipped);
     }

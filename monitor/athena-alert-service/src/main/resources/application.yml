@@ -34,6 +34,14 @@ athena:
   reliable-message:
     # 只消费不发消息，不起 outbox 投递定时器
     dispatch-enabled: false
+  alert:
+    notify:
+      webhook:
+        # 出站是往外发请求，默认关闭；打开时 url 必填（http/https），配错启动即失败
+        enabled: false
+        # url: https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
+        timeout: 3s
+        # secret: 配了就在头上带 X-Athena-Signature: sha256=<hex(HMAC-SHA256(body))>
 
 logging:
   level:

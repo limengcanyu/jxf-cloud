@@ -67,6 +67,17 @@ public class AlertReceiptRepository {
                 timestamp(event.startsAt()), timestamp(event.endsAt()), timestamp(event.receivedAt()));
     }
 
+    /**
+     * 这一轮（同 fingerprint + starts_at）是否已经在库里。用来区分「首次响」与「Alertmanager 重投」：
+     * 只有首次响才往外推通知。
+     */
+    public boolean exists(String fingerprint, Instant startsAt) {
+        List<Integer> hit = jdbcTemplate.queryForList(
+                "SELECT 1 FROM alert_event WHERE fingerprint = ? AND starts_at = ? LIMIT 1",
+                Integer.class, fingerprint, timestamp(startsAt));
+        return !hit.isEmpty();
+    }
+
     public void upsertAck(String fingerprint, String alertName, String by, String note,
                           Instant ackAt, Instant startsAt) {
         jdbcTemplate.update(UPSERT_ACK, fingerprint, alertName, by, note,

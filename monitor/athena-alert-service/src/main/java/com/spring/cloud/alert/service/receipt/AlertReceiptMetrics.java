@@ -31,6 +31,13 @@ public class AlertReceiptMetrics {
         registry.counter("athena.alert.event", "status", status).increment();
     }
 
+    /**
+     * @param result sent / failed / skipped
+     */
+    public void notify(String channel, String result) {
+        registry.counter("athena.alert.notify", "channel", channel, "result", result).increment();
+    }
+
     public void ack() {
         registry.counter("athena.alert.ack").increment();
     }

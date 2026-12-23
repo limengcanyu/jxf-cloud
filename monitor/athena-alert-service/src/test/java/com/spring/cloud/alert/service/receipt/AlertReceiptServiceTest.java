@@ -33,13 +33,16 @@ class AlertReceiptServiceTest {
 
     private AlertReceiptMetrics metrics;
 
+    private AlertWebhookNotifier notifier;
+
     private AlertReceiptService service;
 
     @BeforeEach
     void setUp() {
         repository = mock(AlertReceiptRepository.class);
         metrics = mock(AlertReceiptMetrics.class);
-        service = new AlertReceiptService(repository, metrics);
+        notifier = mock(AlertWebhookNotifier.class);
+        service = new AlertReceiptService(repository, metrics, notifier);
     }
 
     @Test
