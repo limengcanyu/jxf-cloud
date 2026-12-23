@@ -121,7 +121,7 @@ Feign 降级、超时、stock 返回非 0——**整轮判失败**（`failed` �
 
 订单侧：
 
-- `OrderReconcilerTest`（Mockito）：三条检查各命中、`kind` 分组（POINT 不参与）、
+- `OrderReconcilerTest`（真 MySQL + 手写 Feign 桩）：三条检查各命中、`kind` 分组（POINT 不参与）、
   `unclassified` 计数、分页上界（`maxId` 透传）、批量切成 200 一片、
   **stock 调用失败时整轮失败且一条结论都不产出**、`maxMismatch` 截断；
 - `OrderReconcilerIntegrationTest`（真 MySQL + 本地桩 HTTP 替 Feign）：正常单零误报、
@@ -144,3 +144,31 @@ Feign 降级、超时、stock 返回非 0——**整轮判失败**（`failed` �
   数量不符时不知道该信哪边——必须人看。
 - **不把对账结果落表。** 与库存对账同一理由：结论是当下的，落表就开始腐坏，还要人清理。
 - **不做跨窗口的完整审计。** 一页 500 条、往前翻，够用；不做「全历史一次跑完」。
+
+## 11. 开发记录
+
+- **落地内容**：stock 侧 `StockDeductQueryRequest` / `StockDeductQueryResult` / `DeductQueryService` / `StockController.queryDeducts`；
+  order 侧 `Order.kind` 与 `OrderServiceImpl` 的两处写值、`StockDeductQueryCommand` / `StockDeductQueryView`、
+  `StockFeignClient.queryDeducts`（`StockFallbackFactory` 随之从 lambda 改成匿名实现两个方法）、
+  `reconcile` 包六个类（`OrderReconcileProperties` / `OrderReconcileReport` / `OrderReconcileRepository` /
+  `OrderReconciler` / `OrderReconcileScheduler` / `OrderReconcileConfiguration` / `OrderReconcilerController`）、
+  `application.yml` 的 `athena.order.reconcile` 段、规则文件 `athena-order-reconcile.yml`。
+- **`Result` 不是泛型**：`Feign` 侧只能声明 `Result`，`data` 落到 `LinkedHashMap`，
+  所以 `OrderReconciler` 用 `ObjectMapper.convertValue(data, StockDeductQueryView.class)` 转成 record。
+  第一版写成 `Result<StockDeductQueryView>` 编译不过——`Result` 的 `data` 是 `Object`，没有类型参数可写。
+- **测试**：`OrderReconcilerTest` 19 例（真 MySQL + 手写 Feign 桩，桩返回的 `data` 是 `Map` 而不是 record，
+  这样 `convertValue` 那条路才真的被测到）、`OrderReconcilerIntegrationTest` 3 例（完整上下文 + 真 MySQL +
+  JDK HttpServer 冒充库存，验 `POST /stock/deduct/query` 的形态与 503 的语义）、`DeductQueryServiceTest` 8 例（真 MySQL）。
+  设计稿第 9 节原写「Mockito」，实现改成真库：`Repository` 只有三条 SQL，mock 掉等于把 SQL 本身的可错处一起跳过。
+  订单侧 40 → 62、库存侧 78 → 86，两模块全绿。
+- **踩坑一**：`DELETE FROM order_tbl` 不会重置 `AUTO_INCREMENT`，用例里的 `order-1` 从第二例起就找不到单，
+  五条断言一起红。`@BeforeEach` 里补 `ALTER TABLE order_tbl AUTO_INCREMENT = 1`。
+- **踩坑二**：集成测试三个用例共享同一个熔断器，`库存 500` 那条把熔断打开后，后面两条全部短路成 503，
+  报错长得像「对账坏了」。`@BeforeEach` 里 `getAllCircuitBreakers().forEach(reset)`——与
+  `PlaceOrderDegradeIntegrationTest` 同一套做法。
+- **变异（实测）**：
+  1. 去掉 `if (item == null) { … continue; }` 里的 `continue`（缺扣继续往下判数量）→
+     3 条红（`reportsMissingDeduct` / `truncatesDetailsButKeepsTotal` / `recordsMetrics`，都是拿 null 的 `Item` 读 `count()`）；
+  2. 把 `if (!item.ledgered())` 加上「数量一致才判」的前置（即把两条检查改成互斥）→
+     `reportsBothWhenCountDiffersAndNotLedgered` 红（`expected: <2> but was: <1>`）。
+  两条说明「缺扣跳过」与「数量/记账独立判」都有用例兜着，不是顺手写对的。

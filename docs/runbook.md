@@ -200,6 +200,29 @@
 - **不要做**：不要自动重算余额、不要批量补账——这一版只报警，人工确认后才动账；
   也不要把开账之前的扣减当漏账处理，那些补不出来（没有余额快照）。
 
+### AthenaOrderFulfillmentMismatch（订单履约与库存扣减不一致） <a id="alert-athenaorderfulfillmentmismatch"></a>
+
+- **含义**：订单侧对账最近一轮发现不一致，持续 10 分钟。三类：缺扣（订单落了、库存没有对应扣减，
+  **有超卖风险**）、数量不符（两边都在但数量不同）、未记账（扣了但库存账本没有 `OUT` 行）。
+- **第一眼看**：`curl -s 'http://127.0.0.1:8020/order/reconciler'`，`data` 里三类各带
+  `orderId` / `deductNo` / `count`；再看 order-service 日志里同名的 ERROR 行。
+  `unclassified` 是加 `kind` 列之前的历史单数，**不是问题数**，别把它的涨落当告警。
+- **处置**：按 `deductNo`（`order-<id>`）去 `stock_deduct` 与 `stock_ledger` 各查一次，先确认是哪一步断的——
+  - 缺扣：查这一单的下单日志与库存侧日志，确认当时是超时、被熔断挡掉、还是根本没过 Feign。
+  - 数量不符：以订单为准还是以库存为准要人判（库存少扣了补扣会超卖，要人工确认库存实际出货量）。
+  - 未记账：库存扣了但账本没行，属库存侧事务问题，按库存对账那节的办法处置。
+- **不要做**：不要自动补扣、不要批量改 `stock_tbl`；也不要因为这条告警就把熔断关掉，
+  熔断响的时候对账是「没结论」而不是「一切正常」（那时会熔 `AthenaOrderReconcileFailed`）。
+
+### AthenaOrderReconcileFailed（订单履约对账连续失败） <a id="alert-athenaorderreconcilefailed"></a>
+
+- **含义**：1 小时内对账失败轮数 > 0，持续 30 分钟。**这不是「账都对」，是这一轮压根没查成**。
+- **第一眼看**：order-service 日志里的 `订单履约对账失败`；stock-service 是否可用；
+  `curl -s 'http://127.0.0.1:8020/order/reconciler'` 是否回 503 与「本轮对账没有结论」。
+- **处置**：先修库存服务的可用性（或是 Feign 超时配置），对账不需要处理——下一轮会自动恢复；
+  如果库存长期不可用，这段时间的订单要人工抽查，别等对账恢复了才发现攒了一批缺扣。
+- **不要做**：不要把这轮失败当成「0 条不一致」写进值班记录。
+
 ### AthenaPointBalanceMismatch（积分余额与流水不一致） <a id="alert-athenapointbalancemismatch"></a>
 
 - **含义**：对账发现账户余额 ≠ 流水合计，持续 10 分钟。这是**账不平**，不是任务故障。
