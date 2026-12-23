@@ -9,6 +9,7 @@ import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRepository;
+import com.spring.cloud.stock.service.reconcile.StockReconcileRounds;
 import com.spring.cloud.stock.service.reconcile.StockReconciler;
 import com.spring.cloud.stock.service.service.StockService;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -26,6 +27,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -43,6 +45,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -96,6 +99,9 @@ class StockReconcilerIntegrationTest {
     @Autowired
     private MeterRegistry meterRegistry;
 
+    @Autowired
+    private StockReconcileRounds rounds;
+
     @DynamicPropertySource
     static void overrides(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
@@ -108,6 +114,7 @@ class StockReconcilerIntegrationTest {
         jdbcTemplate.update("DELETE FROM stock_ledger");
         jdbcTemplate.update("DELETE FROM stock_deduct");
         jdbcTemplate.update("DELETE FROM stock_tbl");
+        rounds.clear();
     }
 
     @Test
@@ -256,8 +263,8 @@ class StockReconcilerIntegrationTest {
     }
 
     @Test
-    @DisplayName("HTTP：GET /stock/reconciler 返回四类明细与合计")
-    void httpEndpointReturnsReport() throws Exception {
+    @DisplayName("HTTP：缓存空时 GET /stock/reconciler 退回现查，标 LIVE，四类明细在 report 里")
+    void httpEndpointFallsBackToLive() throws Exception {
         seed(PRODUCT, 100);
         openLedger(PRODUCT);
         stockService.deduct(new StockDeductRequest("R-7", PRODUCT, 30));
@@ -272,11 +279,41 @@ class StockReconcilerIntegrationTest {
         JSONObject body = JSON.parseObject(response.body());
         assertEquals("0", body.getString("code"));
         JSONObject data = body.getJSONObject("data");
-        assertEquals(1, data.getIntValue("total"));
-        assertEquals(1, data.getJSONArray("balanceMismatches").size());
-        assertEquals(PRODUCT, data.getJSONArray("balanceMismatches").getJSONObject(0).getString("commodityCode"));
-        assertTrue(data.getJSONArray("brokenLinks").isEmpty());
-        assertFalse(data.getString("checkedAt").isBlank(), "带检查时间");
+        assertEquals("LIVE", data.getString("source"), "缓存空着，这一份是现查的");
+        assertTrue(data.getBooleanValue("success"));
+        assertNull(data.get("round"), "现查不参与缓存，没有轮次号");
+        assertEquals(0, data.getIntValue("ageMinutes"));
+        JSONObject report = data.getJSONObject("report");
+        assertEquals(1, report.getIntValue("total"));
+        assertEquals(1, report.getJSONArray("balanceMismatches").size());
+        assertEquals(PRODUCT,
+                report.getJSONArray("balanceMismatches").getJSONObject(0).getString("commodityCode"));
+        assertTrue(report.getJSONArray("brokenLinks").isEmpty());
+        assertFalse(report.getString("checkedAt").isBlank(), "带检查时间");
+    }
+
+    @Test
+    @DisplayName("HTTP：缓存里有调度轮时默认读它，标 CACHED，库里明明不平也不去扫")
+    void httpEndpointReadsCachedRound() throws Exception {
+        seed(PRODUCT, 100);
+        openLedger(PRODUCT);
+        stockService.deduct(new StockDeductRequest("R-8", PRODUCT, 30));
+        jdbcTemplate.update("UPDATE stock_tbl SET count = 95 WHERE commodity_code = ?", PRODUCT);
+        rounds.record(new StockReconcileReport(ZonedDateTime.now(), 20, List.of(), List.of(), List.of(),
+                List.of(), 0), 836);
+
+        HttpRequest request = HttpRequest.newBuilder(
+                URI.create("http://localhost:" + port + "/stock/reconciler")).GET().build();
+        HttpResponse<String> response = CLIENT.send(request,
+                HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+
+        assertEquals(200, response.statusCode(), response.body());
+        JSONObject data = JSON.parseObject(response.body()).getJSONObject("data");
+        assertEquals("CACHED", data.getString("source"));
+        assertEquals(1, data.getIntValue("round"));
+        assertEquals(836, data.getLongValue("durationMillis"));
+        assertEquals(0, data.getJSONObject("report").getIntValue("total"),
+                "回的是缓存那一轮：现查会看到 1 条账实不符");
     }
 
     private double counter() {

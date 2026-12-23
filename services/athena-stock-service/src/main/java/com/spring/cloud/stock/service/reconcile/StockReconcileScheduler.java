@@ -10,11 +10,14 @@ import org.springframework.context.SmartLifecycle;
 /**
  * 对账定时器：单线程按 {@code interval} 跑一轮。与积分对账、归档任务同一套写法——
  * 不依赖 {@code @EnableScheduling}，单轮异常只记日志，不让一次数据库抖动把任务打死。
+ *
+ * <p>跑一轮的细节在 {@link StockReconcileRunner}：加锁、跑、写缓存、失败留痕都在那边，
+ * 这里只负责「什么时候跑」。</p>
  */
 @Slf4j
 public class StockReconcileScheduler implements SmartLifecycle {
 
-    private final StockReconciler reconciler;
+    private final StockReconcileRunner runner;
 
     private final Duration interval;
 
@@ -28,12 +31,12 @@ public class StockReconcileScheduler implements SmartLifecycle {
 
     private volatile boolean running;
 
-    public StockReconcileScheduler(StockReconciler reconciler, Duration interval) {
+    public StockReconcileScheduler(StockReconcileRunner runner, Duration interval) {
         long millis = interval.toMillis();
         if (millis <= 0) {
             throw new IllegalArgumentException("athena.stock.reconcile.interval 必须大于 0：" + interval);
         }
-        this.reconciler = reconciler;
+        this.runner = runner;
         this.interval = interval;
         this.intervalMillis = millis;
     }
@@ -58,13 +61,9 @@ public class StockReconcileScheduler implements SmartLifecycle {
     }
 
     /**
-     * 跑一轮，异常只记录不抛出；包可见，测试可直接驱动。
+     * 跑一轮并把结论记进缓存；异常在 runner 里就吞掉并留痕了，这里不会抛。包可见，测试可直接驱动。
      */
     void reconcileSafely() {
-        try {
-            reconciler.reconcileOnce();
-        } catch (Exception e) {
-            log.error("库存对账失败（表未建或数据库不可用时会持续出现）：{}", e.getMessage(), e);
-        }
+        runner.runScheduled();
     }
 }
