@@ -34,6 +34,23 @@ mvn -pl :athena-order-service test
 
 Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使用 `-Dmaven.test.skip=true`。
 
+### 同一台机器上并行跑测试的抖动
+
+本机 Docker VM 只有 16.8G，如果同时还有别的仓库在跑 Testcontainers，会出现两类
+「单跑绿、拼批红」，都不是代码问题：
+
+- `GatewayRouteTimeoutIntegrationTest`：`Connection reset` /
+  `HTTP/1.1 header parser received no bytes`。网关起来了，但首个请求被断；
+  整模块复跑就绿。
+- `PointLotQueryIntegrationTest`：`Could not create/start container`，接着是
+  6 分钟的 `Communications link failure`。这个类在 `<clinit>` 里起容器，容器起不来
+  整类 5 条一起废，报错跟代码无关。
+
+判据是「单模块复跑绿」。处理顺序：清 `label=org.testcontainers=true` 的容器与卷 →
+拆批串行 → 被挂的类单独复跑。**清理前先看容器名和创建时间**：别人的
+`testcontainers-ryuk-*`、`postgres:18-alpine` 挂在同一个 label 下，删掉会连带打断
+它们的构建。
+
 ### 回归验证脚本
 
 `scripts/verify.sh` 把「全量构建 + 全部用例 + 面板校验 + 规则校验 + 清单校验」合成一条命令，失败时只打印失败的模块与用例，不刷整份日志。
