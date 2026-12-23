@@ -460,12 +460,21 @@ wait_notification() {
   [ -s "$inbox" ]
 }
 
+# 告警回执与通知链路两段共用同一个 alert 库，都断言绝对行数。清掉上一段留下的行，
+# 让两段既能一起跑、也能单独跑（运维真按单段排查时不会因为别段的残留而红）。
+reset_alert_tables() {
+  mysql_q alert "DELETE FROM alert_notify_retry" >/dev/null
+  mysql_q alert "DELETE FROM alert_ack" >/dev/null
+  mysql_q alert "DELETE FROM alert_event" >/dev/null
+}
+
 drill_alert_receipt() {
   echo
   echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警回执（webhook 落库 → 确认 → 指标归零）"
   mysql_q mysql "CREATE DATABASE IF NOT EXISTS alert"
   mysql_file alert "$ROOT_DIR/docs/sql/reliable-message.sql"
   mysql_file alert "$ROOT_DIR/docs/sql/alert.sql"
+  reset_alert_tables
 
   # 只验回执，不连 Kafka：关掉消费者，否则容器里没有 broker 会一直重连刷日志
   start_service drill-alert athena-alert-service 18085 \
@@ -646,6 +655,7 @@ drill_alert_notify_chain() {
   mysql_q mysql "CREATE DATABASE IF NOT EXISTS alert"
   mysql_file alert "$ROOT_DIR/docs/sql/reliable-message.sql"
   mysql_file alert "$ROOT_DIR/docs/sql/alert.sql"
+  reset_alert_tables
 
   if ! start_notify_stub; then
     bad "桩 webhook 20s 内没起来"
