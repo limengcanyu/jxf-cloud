@@ -93,3 +93,52 @@ DELETE FROM stock_ledger
 - **不压缩、不重写账链。** 归档后的账链只保证「幸存段自洽」，不承诺「从开账起全程可验」。
   这是删旧账的必然代价，写在手册里，不靠代码掩盖。
 - **不自动重算余额。** 与对账一致：不一致时不知道该信谁。
+
+## 8. 已开发记录（2026-12-23）
+
+### 8.1 落地内容
+
+新增：`archive/StockLedgerArchiveProperties.java`、`StockLedgerArchiveMetrics.java`、`StockLedgerArchiver.java`、
+`StockLedgerArchiveScheduler.java`、`StockLedgerArchiveConfiguration.java`、`StockLedgerArchiveEndpoint.java`；
+`deploy/monitoring/prometheus/rules/athena-stock-ledger.yml`（`AthenaStockLedgerArchiveFailed`）。
+
+改动：`application.yml` 加 `athena.stock.ledger-archive`（`enabled` / `retention` / `interval` 三个 env 可覆盖）；
+`deploy/kubernetes/40-business-services.yaml` 给 stock 的 Deployment 加 `ATHENA_STOCK_LEDGER_ARCHIVE_ENABLED=true`
+（与幂等归档同一个位置、同样的理由：不进共享 ConfigMap）；`docs/runbook.md` 补告警小节、端点表与读快照命令；
+`README.md` / `TESTING.md` / `docs/design/README.md` 同步。
+
+### 8.2 与幂等表归档的四处刻意不同
+
+| | `stock_deduct` 归档 | `stock_ledger` 归档 |
+| --- | --- | --- |
+| 删除条件 | `created_at < ?` | `created_at < ?` **且** `id NOT IN (每商品 MAX(id))` |
+| 窗口下限 | 1 天 | 7 天（审计材料，更短的窗口一定是配错） |
+| 默认窗口 | 30 天 | 180 天 |
+| 增长告警 | `AthenaStockDeductTableGrowing` | 没有——每商品至少一行，行数涨是设计内的 |
+
+### 8.3 测试（`StockLedgerArchiveTest`，11 例，真 MySQL 8.4）
+
+核心一条是 `archiveKeepsAllChecksClean`：构造「开账 400 天前 → 两笔扣减 300/200 天前」，
+归档（窗口 180 天）后跑一遍 `StockReconciler`，四个列表必须全空。这一条同时钉住了三件事：
+
+1. 开账行被删后，账链的幸存首行 `prev` 为 null，被 `WHERE prev_balance IS NOT NULL` 跳过，不误报断链；
+2. 末笔（`balance_after=80`）留着，账实仍然一致；
+3. `stock_deduct` 里的两条扣减记录也推到窗口外，否则它们会以「扣减无账」的形态冒出来
+   —— 这是测试自身的构造细节，不是产品语义。
+
+`keepsSoleRowOfQuietCommodity` 单独钉住「只有一行且 500 天前也照样留着」：没有这条，
+删光的商品会被对账报成「从未记账」，而这正是设计第 2 节要防的那个误报。
+
+### 8.4 变异验证
+
+| 变异 | 结果 |
+| --- | --- |
+| 删掉 `NOT IN (SELECT MAX(id) … GROUP BY commodity_code)`（退回一删到底） | 5 条红：`keepsLastRowPerCommodity`、`keepsSoleRowOfQuietCommodity`、`deletesInBatches`、`recordsMetrics`、`archiveKeepsAllChecksClean` |
+| `LIMIT %d` 写成 `LIMIT 1000000`（等于不分批） | `deletesInBatches` 单条红（期望删 4 实得 5） |
+
+### 8.5 一个测试自身的坑
+
+第一版把 `recordsMetrics` 的期望写成「删 2 行」——因为想当然地认为 `product-2` 那唯一一行也在窗口外。
+实际它作为该商品的末笔被保留了，`deleted` 只有 1。这类「末笔恒留」导致的期望偏差在三个用例里同时出现
+（`keepsLastRowPerCommodity` 也把「三行剩一行」写成了「剩两行」），都是照着旧归档的心算习惯写出来的。
+**写期望值时先按「每个商品至少一行」过一遍账，别按时间窗直接算。**

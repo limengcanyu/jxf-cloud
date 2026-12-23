@@ -57,6 +57,17 @@
 - **含义/看哪里**：同上，换 `GET /actuator/stock-deduct-archive`，日志关键字 `库存扣减幂等表归档失败`。
 - **处置**：先修数据库；恢复后 `POST /actuator/stock-deduct-archive` 验证，返回 `deleted` 有值即恢复。
 
+### AthenaStockLedgerArchiveFailed（库存账本归档在失败） <a id="alert-athenastockledgerarchivefailed"></a>
+
+- **含义**：`athena_stock_ledger_archive_total{result="failed"}` 最近一小时在涨，持续 30 分钟。
+  账本只长不缩，对账本身不受影响，但这张表迟早会撑到没法全表扫。
+- **第一眼看**：`GET /actuator/stock-ledger-archive`（需要 `athena.stock.ledger-archive.admin.enabled=true`
+  且 exposure 里带 `stock-ledger-archive`）；日志关键字 `库存账本归档失败`。
+- **常见原因**：表名不存在（新库没跑 `docs/sql/stock.sql`）；数据库不可用；归档被 DBA 锁表挡住。
+- **处置**：先修数据库，再 `POST /actuator/stock-ledger-archive` 验证，`deleted` 有值或 `success=true` 即恢复。
+- **不要做**：不要手工 `TRUNCATE stock_ledger` 或写 SQL 清旧账——每个商品的最后一行是「账实对账」的
+  基准，删光了它就从「账实一致」掉进「从未记账」，对账开始满屏误报。要清就用归档，它天然保住末笔。
+
 ### AthenaStockDeductTableGrowing（库存幂等表行数偏大） <a id="alert-athenastockdeducttablegrowing"></a>
 
 - **第一眼看**：面板「归档任务 → 幂等表行数」；`ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED`。
@@ -301,6 +312,7 @@
 | `GET/POST /actuator/stock-deduct-archive` | `athena.stock.deduct-archive.admin.enabled` | 删除量、失败轮、表行数、下一轮时间 | 手动跑一轮归档 |
 | `GET/POST /actuator/order-request-archive` | `athena.order.request-archive.admin.enabled` | 同上（订单侧） | 手动跑一轮归档 |
 | `GET/POST /actuator/point-conflict-archive` | `athena.point.conflict-archive.admin.enabled` | 删除量、失败轮、明细表行数、下一轮时间 | 手动跑一轮归档 |
+| `GET/POST /actuator/stock-ledger-archive` | `athena.stock.ledger-archive.admin.enabled` | 删除量、失败轮、账本行数、下一轮时间 | 手动跑一轮归档（每个商品恒留末笔） |
 | `GET /actuator/gateway-routes` | bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关（默认**不在** exposure 里，排障时临时加，用完撤掉） | 每条路由生效的响应/连接超时、目标实例数 | 无 |
 | `GET /actuator/health`、`/metrics`、`/prometheus` | 内建 | 健康分量（含路由健康）、指标 | 无 |
 
@@ -317,6 +329,7 @@
 ```bash
 curl -s "http://127.0.0.1:${PORT}/actuator/order-request-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/stock-deduct-archive"
+curl -s "http://127.0.0.1:${PORT}/actuator/stock-ledger-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/point-expiry"
 curl -s "http://127.0.0.1:${PORT}/actuator/point-conflict-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/outbox"

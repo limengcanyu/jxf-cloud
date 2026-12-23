@@ -22,6 +22,11 @@ athena:
       enabled: ${STOCK_RECONCILE_ENABLED:false}
       interval: ${STOCK_RECONCILE_INTERVAL:24h}
       max-mismatch: ${STOCK_RECONCILE_MAX_MISMATCH:20}
+    # 账本归档：删 180 天前的旧账，但每个商品恒留最后一行（对账的账实基准）
+    ledger-archive:
+      enabled: ${ATHENA_STOCK_LEDGER_ARCHIVE_ENABLED:false}
+      retention: ${ATHENA_STOCK_LEDGER_ARCHIVE_RETENTION:180d}
+      interval: ${ATHENA_STOCK_LEDGER_ARCHIVE_INTERVAL:6h}
 
 logging:
   file:

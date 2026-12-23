@@ -199,6 +199,9 @@ spec:
             # 幂等表归档：不写进共享 ConfigMap，只在这个 Deployment 打开
             - name: ATHENA_STOCK_DEDUCT_ARCHIVE_ENABLED
               value: "true"
+            # 账本归档：删 180 天前的旧账，每个商品恒留最后一行
+            - name: ATHENA_STOCK_LEDGER_ARCHIVE_ENABLED
+              value: "true"
           startupProbe:
             httpGet:
               path: /actuator/health/liveness

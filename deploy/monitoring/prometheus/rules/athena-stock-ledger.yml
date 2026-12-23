@@ -1,0 +1,20 @@
+# 库存账本归档告警，指标来自 stock-service 的 StockLedgerArchiveMetrics：
+#   athena_stock_ledger_archive_total{result="deleted|failed"}  （Counter，累计）
+#   athena_stock_ledger_rows                                    （Gauge，每轮归档后采样）
+# 归档默认关闭，只有打开 athena.stock.ledger-archive.enabled=true（k8s 里是
+# ATHENA_STOCK_LEDGER_ARCHIVE_ENABLED）才会出现这组指标。
+#
+# 这里刻意没有「行数偏大」那条：账本按设计每个商品恒留最后一行，商品数涨行数就涨，
+# 拿行数报警只会变成噪音。要看的是「删不删得动」。
+groups:
+  - name: athena-stock-ledger
+    rules:
+      - alert: AthenaStockLedgerArchiveFailed
+        expr: increase(athena_stock_ledger_archive_total{result="failed"}[1h]) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "库存账本归档在失败"
+          description: "最近一小时出现 {{ $value }} 次归档失败；看 athena-stock 日志里的「库存账本归档失败」。表名不存在或数据库不可用时会持续触发，此时账本只长不缩。注意不要手工补账或整表清空——每个商品的最后一行是对账的账实基准"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockledgerarchivefailed"
