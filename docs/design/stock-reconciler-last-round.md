@@ -112,18 +112,19 @@ runbook 的两处处置步骤要跟着改：`AthenaStockReconcileMismatch` 的�
 `StockReconcileRoundsTest`（不起 Spring，8 例）——与订单侧同构：空、读回与递增、满 8 淘汰、
 失败轮只留原因、超长截断、原因为 `null` 写成「没有留下原因」、4 线程各 25 条、`clear()` 后轮次号继续涨。
 
-`StockReconcilerControllerTest`（Mockito，5 例）：
+`StockReconcilerControllerTest`（Mockito + 真的执行器，6 例）：
 1. 不带参数 → 读缓存，`reconciler` 一次都不调；
 2. 缓存空 → 退回现查，`source=LIVE`、`round=null`、`ageMinutes=0`；
 3. `live=true` → 有缓存也现查；
 4. 缓存里是失败轮 → 200、`success=false`、`report=null`、`failureMessage` 原样；
-5. **现查被锁跳过 → 回缓存那一轮并标 `CACHED`**（第 7 节那条，单独一条钉住，别让它退化成 500）。
+5. **现查被锁跳过 → 回缓存那一轮并标 `CACHED`**（第 7 节那条，单独一条钉住，别让它退化成 500）；
+6. 现查被锁跳过且缓存还空 → 503（不能说「一切正常」，也没有可回的轮次）。
 
-`StockReconcilerTest`（既有，真 MySQL，5 例 → 8 例）补 3 例：调度跑成一轮缓存有 1 条 `success=true`；
+`StockReconcilerTest`（既有，不起 Spring，5 例 → 7 例）补 2 例：调度跑成一轮缓存有 1 条 `success=true`；
 跑失败（把表 drop 掉或换一个不存在的库）缓存有 1 条 `success=false` 且 `failureMessage` 非空；被锁跳过不写缓存。
 既有 5 例里凡是用无参构造/旧签名的地方一起改。
 
-`StockReconcilerIntegrationTest`（既有 8 例）：断言形状改成 `data.report.*` 并钉住 `data.source=LIVE`；
+`StockReconcilerIntegrationTest`（既有 8 例 → 9 例）：断言形状改成 `data.report.*` 并钉住 `data.source=LIVE`；
 补 1 例——手工写一条缓存后端点读它、`source=CACHED`。
 
 变异（必须实测）：
@@ -139,3 +140,25 @@ runbook 的两处处置步骤要跟着改：`AthenaStockReconcileMismatch` 的�
 - 不改库存对账的四条 SQL、不加检查项；
 - 不落表、不做多轮对比、不加指标/健康指示器、不预热、不因为缓存为空告警；
 - 不动订单侧（已做完）。
+
+## 12. 开发记录
+
+落地清单：
+
+- 新增 `StockReconcileRound`、`StockReconcileRounds`（`CAPACITY=8`、`MAX_FAILURE_MESSAGE=200`、`record`/`recordFailure`/`latest`/`size`/`snapshot`/`clear`）、`StockReconcileView`（`SOURCE_CACHED`/`SOURCE_LIVE`、`cached(round, now)`/`live(report, durationMillis)`）。
+- 新增 `StockReconcileRunner`：把「加锁 + 跑 + 是否写缓存」收在一处，`runScheduled()`（失败吞掉并记一条失败轮）、`runLive()`（异常原样抛）、`inFlight()`、`RunResult`。
+- `StockReconcileScheduler` 瘦成只管「什么时候跑」，持 `StockReconcileRunner`；`interval<=0` 校验留在它这里。
+- `StockReconcilerController` 改成 `reconciler(Boolean live)`：默认读缓存，缓存空退回现查，`live=true` 现查；现查被锁跳过 → 回缓存标 `CACHED`，缓存也空 → 503。
+- `StockReconcileConfiguration` 多两个 `@Bean`：`StockReconcileRounds`、`StockReconcileRunner`，两者**不受 `enabled` 控制**——锁要在定时器关着时也存在，否则端点与定时器没有共同的串行点。这是与订单侧唯一的结构性差异（订单侧的锁在 scheduler 里，`enabled=false` 时端点现查其实不经过锁）。
+
+与设计的偏差：
+
+- 设计第 10 节原本写控制器 5 例、「锁也空」的情形没单列，落地时拆成 6 例（第 6 条钉 503），`StockReconcilerTest` 原写 5 → 8 例，实际补 2 条够用（成功轮、跳过不写；失败轮那条把既有的 `survivesFailure` 改断言即可）。
+- 端点现查被跳过且缓存为空的语义设计里没写，落地定为 **503 + 「另一轮库存对账正在跑，还没有可读的结论」**：不排队的另一面就是「这时没有答案」，比返回一份空报告诚实。
+
+两个坑：
+
+- **`ReentrantLock` 可重入**：测试里想在「同一线程」构造「另一轮正在跑」是无效的——先 `lock()` 再 `tryLock()` 会直接拿到锁，断言全绿但什么都没测到。必须在另一个线程持锁，用 `CountDownLatch` 等它就位。
+- `checkstyle` 的 `SimplifyBooleanExpression` 会挡住 `if (false && …)` 这种变异手法，改语义时得换成「改变返回内容」而不是「短路条件」。
+
+四条变异实测有效（见 TESTING.md 同名段）。stock 模块 86 → 103 条全绿。
