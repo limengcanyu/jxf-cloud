@@ -67,6 +67,16 @@ athena:
           batch-size: 200
           # 一轮最多 200 * 10 = 2000 行
           max-batches: 10
+    # 告警事件留存：只删 status=RESOLVED 且 received_at 超窗的行，FIRING 永不删
+    retention:
+      enabled: true
+      # 按 received_at 算，下限 30；事件是复盘依据，半年足够
+      days: 180
+      # 不急，一天一次，不和重投（15s）、死信清理（1h）挤在一起
+      interval: 24h
+      batch-size: 500
+      # 一轮最多 500 * 20 = 10000 行
+      max-batches: 20
 
 logging:
   level:

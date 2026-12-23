@@ -60,6 +60,20 @@ public class AlertReceiptMetrics {
         registry.counter("athena.alert.notify.retry.archive.failed").increment();
     }
 
+    /**
+     * @param deleted 本轮清掉的过期告警事件条数
+     */
+    public void eventPurged(int deleted) {
+        registry.counter("athena.alert.event.purged").increment(deleted);
+    }
+
+    /**
+     * 整轮事件留存清理失败（SQL 报错、连不上库）。
+     */
+    public void eventRetentionFailed() {
+        registry.counter("athena.alert.event.retention.failed").increment();
+    }
+
     public void ack() {
         registry.counter("athena.alert.ack").increment();
     }

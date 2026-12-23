@@ -1,6 +1,6 @@
 # 告警事件也要留个期限
 
-> 状态：设计（未开发）。`athena-alert-service` 第十六件，接在[按严重度过滤出站](alert-notify-severity-filter.md)之后。
+> 状态：已开发并测过（第 9 节）。`athena-alert-service` 第十六件，接在[按严重度过滤出站](alert-notify-severity-filter.md)之后。
 
 ## 1. 问题
 
@@ -106,3 +106,18 @@ athena:
 
 变异：删条件去掉 `status='RESOLVED'` → 「`FIRING` 再老也不删」红；孤儿 ack 的 `LEFT JOIN` 条件反了（`IS NOT NULL`）
 → 「有事件的 ack 留着」红。
+
+## 9. 已开发记录
+
+- **改了哪些文件**：新增 `AlertEventRetentionProperties`（`athena.alert.retention`：enabled / days / interval /
+  batch-size / max-batches）、`AlertEventRetentionService`（`preview` 只数、`purgeOnce` 先删事件再删孤儿 ack）、
+  `AlertEventRetentionScheduler`（`SmartLifecycle` + 独立线程 `athena-alert-event-retention`）、
+  `AlertEventRetentionController`（两个端点）、`AlertEventRetentionConfiguration`（手工 `@Bean` 装配）；
+  `AlertReceiptMetrics` 加 `eventPurged(int)` / `eventRetentionFailed()`；`application.yml` 补 `retention` 段。
+- **测试**：真库 7 例 + 单测 4 例，alert-service 269 全绿（单测 177 / IT 92）。
+- **两条变异都被抓住**：删条件去掉 `status='RESOLVED'` → 「`FIRING` 再老也不删」红（`expected: <1> but was: <2>`）；
+  孤儿 ack 的 `LEFT JOIN` 从 `IS NULL` 改成 `IS NOT NULL` → 「孤儿删、有事件的留」红（`expected: <1> but was: <0>`）。
+- **踩到的坑**：撞锁那条用例一开始把 `inFlight` 断言写在 `finally` 释放锁之后，锁已经放掉必然 `false`；
+  断言要放在 `runOnce()` 之后、`release.countDown()` 之前。
+- **没有另开告警规则**：`purged` 是「做了多少事」不是「出事了」，失败也只在下一轮重试，
+  真正的症状会体现在 `athena_alert_pending` 与表体积上；等真出现过「一轮一直失败」再加规则，不预置。
