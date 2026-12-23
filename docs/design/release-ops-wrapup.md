@@ -46,12 +46,13 @@
 
 ## 5. 回归基线（2026-12-22）
 
-- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **769** 条（2026-12-23 第六次复跑：三批 `-pl` 串行——批1 十三个模块 268 一次 SUCCESS；批2 user 11 / stock 42 绿、order 被容器故障挂掉（`Communications link failure` 连坐 `ApplicationContext failure threshold`），单跑 40 绿；批3a point 158 被 `ContainerLaunchException: Container startup failed for image mysql:8.4` 挂掉、单跑 158 绿，批3b alert 250 绿；此前 759、735、731、719、713 也全绿过）（含后续补的键复用用例：订单 1 单测 + 1 IT、库存 1 单测 + 1 IT、积分扣减 1 单测 + 1 HTTP、积分调账 3 单测 + 2 HTTP、积分入账 1 服务层复用 + 1 消费链重放、冲突明细 4 写入 + 6 查询 + 1 HTTP、冲突明细归档 3 真库 + 5 调度 + 3 端点、按 bizKey 精确查 4 查询 + 1 HTTP、冲突写入侧指标 4 单测 + 2 真库、告警出站 webhook 7 单测 + 5 真库、告警恢复通知 2 单测 + 2 真库、通知重投入队 5 单测 + 退避 3 单测 + 一轮 9 单测 + 真库 7、死信清理 4 单测 + 6 真库）。
+- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **771** 条（2026-12-23 第七次复跑：三批 `-pl` 串行一次全绿——批1 十三个模块 268；批2 user 11 / order 40 / stock 42；批3 point 158 + alert 252。第六次跑时 order 与 point 各被一次容器故障（`Communications link failure`、`ContainerLaunchException: Container startup failed for image mysql:8.4`）挂掉、单跑复绿，见第 5 节末尾；此前 769、759、735、731、719、713 也全绿过）（含后续补的键复用用例：订单 1 单测 + 1 IT、库存 1 单测 + 1 IT、积分扣减 1 单测 + 1 HTTP、积分调账 3 单测 + 2 HTTP、积分入账 1 服务层复用 + 1 消费链重放、冲突明细 4 写入 + 6 查询 + 1 HTTP、冲突明细归档 3 真库 + 5 调度 + 3 端点、按 bizKey 精确查 4 查询 + 1 HTTP、冲突写入侧指标 4 单测 + 2 真库、告警出站 webhook 7 单测 + 5 真库、告警恢复通知 2 单测 + 2 真库、通知重投入队 5 单测 + 退避 3 单测 + 一轮 9 单测 + 真库 7、死信清理 4 单测 + 6 真库）。
   并行构建（`-T 1C`）时 `athena-point-service` 的 Kafka IT 会因容器同时启动抢资源而超时
   （`Wait strategy failed`），单跑 47 秒通过——这是环境，不是代码；回归请串行跑。
-- **alert-service**：单测 **165**（发布报告服务 85、指标 15、留存 13、重投一轮 9、回执服务 10、webhook 14、
-  结构体检 6、读口表态 3、订单消费 3、重投退避 3、死信清理调度 4），**IT 85**（发布报告 55 + 回执 8 +
-  恢复通知 7 + 重投 7 + 死信清理 6 + 订单消费 2，均真 MySQL 8.4 / 真 HTTP），合计 **250**。
+- **alert-service**：单测 **167**（发布报告服务 85、指标 15、留存 13、重投一轮 11（含 dead/pending 两个 Gauge）、
+  回执服务 10、webhook 14、结构体检 6、读口表态 3、订单消费 3、重投退避 3、死信清理调度 4），**IT 85**
+  （发布报告 55 + 回执 8 + 恢复通知 7 + 重投 7 + 死信清理 6 + 订单消费 2，均真 MySQL 8.4 / 真 HTTP），
+  合计 **252**。
 - **脚本**：`release.sh --self-check` **516 条 / 五十二种剧本**全绿；`verify.sh --k8s-only` 各段 OK
   （docs 12 处数字、metrics 6 指标/87 查询、release-params 69 函数/225 局部变量、release-reads 16 地址）。
 - Testcontainers 容器每次跑完都清，只清 `label=org.testcontainers=true`，**并且要带 `-v`**：

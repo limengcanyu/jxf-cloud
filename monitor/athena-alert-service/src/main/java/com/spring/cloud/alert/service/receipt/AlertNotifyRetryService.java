@@ -65,6 +65,10 @@ public class AlertNotifyRetryService {
                 .description("待重投的告警通知条数")
                 .strongReference(true)
                 .register(registry);
+        Gauge.builder("athena.alert.notify.retry.dead", this, AlertNotifyRetryService::deadOrNaN)
+                .description("放弃重发的告警通知条数（转死信）")
+                .strongReference(true)
+                .register(registry);
     }
 
     /**
@@ -172,8 +176,19 @@ public class AlertNotifyRetryService {
     }
 
     private double pendingOrNaN() {
+        return countOrNaN(AlertNotifyRetryRecord.PENDING);
+    }
+
+    private double deadOrNaN() {
+        return countOrNaN(AlertNotifyRetryRecord.DEAD);
+    }
+
+    /**
+     * 查库失败给 NaN 而不是 0：0 会被规则读成「没有积压 / 没有死信」，是最危险的误读。
+     */
+    private double countOrNaN(String status) {
         try {
-            return repository.countByStatus().getOrDefault(AlertNotifyRetryRecord.PENDING, 0);
+            return repository.countByStatus().getOrDefault(status, 0);
         } catch (RuntimeException e) {
             return Double.NaN;
         }

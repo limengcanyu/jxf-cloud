@@ -185,6 +185,25 @@ class AlertNotifyRetrySchedulerTest {
         assertEquals(2, service.counts().get(AlertNotifyRetryRecord.DEAD));
     }
 
+    @Test
+    @DisplayName("dead / pending 两个 Gauge 读的就是库里的状态计数")
+    void gaugesReadCounts() {
+        when(repository.countByStatus()).thenReturn(Map.of(AlertNotifyRetryRecord.PENDING, 2,
+                AlertNotifyRetryRecord.DEAD, 3));
+
+        assertEquals(3.0, registry.get("athena.alert.notify.retry.dead").gauge().value());
+        assertEquals(2.0, registry.get("athena.alert.notify.retry.pending").gauge().value());
+    }
+
+    @Test
+    @DisplayName("查库失败给 NaN 不给 0：0 会被规则读成「没有死信」")
+    void gaugesAreNaNWhenQueryFails() {
+        when(repository.countByStatus()).thenThrow(new IllegalStateException("Communications link failure"));
+
+        assertTrue(Double.isNaN(registry.get("athena.alert.notify.retry.dead").gauge().value()));
+        assertTrue(Double.isNaN(registry.get("athena.alert.notify.retry.pending").gauge().value()));
+    }
+
     private double retryCount(String result) {
         io.micrometer.core.instrument.Counter counter = registry.find("athena.alert.notify.retry")
                 .tag("result", result).counter();

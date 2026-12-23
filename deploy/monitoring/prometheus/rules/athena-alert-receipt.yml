@@ -1,9 +1,13 @@
-# 告警回执自身的告警，指标来自 alert-service 的 AlertReceiptMetrics：
+# 告警系统自身的告警：回执来自 AlertReceiptMetrics，重投/死信来自 AlertNotifyRetryService 与死信清理：
 #   athena_alert_pending                          （Gauge，抓取时查库：最新一轮 FIRING 且没人确认的条数）
 #   athena_alert_event_total{status=firing|resolved|skipped|failed}
 #   athena_alert_ack_total
-# 这两条不是在讲业务，是在讲「告警有没有人接、告警系统自己有没有坏」：
-#   有人接了 → 回执表里有 ack；系统坏了 → webhook 写库失败，告警会丢。
+#   athena_alert_notify_retry_pending             （Gauge，抓取时查库：卡在重投队列里的通知条数）
+#   athena_alert_notify_retry_dead                （Gauge，抓取时查库：重投到上限、放弃重发的条数）
+#   athena_alert_notify_retry_archive_failed_total（Counter，死信清理整轮失败）
+# 这几条不是在讲业务，是在讲「告警有没有人接、告警系统自己有没有坏」：
+#   有人接了 → 回执表里有 ack；系统坏了 → webhook 写库失败、通知全卡在重投里、或彻底没送达。
+# 查库失败时两个 Gauge 给 NaN 而不是 0，规则不触发——宁可没数据，也不要把「查不到」读成「没问题」。
 groups:
   - name: athena-alert-receipt
     rules:
@@ -29,3 +33,35 @@ groups:
           summary: "告警回执写库失败，告警正在丢"
           description: "近 10 分钟有 webhook 落库失败。查 alert 库连通性与 alert_event 表结构（docs/sql/alert.sql），看日志关键字「alertmanager webhook」前后的 SQL 异常；Alertmanager 会按 repeat_interval 重投，恢复后不需要补数据"
           runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaalertreceiptwritefailed"
+      # 重投的退避是 10s→20s→40s→80s，5 次之内约 2 分半就转死信；能卡 20 分钟说明对端挂了不止一轮，
+      # 不是抖动。这段时间所有告警只在 alert-service 内部记账，群里一条都收不到。
+      - alert: AthenaAlertNotifyRetryStuck
+        expr: athena_alert_notify_retry_pending > 0
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "有告警通知卡在重投队列 20 分钟还发不出去"
+          description: "{{ $value }} 条通知在重投队列里，对端 webhook 大概率已经挂了。GET /alert/notify/retries?status=pending 看是哪几条、失败原因（last_error）；对端恢复后 POST /alert/notify/retries/run 手动跑一轮，看它们是否清零"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaalertnotifyretrystuck"
+      # 死信不会自己消失（30 天后才被清理），所以不设长 for；5 分钟只是避开「同一轮里先失败后成功」。
+      # 这条意味着「某条告警群里永远收不到」，而它可能正是订单 5xx 那种。
+      - alert: AthenaAlertNotifyDeadLetters
+        expr: athena_alert_notify_retry_dead > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "有告警通知彻底没送达（重投到上限转死信）"
+          description: "{{ $value }} 条通知已放弃重发。GET /alert/notify/retries?status=dead 看是哪几条（fingerprint / alertname / 最后一次失败原因）；对端恢复后 POST /alert/notify/retries/{id}/replay 补发，发成功这条会自己消失；确认不再补发的，等它按 30 天窗口被清掉"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaalertnotifydeadletters"
+      # 清理只删 DEAD，失败不影响发送，但表会一直涨；给 10 分钟自愈窗口。
+      - alert: AthenaAlertNotifyPurgeFailed
+        expr: increase(athena_alert_notify_retry_archive_failed_total[1h]) > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "死信清理在失败，死信表会一直涨"
+          description: "近 1 小时有清理轮次失败。清理只删 status=DEAD，失败不影响发送；看 alert 库连通性与 alert_notify_retry 的表结构（docs/sql/alert.sql），日志关键字「死信清理这一轮失败」；恢复后 POST /alert/notify/retries/purge 手动清一轮"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaalertnotifypurgefailed"

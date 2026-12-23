@@ -1,6 +1,6 @@
 # 通知重投自己也要报警：卡住与死信
 
-> 状态：设计（未开发）。`athena-alert-service` 第十四件，接在[死信清理](alert-notify-retry-archive.md)之后。
+> 状态：已开发并测过（第 7 节）。`athena-alert-service` 第十四件，接在[死信清理](alert-notify-retry-archive.md)之后。
 
 ## 1. 问题
 
@@ -67,3 +67,19 @@
 - `./scripts/verify.sh --k8s-only`：`[runbook]` 告警条数 37→40、每条有 curl 与 `runbook_url`；
   `[alertmanager]` 模板与链接不破。
 - 变异 1 条：把 `deadOrNaN` 的异常分支改成 `return 0` → 「查库失败是 NaN」红。
+
+## 7. 已开发记录
+
+**改动面**：`AlertNotifyRetryService` 构造函数多注册一个
+`athena.alert.notify.retry.dead` Gauge，与 `pending` 共用 `countOrNaN(status)`（同一个 `countByStatus()`，
+异常给 `NaN`）；`deploy/monitoring/prometheus/rules/athena-alert-receipt.yml` 补三条规则与文件头指标清单；
+`docs/runbook.md` 第 10 节补三节（各带锚点、`curl` 与「要不要停机」）。
+
+**测试**：alert-service 250 → **252**（单测 165 → 167，IT 不变）。两条单测钉：
+`dead`/`pending` Gauge 读的就是 `countByStatus()` 的值；查库抛异常时两个都是 `NaN`。
+
+**变异**（1 条，被抓住）：把 `countOrNaN` 的异常分支 `return Double.NaN` 改成 `return 0` →
+「查库失败给 NaN」红。
+
+**脚本**：`verify.sh --k8s-only` 全 OK——`[docs]` 告警 40 条 / curl 33 条、
+`[runbook]` 三条新小节锚点齐、`[alertmanager]` 链接可跳、`[prometheus]` 规则结构可解析。

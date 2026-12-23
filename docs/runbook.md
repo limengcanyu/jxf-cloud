@@ -549,6 +549,55 @@ curl -s "$BASE/alert/events?since=2026-12-12T00:00:00Z&limit=100" | python3 -m j
 - **常被忽略的一点**：这条告警本身也要靠回执表记账，如果库一直连不上，它也不会出现在待确认列表里，
   所以它配的是 `critical`，走第 8 节里等得最短的那条子路由。
 
+### AthenaAlertNotifyRetryStuck（有告警通知卡在重投队列 20 分钟还发不出去） <a id="alert-athenaalertnotifyretrystuck"></a>
+
+- **含义**：`athena_alert_notify_retry_pending > 0` 持续 20 分钟。webhook 发不出去的通知会入队按
+  10s→20s→40s→80s 重投，5 次之内要么发成功（行删掉）、要么转死信；能卡 20 分钟说明对端挂了不止一轮。
+  **这段时间群里一条告警都收不到**，别把「安静」当成「没问题」。
+- **第一眼看**：`GET /alert/notify/retries?status=pending`（每条带 `last_error`，能直接看出对端是 404 还是连不上）；
+  `GET /alert/notify/retries/summary` 的 `pending`/`dead`/`nextRunAt`/`inFlight`；
+  对端 webhook 自己的健康页或网关 5xx。
+- **常见原因**：告警接收服务（webhook 对端）挂了或换了地址；`athena.alert.notify.webhook.url` 配错；
+  网络策略挡了 alert-service 的出向请求；`secret` 对不上导致对端一直回 401/403。
+- **处置**：先修对端或配置；恢复后 `POST /alert/notify/retries/run` 手动跑一轮，`pending` 清零即恢复。
+  **不要**手工 `UPDATE status='DEAD'` 让告警「消失」——那就是把没送达的通知扔掉。
+- **要不要停机**：不停机。这是告警链路的问题，业务照常；但如果一直不修，下一次真故障你收不到通知。
+
+```
+curl -s 'http://127.0.0.1:8085/alert/notify/retries?status=pending'
+```
+
+### AthenaAlertNotifyDeadLetters（有告警通知彻底没送达） <a id="alert-athenaalertnotifydeadletters"></a>
+
+- **含义**：`athena_alert_notify_retry_dead > 0`。这些通知重投到上限（默认 5 次）仍未送达，
+  已经放弃重发——**某条告警群里永远收不到**，而它可能正是「订单服务 5xx」那种。
+- **第一眼看**：`GET /alert/notify/retries?status=dead`，看 `fingerprint`、`alertname`、`kind`（firing/resolved）、
+  `attempts` 与 `last_error`；再回 `alert_event` 里查同一 `fingerprint` 当时到底是什么故障。
+- **常见原因**：对端挂了超过 5 次退避的总时长（约 2 分半）；对端一直 5xx 或一直回 4xx（配置错）；
+  webhook 地址被改但没重启 alert-service。
+- **处置**：对端恢复后 `POST /alert/notify/retries/{id}/replay` 逐条补发（`id` 从列表里拿），
+  发成功后行会删掉、这条告警随之消失。确认已经过时不想补发的，不用管——它会在 30 天后按保留窗口被清掉。
+- **要不要停机**：不停机。但**必须补**：这条死信对应的故障当时没人知道，补发是让值班知道「曾经响过」。
+
+```
+curl -s -X POST 'http://127.0.0.1:8085/alert/notify/retries/12/replay' -H 'Content-Type: application/json'
+```
+
+### AthenaAlertNotifyPurgeFailed（死信清理在失败） <a id="alert-athenaalertnotifypurgefailed"></a>
+
+- **含义**：近 1 小时 `athena_alert_notify_retry_archive_failed_total` 有增长，即死信清理整轮失败。
+  清理只删 `status='DEAD'` 且超过保留窗口（默认 30 天）的行，**不影响发送**，失败只是表会一直涨。
+- **第一眼看**：alert-service 日志关键字「死信清理这一轮失败」（带堆栈）；alert 库连通性；
+  `alert_notify_retry` 是否还在、结构是否与 `docs/sql/alert.sql` 一致。
+- **常见原因**：数据库连不上或只读；表被改名/删掉；`DELETE ... ORDER BY id LIMIT` 被某个只读账号挡住。
+- **处置**：修连通性/权限后 `POST /alert/notify/retries/purge` 手动跑一轮，看 `deleted` 与
+  `GET /alert/notify/retries/summary` 的 `lastPurged`。
+- **要不要停机**：不停机。`PENDING` 永远不会被清理，发送链路不受这条影响。
+
+```
+curl -s -X POST 'http://127.0.0.1:8085/alert/notify/retries/purge' -H 'Content-Type: application/json'
+```
+
 ## 11. 最近一次发布：冒烟过没过、有没有人回滚，监控侧也要知道
 
 `release.sh` 冒烟结束后把报告推到 alert-service，落进 `release_record` 表（`docs/sql/alert.sql`），
