@@ -6,7 +6,8 @@ CREATE TABLE IF NOT EXISTS order_tbl
     user_id        VARCHAR(64)    NOT NULL COMMENT '下单用户',
     commodity_code VARCHAR(64)    NOT NULL COMMENT '商品/积分代码',
     count          INT            NOT NULL COMMENT '数量',
-    money          DECIMAL(10, 2) NOT NULL COMMENT '金额，单价 5 元'
+    money          DECIMAL(10, 2) NOT NULL COMMENT '金额，单价 5 元',
+    kind           VARCHAR(16)    NULL COMMENT 'STOCK 扣库存 / POINT 走积分；NULL 是加列前的历史单'
 ) COMMENT '订单表';
 
 CREATE TABLE IF NOT EXISTS order_request

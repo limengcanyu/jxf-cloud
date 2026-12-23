@@ -53,6 +53,16 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
 
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
+    /**
+     * 这笔单走库存扣减。
+     */
+    private static final String KIND_STOCK = "STOCK";
+
+    /**
+     * 这笔单走积分入账，不扣库存——对账不能把它当成「有单没扣」。
+     */
+    private static final String KIND_POINT = "POINT";
+
     @Autowired
     private StockFeignClient stockFeignClient;
 
@@ -101,7 +111,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         }
 
         Order order = new Order().setUserId(userId).setCommodityCode(commodityCode).setCount(count)
-                .setMoney(UNIT_PRICE.multiply(new BigDecimal(count)));
+                .setMoney(UNIT_PRICE.multiply(new BigDecimal(count))).setKind(KIND_STOCK);
         orderMapper.insert(order);
         requireSuccess(stockFeignClient.deduct(
                 new StockDeductCommand(orderDeductNo(order), commodityCode, count)), true);
@@ -120,7 +130,8 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
     @Override
     public Result placePoint(String userId, String pointCode, Integer count) {
         BigDecimal orderMoney = new BigDecimal(count).multiply(UNIT_PRICE);
-        Order order = new Order().setUserId(userId).setCommodityCode(pointCode).setCount(count).setMoney(orderMoney);
+        Order order = new Order().setUserId(userId).setCommodityCode(pointCode).setCount(count)
+                .setMoney(orderMoney).setKind(KIND_POINT);
         orderMapper.insert(order);
         Result result = requireSuccess(pointFeignClient.increase(pointCode, count), false);
         publishOrderCreated(order);

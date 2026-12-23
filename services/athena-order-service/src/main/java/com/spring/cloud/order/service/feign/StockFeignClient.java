@@ -2,6 +2,7 @@ package com.spring.cloud.order.service.feign;
 
 import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.order.service.feign.dto.StockDeductCommand;
+import com.spring.cloud.order.service.feign.dto.StockDeductQueryCommand;
 import org.springframework.cloud.openfeign.FeignClient;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -18,5 +19,13 @@ public interface StockFeignClient {
 
     @PostMapping("stock/deduct")
     Result deduct(@RequestBody StockDeductCommand command);
+
+    /**
+     * 批量查「这些号到底扣了没有、扣了多少、记账了没有」（只读，履约对账用）。
+     *
+     * <p>降级时返回 503/504，对账侧据此判「这一轮没结论」——绝不能当成「都没有扣」。</p>
+     */
+    @PostMapping("stock/deduct/query")
+    Result queryDeducts(@RequestBody StockDeductQueryCommand command);
 
 }

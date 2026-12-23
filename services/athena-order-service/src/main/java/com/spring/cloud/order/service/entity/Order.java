@@ -35,5 +35,13 @@ public class Order implements Serializable {
 
     private BigDecimal money;
 
+    /**
+     * 这笔单走的是哪条腿：{@code STOCK} 扣库存、{@code POINT} 走积分。
+     *
+     * <p>加列之前的历史单是 {@code null}——订单侧履约对账不判定这种单，只报个数
+     * （商品码与积分码都是普通字符串，从数据反推不出来，见 order-fulfillment-reconcile.md 第 3 节）。</p>
+     */
+    private String kind;
+
 
 }

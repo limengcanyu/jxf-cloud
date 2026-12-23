@@ -1,0 +1,27 @@
+# 订单履约对账告警，指标来自 order-service 的 OrderReconciler：
+#   athena.order.reconcile.mismatch{check}  （Counter，累计；check=missing-deduct|count-mismatch|not-ledgered）
+#   athena.order.reconcile.last.mismatch    （Gauge，最近一轮）
+#   athena.order.reconcile.failed           （Counter，失败轮数）
+# 阈值只能是 0：订单落了没扣就是超卖风险，没有「轻微」这一说。
+# 注意 failed 走单条告警，因为失败轮不产出不一致数——查不动的时候 last.mismatch 是 0，不响。
+groups:
+  - name: athena-order-reconcile
+    rules:
+      - alert: AthenaOrderFulfillmentMismatch
+        expr: athena_order_reconcile_last_mismatch > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "订单履约与库存扣减不一致"
+          description: "最近一轮对账发现 {{ $value }} 条不一致；查 order-service 日志中的 orderId/deductNo，或用 GET /order/reconciler 看明细，人工确认后再处理，不要自动补扣"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaorderfulfillmentmismatch"
+      - alert: AthenaOrderReconcileFailed
+        expr: increase(athena_order_reconcile_failed_total[1h]) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "订单履约对账连续失败"
+          description: "1 小时内对账失败 {{ $value }} 轮，通常是库存服务不可用或熔断打开；此时对账没有结论（不是「一切正常」），先查 stock-service 可用性"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenaorderreconcilefailed"
