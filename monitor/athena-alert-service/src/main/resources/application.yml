@@ -42,6 +42,9 @@ athena:
         # url: https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
         timeout: 3s
         # secret: 配了就在头上带 X-Athena-Signature: sha256=<hex(HMAC-SHA256(body))>
+        # 推群的最小严重度：none（默认全推）/ warning / critical。只影响推群，落库不筛；
+        # resolved 与 severity 缺失永远推。写错启动即失败
+        min-severity: none
       # 首发失败入队按退避重发；关掉就退回「失败只记账」，不再重投
       retry:
         enabled: true

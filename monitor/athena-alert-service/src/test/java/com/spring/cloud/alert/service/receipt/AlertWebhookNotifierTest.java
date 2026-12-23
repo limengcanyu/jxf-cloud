@@ -335,6 +335,77 @@ class AlertWebhookNotifierTest {
         return HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
     }
 
+    @Test
+    @DisplayName("min-severity=none：warning 照推，默认行为不变")
+    void pushesWarningByDefault() throws IOException {
+        startServer(200, 0);
+
+        notifier(configSeverity(url(), "none")).fire(event("warning"));
+
+        assertEquals(1, hits.get());
+        assertEquals(1.0, count("firing", "sent"));
+    }
+
+    @Test
+    @DisplayName("min-severity=critical：warning 的 firing 不推、记 skipped、不入重投队列")
+    void suppressesWarningWhenMinCritical() throws IOException {
+        startServer(200, 0);
+
+        notifier(configSeverity(url(), "critical")).fire(event("warning"));
+
+        assertEquals(0, hits.get(), "一条请求都不该发");
+        assertEquals(1.0, count("firing", "skipped"));
+        assertEquals(0.0, count("firing", "sent"));
+        assertEquals(0.0, retryCount("queued"), "主动不发不是发送失败，不能攒进重投队列");
+    }
+
+    @Test
+    @DisplayName("min-severity=critical：critical 照推")
+    void pushesCriticalWhenMinCritical() throws IOException {
+        startServer(200, 0);
+
+        notifier(configSeverity(url(), "critical")).fire(event("critical"));
+
+        assertEquals(1, hits.get());
+        assertEquals(1.0, count("firing", "sent"));
+    }
+
+    @Test
+    @DisplayName("min-severity=critical：resolved 永远推（恢复不通知会让人以为还在响）")
+    void alwaysPushesResolved() throws IOException {
+        startServer(200, 0);
+
+        notifier(configSeverity(url(), "critical")).fire(resolvedEvent("warning"));
+
+        assertEquals(1, hits.get());
+        assertEquals(1.0, count("resolved", "sent"));
+    }
+
+    @Test
+    @DisplayName("min-severity=critical：severity 缺失也推（不知道多严重就当严重）")
+    void pushesWhenSeverityMissing() throws IOException {
+        startServer(200, 0);
+
+        notifier(configSeverity(url(), "critical")).fire(event(null));
+
+        assertEquals(1, hits.get());
+        assertEquals(1.0, count("firing", "sent"));
+    }
+
+    @Test
+    @DisplayName("min-severity 写错：构造期就失败，别静默当成 none")
+    void rejectsUnknownMinSeverity() {
+        AlertNotifyProperties.Webhook config = configSeverity("http://127.0.0.1:1/hook", "high");
+
+        assertThrows(IllegalStateException.class, () -> notifier(config));
+    }
+
+    private AlertNotifyProperties.Webhook configSeverity(String url, String minSeverity) {
+        AlertNotifyProperties.Webhook config = config(url, null);
+        config.setMinSeverity(minSeverity);
+        return config;
+    }
+
     private static AlertEventWrite resolvedEvent() {
         return new AlertEventWrite("fp-1", "AthenaX", "critical", "order-service", "RESOLVED",
                 "5xx 超过 1%", "https://example.com/runbook.md#alert-athenax", "{}",
@@ -343,8 +414,19 @@ class AlertWebhookNotifierTest {
     }
 
     private static AlertEventWrite event() {
-        return new AlertEventWrite("fp-1", "AthenaX", "critical", "order-service", "FIRING",
+        return event("critical");
+    }
+
+    private static AlertEventWrite event(String severity) {
+        return new AlertEventWrite("fp-1", "AthenaX", severity, "order-service", "FIRING",
                 "5xx 超过 1%", "https://example.com/runbook.md#alert-athenax", "{}",
                 Instant.parse("2026-12-13T08:00:00Z"), null, Instant.parse("2026-12-13T08:00:05Z"));
+    }
+
+    private static AlertEventWrite resolvedEvent(String severity) {
+        return new AlertEventWrite("fp-1", "AthenaX", severity, "order-service", "RESOLVED",
+                "5xx 超过 1%", "https://example.com/runbook.md#alert-athenax", "{}",
+                Instant.parse("2026-12-13T08:00:00Z"), Instant.parse("2026-12-13T08:30:00Z"),
+                Instant.parse("2026-12-13T08:30:05Z"));
     }
 }

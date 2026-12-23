@@ -44,6 +44,14 @@ public class AlertNotifyProperties {
          * HMAC-SHA256 密钥。配了就在头上带 {@code X-Athena-Signature: sha256=<hex>}，空白当没配。
          */
         private String secret;
+
+        /**
+         * 推群的最小严重度：{@code none}（默认，全推）/ {@code warning} / {@code critical}。
+         *
+         * <p>只影响推群，不影响落库；{@code resolved} 与「severity 缺失」永远推——
+         * 恢复不通知会让人以为还在响，不知道多严重就当严重处理。写错启动即失败。</p>
+         */
+        private String minSeverity = "none";
     }
 
     /**

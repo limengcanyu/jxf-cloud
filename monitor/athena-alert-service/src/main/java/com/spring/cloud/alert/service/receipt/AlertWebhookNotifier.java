@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -33,6 +34,15 @@ public class AlertWebhookNotifier {
 
     private static final String SIGNATURE_HEADER = "X-Athena-Signature";
 
+    /**
+     * 严重度等级。只认这三个词，未知一律当「不知道多严重」放行。
+     */
+    private static final Map<String, Integer> SEVERITY_RANK = Map.of("critical", 3, "warning", 2, "info", 1);
+
+    private static final String MIN_NONE = "none";
+
+    private static final String KIND_RESOLVED = "resolved";
+
     private final AlertNotifyProperties.Webhook config;
 
     private final AlertNotifyProperties.Retry retry;
@@ -46,6 +56,11 @@ public class AlertWebhookNotifier {
     private final HttpClient client;
 
     private final String secret;
+
+    /**
+     * 推群的最小严重度等级；0 表示不过滤。
+     */
+    private final int minSeverityRank;
 
     /**
      * 配置校验放在构造期：{@code enabled=true} 却漏了 URL，应该在启动时炸，而不是等第一条告警来了才发现推不出去。
@@ -63,6 +78,7 @@ public class AlertWebhookNotifier {
             throw new IllegalStateException("athena.alert.notify.webhook.timeout 必须为正：" + timeout);
         }
         validateRetry(timeout);
+        this.minSeverityRank = minSeverityRank(config.getMinSeverity());
         if (config.isEnabled()) {
             String url = trimToNull(config.getUrl());
             if (url == null) {
@@ -114,6 +130,13 @@ public class AlertWebhookNotifier {
         String kind = kind(event.status());
         if (!config.isEnabled()) {
             metrics.notify(AlertNotifyRetryService.CHANNEL, kind, "skipped");
+            return;
+        }
+        if (belowMinSeverity(event, kind)) {
+            metrics.notify(AlertNotifyRetryService.CHANNEL, kind, "skipped");
+            // 只影响推群，告警本身已经落库；不打这条日志，值班会问「为什么这条没进群」。
+            log.info("告警未达推群门槛，只落库：alertname={}, severity={}, min-severity={}",
+                    event.alertName(), event.severity(), config.getMinSeverity());
             return;
         }
         String body;
@@ -207,6 +230,44 @@ public class AlertWebhookNotifier {
     /**
      * 指标上的 {@code kind}：响了 / 好了。由状态推导，不给调用方多一个必传参数。
      */
+    /**
+     * 该不该因为严重度不够而不推。
+     *
+     * <p>三条例外比等级比较更重要：{@code resolved} 永远推（恢复不通知会让人以为还在响）、
+     * {@code severity} 缺失或不在已知词里也推（不知道多严重就当严重）。</p>
+     */
+    private boolean belowMinSeverity(AlertEventWrite event, String kind) {
+        if (minSeverityRank <= 0 || KIND_RESOLVED.equals(kind)) {
+            return false;
+        }
+        Integer actual = SEVERITY_RANK.get(lower(event.severity()));
+        return actual != null && actual < minSeverityRank;
+    }
+
+    /**
+     * {@code none} 或空 → 0（不过滤）；只认 {@code none/warning/critical}，其他一律启动失败。
+     */
+    private static int minSeverityRank(String minSeverity) {
+        String value = lower(minSeverity);
+        if (value == null || value.isEmpty() || MIN_NONE.equals(value)) {
+            return 0;
+        }
+        Integer rank = SEVERITY_RANK.get(value);
+        // info 不是合法配置值：降噪配到「只推 info 以上」等于没配，直说配错。
+        if (rank == null || rank < 2) {
+            throw new IllegalStateException("athena.alert.notify.webhook.min-severity 只支持 none/warning/critical："
+                    + minSeverity);
+        }
+        return rank;
+    }
+
+    /**
+     * 空值统一成空串：{@code Map.of} 不接受 null 键的查询，少一处 NPE 就少一处「缺 severity 时整条通知炸掉」。
+     */
+    private static String lower(String value) {
+        return value == null ? "" : value.trim().toLowerCase(Locale.ROOT);
+    }
+
     private static String kind(String status) {
         return "RESOLVED".equals(status) ? "resolved" : "firing";
     }
