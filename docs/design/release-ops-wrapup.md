@@ -46,11 +46,12 @@
 
 ## 5. 回归基线（2026-12-22）
 
-- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **731** 条（2026-12-23 第三次干净复跑：24 模块 SUCCESS、731 条全绿；再上一轮 719、713）（含后续补的键复用用例：订单 1 单测 + 1 IT、库存 1 单测 + 1 IT、积分扣减 1 单测 + 1 HTTP、积分调账 3 单测 + 2 HTTP、积分入账 1 服务层复用 + 1 消费链重放、冲突明细 4 写入 + 6 查询 + 1 HTTP、冲突明细归档 3 真库 + 5 调度 + 3 端点、按 bizKey 精确查 4 查询 + 1 HTTP、冲突写入侧指标 4 单测 + 2 真库、告警出站 webhook 7 单测 + 5 真库）。
+- **全仓**：24 个模块串行 `mvn -o -DskipITs -fae test` 全绿，15 个模块有用例，合计 **735** 条（2026-12-23 第四次复跑：分两批 `-pl` 串行跑完 24 个模块全绿——前 13 个模块一次 SUCCESS，后 5 个服务单批 user 11 / order 40 / stock 42，收官 point 158 + alert 216；此前 731、719、713 的整仓单次跑也全绿过）（含后续补的键复用用例：订单 1 单测 + 1 IT、库存 1 单测 + 1 IT、积分扣减 1 单测 + 1 HTTP、积分调账 3 单测 + 2 HTTP、积分入账 1 服务层复用 + 1 消费链重放、冲突明细 4 写入 + 6 查询 + 1 HTTP、冲突明细归档 3 真库 + 5 调度 + 3 端点、按 bizKey 精确查 4 查询 + 1 HTTP、冲突写入侧指标 4 单测 + 2 真库、告警出站 webhook 7 单测 + 5 真库、告警恢复通知 2 单测 + 2 真库）。
   并行构建（`-T 1C`）时 `athena-point-service` 的 Kafka IT 会因容器同时启动抢资源而超时
   （`Wait strategy failed`），单跑 47 秒通过——这是环境，不是代码；回归请串行跑。
-- **alert-service**：单测 **122**（指标 15、服务 85、留存 13、结构体检 6、读口表态 3），
-  `ReleaseReportIntegrationTest` **IT 55**（真 MySQL 8.4 + 真 HTTP）。
+- **alert-service**：单测 **144**（发布报告服务 85、指标 15、留存 13、回执服务 10、webhook 9、
+  结构体检 6、读口表态 3、订单消费 3），**IT 72**（发布报告 55 + 回执 8 + 恢复通知 7 + 订单消费 2，
+  均真 MySQL 8.4 / 真 HTTP），合计 **216**。
 - **脚本**：`release.sh --self-check` **516 条 / 五十二种剧本**全绿；`verify.sh --k8s-only` 各段 OK
   （docs 12 处数字、metrics 6 指标/87 查询、release-params 69 函数/225 局部变量、release-reads 16 地址）。
 - Testcontainers 容器每次跑完都清，只清 `label=org.testcontainers=true`，**并且要带 `-v`**：
@@ -68,6 +69,14 @@
   同时进行的另一仓回归互相清容器，`athena-alert-service` 的 IT 跑了 739 秒才因连不上报 25 个错误，
   单独跑只要 60 秒且全绿。判据是「失败点集中在数据库连接、且同时段有另一个构建在执行」——
   等对方跑完重跑即可，不要改代码。
+  2026-12-23 又连撞四次，四种表现都指向同一个原因，记下来备查：
+  ① 容器被删 `Container is removed`（point-service 批次表、积分消费两条 IT）；
+  ② MySQL 连不上 `Communications link failure` / `Failed to obtain JDBC Connection`
+  （idempotent 四个用例期望 200 得 503、order 幂等 IT 七连坐）；
+  ③ Kafka IT `创建测试 topic 失败 … TimeoutException`（reliable-message-kafka）；
+  ④ 上下文起不来 `ApplicationContext failure threshold` 导致整模块 55 个错误（alert-service）。
+  四次挂的模块各不相同、逐个单跑全绿，就是被别的会话 `docker rm -f …org.testcontainers=true` 连坐。
+  想拿到一次整仓数字，就把 `-pl` 拆成两批串行跑，缩短单次暴露窗口。
 
 
 ## 6. 下一步

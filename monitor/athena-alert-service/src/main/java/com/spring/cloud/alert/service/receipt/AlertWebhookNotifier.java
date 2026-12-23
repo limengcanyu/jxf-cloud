@@ -69,8 +69,9 @@ public class AlertWebhookNotifier {
      * 推一条新响的告警。开关关着、或调用方判定不该发时，记 {@code skipped} 直接返回。
      */
     void fire(AlertEventWrite event) {
+        String kind = kind(event.status());
         if (!config.isEnabled()) {
-            metrics.notify(CHANNEL, "skipped");
+            metrics.notify(CHANNEL, kind, "skipped");
             return;
         }
         String body = toJson(event);
@@ -85,18 +86,18 @@ public class AlertWebhookNotifier {
             HttpResponse<String> response = client.send(builder.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() / 100 == 2) {
-                metrics.notify(CHANNEL, "sent");
+                metrics.notify(CHANNEL, kind, "sent");
             } else {
-                metrics.notify(CHANNEL, "failed");
+                metrics.notify(CHANNEL, kind, "failed");
                 log.warn("告警 webhook 返回 {}：fingerprint={}, alertname={}, body={}",
                         response.statusCode(), event.fingerprint(), event.alertName(), truncate(response.body()));
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            metrics.notify(CHANNEL, "failed");
+            metrics.notify(CHANNEL, kind, "failed");
             log.warn("告警 webhook 被中断：fingerprint={}, alertname={}", event.fingerprint(), event.alertName());
         } catch (Exception e) {
-            metrics.notify(CHANNEL, "failed");
+            metrics.notify(CHANNEL, kind, "failed");
             log.warn("告警 webhook 发送失败：fingerprint={}, alertname={}，原因：{}",
                     event.fingerprint(), event.alertName(), e.toString());
         }
@@ -115,12 +116,20 @@ public class AlertWebhookNotifier {
         payload.put("summary", event.summary());
         payload.put("runbookUrl", event.runbookUrl());
         payload.put("startsAt", event.startsAt() == null ? null : event.startsAt().toString());
+        payload.put("endsAt", event.endsAt() == null ? null : event.endsAt().toString());
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException e) {
             // 字段全是字符串与 null，正常走不到这里；真到了就让 fire 的 catch 记 failed。
             throw new IllegalStateException("告警 webhook 报文序列化失败", e);
         }
+    }
+
+    /**
+     * 指标上的 {@code kind}：响了 / 好了。由状态推导，不给调用方多一个必传参数。
+     */
+    private static String kind(String status) {
+        return "RESOLVED".equals(status) ? "resolved" : "firing";
     }
 
     private String sign(String body) {

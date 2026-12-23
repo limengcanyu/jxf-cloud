@@ -68,14 +68,16 @@ public class AlertReceiptRepository {
     }
 
     /**
-     * 这一轮（同 fingerprint + starts_at）是否已经在库里。用来区分「首次响」与「Alertmanager 重投」：
-     * 只有首次响才往外推通知。
+     * 这一轮（同 fingerprint + starts_at）此前的状态：{@code null} 表示还没入过库。
+     * 通知要不要发，取决于「这次是什么」与「之前是什么」的转换，所以读的是状态而不是存在性。
+     *
+     * <p>必须在 {@code upsertEvent} <b>之前</b>调用，否则读到的已经是本次写进去的值。</p>
      */
-    public boolean exists(String fingerprint, Instant startsAt) {
-        List<Integer> hit = jdbcTemplate.queryForList(
-                "SELECT 1 FROM alert_event WHERE fingerprint = ? AND starts_at = ? LIMIT 1",
-                Integer.class, fingerprint, timestamp(startsAt));
-        return !hit.isEmpty();
+    public Optional<String> findStatus(String fingerprint, Instant startsAt) {
+        List<String> hit = jdbcTemplate.queryForList(
+                "SELECT status FROM alert_event WHERE fingerprint = ? AND starts_at = ? LIMIT 1",
+                String.class, fingerprint, timestamp(startsAt));
+        return hit.stream().findFirst();
     }
 
     public void upsertAck(String fingerprint, String alertName, String by, String note,

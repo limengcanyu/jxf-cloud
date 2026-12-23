@@ -52,3 +52,29 @@
 2. `AlertNotifyIntegrationTest` 补三条：`FIRING` → `RESOLVED` 推一条（`kind=resolved`）；再投一次不推；
    库里没有该轮 `FIRING` 时直接来的 `RESOLVED` 不推。
 3. 现有 5 条断言同步加 `kind` 标签（它们的通知都是 `firing`）。
+
+## 8. 已开发并测过
+
+改动面：
+
+- `AlertReceiptRepository#exists` 换成 `findStatus(fingerprint, startsAt)`（`Optional<String>`）：
+  通知判定读的是「此前状态」，存在性只是它的派生物，一条 SQL 就够，不并排两条；
+- `AlertReceiptService` 加 `shouldNotify(previous, current)`，在 `upsert` **之前**读旧状态；
+  不推的那条记 `metrics.notify("webhook", kind(status), "skipped")`；
+- `AlertWebhookNotifier` 报文补 `endsAt`，指标加 `kind`（由 `status` 推导，不给调用方多加参数）；
+- `AlertReceiptMetrics#notify` 签名从 `(channel, result)` 变 `(channel, kind, result)`。
+
+测试（alert-service 212 → 216）：
+
+| 用例 | 钉住什么 |
+| --- | --- |
+| `AlertWebhookNotifierTest`（7 → 9） | 恢复报文 `status=RESOLVED` 且 `endsAt` 是给的时间；`kind=resolved` 的 `sent` 为 1、`kind=firing` 的 `sent` 仍为 0（不串类）；响了那条报文的 `endsAt` 是 JSON `null` 而不是字符串 `"null"` |
+| `AlertNotifyIntegrationTest`（5 → 7） | 真库：`FIRING` → `RESOLVED` 推第二条且 `kind=resolved`；恢复报文重投不再推（`resolved/sent=1`、`resolved/skipped=1`）；「没见过它响就来的恢复」不推且记 `resolved/skipped` |
+| 原有 5 条 | 断言全部补 `kind`（它们的通知都是 `firing`）；「恢复不发」那条改名成「没见过它响就来的恢复：不推」，语义更准 |
+
+两条变异都被抓住：① 恢复分支恒 `true` → 「没见过它响就来的恢复」红（期望 0 实得 1）；
+② 恢复分支恒 `false` → 「响了之后恢复」红（期望 2 实得 1）。还原后模块 216 条全绿。
+
+一个顺序上的坑：`findStatus` 必须在 `upsertEvent` **之前**调。第一版写在 `upsert` 之后，
+读到的是刚写进去的 `RESOLVED`，于是「响了→好了」永远被判成「已经好了」，恢复通知一条都发不出去。
+`notifiesOnResolveTransition` 这条真库用例就是专门钉这个顺序的。

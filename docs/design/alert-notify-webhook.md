@@ -22,7 +22,7 @@
 | --- | --- |
 | 触发时机 | 只在**新事件**（同 `fingerprint` + `starts_at` 第一次进库）且状态为 `FIRING` 时发 |
 | 重投 | Alertmanager 重投同一批 webhook 不再发——靠唯一键收敛，`upsertEvent` 前先查一次存在性 |
-| 恢复 | `RESOLVED` 不发（第一版只做「响了通知」，恢复通知留到下一件） |
+| 恢复 | 第一版不发；[恢复通知](alert-notify-resolved.md) 已补上（只在 `FIRING`→`RESOLVED` 转换时推） |
 | 发送失败 | 只打 `WARN` + 计数，**仍然返回 200 给 Alertmanager**：告警已经落库，出站失败不该触发重投雪崩 |
 | 超时 | 每请求独立超时（默认 3s），HTTP 客户端复用同一个 `HttpClient` |
 | 签名 | 配了 `secret` 就在头里带 `X-Athena-Signature: sha256=<hex(HMAC-SHA256(body))>`；没配就不带 |
@@ -36,7 +36,7 @@
 | `timeout` | `3s` | 必须为正；含连接与读取 |
 | `secret` | 空 | HMAC 密钥；空白当没配 |
 
-指标：`athena.alert.notify{channel=webhook,result=sent|failed|skipped}`。
+指标：`athena.alert.notify{channel=webhook,result=sent|failed|skipped}`（恢复通知那一件之后又加了 `kind=firing|resolved`）。
 
 - `sent`：HTTP 2xx；
 - `failed`：超时、连接失败、非 2xx；
@@ -58,7 +58,7 @@
 
 ## 5. 不做
 
-- 不做恢复通知、不做重试队列（失败就丢一次，有 `athena.alert.notify{result=failed}` 可看）；
+- 不做重试队列（失败就丢一次，有 `athena.alert.notify{result=failed}` 可看）；恢复通知已单独一件补上；
 - 不做邮件 / 短信 / 每个 IM 各写一个适配器；
 - 不做按 `severity` 过滤（第一版全发，过滤规则等真有噪音再说）；
 - 不改 Alertmanager 的 receiver 配置、不改 `/alertByAlertmanager` 的路径与返回体。

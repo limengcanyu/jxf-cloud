@@ -102,18 +102,18 @@ class AlertNotifyIntegrationTest {
         assertEquals(1, first.recorded());
         assertEquals(1, second.recorded(), "重投仍算落库一条（唯一键收敛）");
         assertEquals(1, HITS.get(), "只推一次");
-        assertEquals(1.0, count("sent"));
-        assertEquals(1.0, count("skipped"));
+        assertEquals(1.0, count("firing", "sent"));
+        assertEquals(1.0, count("firing", "skipped"));
     }
 
     @Test
-    @DisplayName("恢复不发通知")
+    @DisplayName("没见过它响就来的恢复：不推")
     void doesNotNotifyOnResolved() {
         service.receive(payload("resolved", "fp-2", "2026-12-13T08:00:00Z"));
 
-        assertEquals(0, HITS.get());
-        assertEquals(1.0, count("skipped"));
-        assertEquals(0.0, count("sent"));
+        assertEquals(0, HITS.get(), "没见过它响，恢复不该推");
+        assertEquals(1.0, count("resolved", "skipped"));
+        assertEquals(0.0, count("resolved", "sent"));
     }
 
     @Test
@@ -123,7 +123,7 @@ class AlertNotifyIntegrationTest {
         service.receive(payload("firing", "fp-3", "2026-12-13T09:00:00Z"));
 
         assertEquals(2, HITS.get());
-        assertEquals(2.0, count("sent"));
+        assertEquals(2.0, count("firing", "sent"));
     }
 
     @Test
@@ -135,7 +135,30 @@ class AlertNotifyIntegrationTest {
 
         assertEquals(1, receipt.recorded());
         assertEquals(1, jdbcTemplate.queryForObject("SELECT COUNT(*) FROM alert_event", Integer.class));
-        assertEquals(1.0, count("failed"));
+        assertEquals(1.0, count("firing", "failed"));
+    }
+
+    @Test
+    @DisplayName("响了之后恢复：推一条 kind=resolved")
+    void notifiesOnResolveTransition() {
+        service.receive(payload("firing", "fp-6", "2026-12-13T08:00:00Z"));
+        service.receive(payload("resolved", "fp-6", "2026-12-13T08:00:00Z"));
+
+        assertEquals(2, HITS.get());
+        assertEquals(1.0, count("firing", "sent"));
+        assertEquals(1.0, count("resolved", "sent"));
+    }
+
+    @Test
+    @DisplayName("恢复报文重投：不再推")
+    void doesNotNotifyOnRepeatedResolve() {
+        service.receive(payload("firing", "fp-7", "2026-12-13T08:00:00Z"));
+        service.receive(payload("resolved", "fp-7", "2026-12-13T08:00:00Z"));
+        service.receive(payload("resolved", "fp-7", "2026-12-13T08:00:00Z"));
+
+        assertEquals(2, HITS.get());
+        assertEquals(1.0, count("resolved", "sent"));
+        assertEquals(1.0, count("resolved", "skipped"));
     }
 
     @Test
@@ -149,7 +172,7 @@ class AlertNotifyIntegrationTest {
 
         assertEquals(1, receipt.recorded());
         assertEquals(0, HITS.get());
-        assertEquals(1.0, count("skipped"));
+        assertEquals(1.0, count("firing", "skipped"));
     }
 
     private AlertWebhookNotifier notifier(AlertReceiptMetrics metrics, boolean enabled) {
@@ -170,9 +193,9 @@ class AlertNotifyIntegrationTest {
         return new AlertmanagerPayload("4", status, "{}", List.of(alert));
     }
 
-    private double count(String result) {
+    private double count(String kind, String result) {
         io.micrometer.core.instrument.Counter counter = registry.find("athena.alert.notify")
-                .tag("channel", "webhook").tag("result", result).counter();
+                .tag("channel", "webhook").tag("kind", kind).tag("result", result).counter();
         return counter == null ? 0.0 : counter.count();
     }
 

@@ -59,7 +59,7 @@ public class AlertReceiptService {
                     trim(labels.get("severity")), trim(labels.get("application")), status,
                     trim(annotations.get("summary")), trim(annotations.get("runbook_url")),
                     trim(payload.groupKey()), alert.startsAt(), alert.endsAt(), now);
-            boolean fresh = !repository.exists(fingerprint, alert.startsAt());
+            String previous = repository.findStatus(fingerprint, alert.startsAt()).orElse(null);
             try {
                 repository.upsertEvent(write);
             } catch (RuntimeException e) {
@@ -68,10 +68,10 @@ public class AlertReceiptService {
             }
             recorded++;
             metrics.event(status.toLowerCase());
-            if (fresh && STATUS_FIRING.equals(status)) {
+            if (shouldNotify(previous, status)) {
                 notifier.fire(write);
             } else {
-                metrics.notify("webhook", "skipped");
+                metrics.notify("webhook", kind(status), "skipped");
             }
         }
         return new Receipt(recorded, skipped);
@@ -113,6 +113,20 @@ public class AlertReceiptService {
     public List<AlertEvent> events(String since, Integer limit) {
         Instant from = parseSince(since);
         return repository.findEvents(from, clamp(limit));
+    }
+
+    /**
+     * 只有「状态发生转换」才推：首次响、响过之后恢复。重投与「没见过它响就来的恢复」都不推。
+     */
+    private static boolean shouldNotify(String previous, String current) {
+        if (STATUS_FIRING.equals(current)) {
+            return !STATUS_FIRING.equals(previous);
+        }
+        return STATUS_FIRING.equals(previous);
+    }
+
+    private static String kind(String status) {
+        return STATUS_RESOLVED.equals(status) ? "resolved" : "firing";
     }
 
     private static Instant parseSince(String since) {

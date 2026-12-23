@@ -23,6 +23,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * 出站 webhook 的行为：什么算发成功、什么算失败、签名头对不对、关着开关时一条都不发。
@@ -116,6 +117,29 @@ class AlertWebhookNotifierTest {
     }
 
     @Test
+    @DisplayName("恢复报文带 endsAt，指标 kind=resolved")
+    void sendsResolvedWithEndsAt() throws Exception {
+        startServer(200, 0);
+
+        notifier(config(url(), (String) null)).fire(resolvedEvent());
+
+        assertEquals("RESOLVED", objectMapper.readTree(lastBody.get()).get("status").asText());
+        assertEquals("2026-12-13T08:30:00Z", objectMapper.readTree(lastBody.get()).get("endsAt").asText());
+        assertEquals(1.0, count("resolved", "sent"));
+        assertEquals(0.0, count("firing", "sent"), "恢复不该混进响了那条");
+    }
+
+    @Test
+    @DisplayName("响了那条报文里 endsAt 为 null")
+    void firingHasNoEndsAt() throws Exception {
+        startServer(200, 0);
+
+        notifier(config(url(), (String) null)).fire(event());
+
+        assertTrue(objectMapper.readTree(lastBody.get()).get("endsAt").isNull());
+    }
+
+    @Test
     @DisplayName("开关关着：记 skipped，一个请求都不发")
     void skipsWhenDisabled() {
         AlertNotifyProperties.Webhook config = new AlertNotifyProperties.Webhook();
@@ -190,8 +214,12 @@ class AlertWebhookNotifierTest {
     }
 
     private double count(String result) {
+        return count("firing", result);
+    }
+
+    private double count(String kind, String result) {
         io.micrometer.core.instrument.Counter counter = registry.find("athena.alert.notify")
-                .tag("channel", "webhook").tag("result", result).counter();
+                .tag("channel", "webhook").tag("kind", kind).tag("result", result).counter();
         return counter == null ? 0.0 : counter.count();
     }
 
@@ -199,6 +227,13 @@ class AlertWebhookNotifierTest {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(secret.getBytes(StandardCharsets.UTF_8), "HmacSHA256"));
         return HexFormat.of().formatHex(mac.doFinal(body.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static AlertEventWrite resolvedEvent() {
+        return new AlertEventWrite("fp-1", "AthenaX", "critical", "order-service", "RESOLVED",
+                "5xx 超过 1%", "https://example.com/runbook.md#alert-athenax", "{}",
+                Instant.parse("2026-12-13T08:00:00Z"), Instant.parse("2026-12-13T08:30:00Z"),
+                Instant.parse("2026-12-13T08:30:05Z"));
     }
 
     private static AlertEventWrite event() {
