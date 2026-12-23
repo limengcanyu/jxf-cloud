@@ -121,16 +121,16 @@ public record OrderReconcileRound(int round, ZonedDateTime startedAt, long durat
 
 ## 10. 测试与验收
 
-`OrderReconcileRoundsTest`（不起 Spring，7 例）：
+`OrderReconcileRoundsTest`（不起 Spring，8 例）：
 
 1. 空缓存 `latest()` 为空；
 2. 写入一轮后能原样读回，`round` 从 1 递增；
 3. 容量满后淘汰最老的，保留最后 8 条且顺序不乱；
 4. 失败轮 `report=null`、`failureMessage` 保留、`success=false`；
 5. 超长 `failureMessage` 截到 200 字符并以 `…` 结尾；
-6. 4 个线程各写 25 条，最终 8 条、`round` 最大那条在队尾（并发写入不丢最新、不出现半条）；
-7. `latest()` 返回的是副本/不可变对象，调用方改不了缓存里的那份（`report` 本身是 record + `List.copyOf`，
-   断言两次读到同一条引用即可——这条钉的是「别在读取时顺手排序原地改」）。
+6. 失败原因为 `null`（异常没带 message）时也不留空，写成「没有留下原因」；
+7. 4 个线程各写 25 条，最终 8 条、`round` 最大那条在队尾（并发写入不丢最新、不出现半条）；
+8. `snapshot()` 是从旧到新的顺序副本；`clear()` 之后为空、轮次号继续涨（只有重启才归 1）。
 
 `OrderReconcilerControllerTest`（Mockito，6 例）：
 
@@ -139,13 +139,16 @@ public record OrderReconcileRound(int round, ZonedDateTime startedAt, long durat
 3. `live=true` → 现查，不读缓存；
 4. `live=false` + `limit` → 400，且不碰 `reconciler`；
 5. 缓存里是失败轮 → 200、`success=false`、`report=null`、`failureMessage` 原样；
-6. `ageMinutes` 按 `startedAt` 算（造一条 30 分钟前的轮次，断言 30）。
+6. `ageMinutes` 按 `startedAt` 算（造一条 30 分钟前的轮次断言 30），未来时间（时钟回拨）算 0
+   ——这一条测的是 `OrderReconcileView.cached(...)` 本身，控制器只是把 `now` 传进去。
 
 `OrderReconcilerTest` 补 3 例（既有的真库测试类）：调度器跑成一轮后缓存有 1 条且 `success=true`；
 跑失败后缓存有 1 条且 `success=false`、`report=null`、`failureMessage` 含「没有结论」；被锁跳过的那次
 **不写**缓存（先占锁再 `runOnce()`，断言缓存仍为空）。
 
-`OrderReconcilerIntegrationTest` 的 3 条断言改形状：响应 `data.source=LIVE`、明细在 `data.report` 下。
+`OrderReconcilerIntegrationTest`：原有 3 条断言改形状（响应 `data.source=LIVE`、明细在 `data.report` 下），
+再补 1 例——手工往缓存写一条，端点默认读到它、`source=CACHED`、且**一次都不往下游发请求**（`lastMethod`
+仍是 `null`）。这一条是端到端的「告警现场保住了」：它证明缓存不是只在单测里生效。
 
 变异（必须实测）：
 ① 端点默认改成现查（不读缓存）→ 控制器第 1 条红；
@@ -161,3 +164,35 @@ public record OrderReconcileRound(int round, ZonedDateTime startedAt, long durat
 - 不改库存侧 `StockReconciler`（同样的病，但它没有跨服务的 503 语义，且一次只做一件）；
 - 不预热：启动不主动调库存服务，缓存空就空着；
 - 不因为「缓存为空」告警——重启即空，会一直误报。
+
+## 12. 开发记录
+
+落地：新增 `OrderReconcileRound`（轮次记录）、`OrderReconcileRounds`（8 轮环形缓冲，
+`synchronized` + `ArrayDeque`，`snapshot()` 给测试与排查看顺序）、`OrderReconcileView`（响应体，
+`source`/`ageMinutes`/`round` 三个字段说清「这个答案是哪儿来的」）；改
+`OrderReconcileScheduler`（构造多一个 `rounds`，成功与失败各写一条，被锁跳过的不写）、
+`OrderReconcilerController`（默认读缓存、`live=true` 现查、`live=false` 带窗口 400）、
+`OrderReconcileConfiguration`（`rounds` bean 无条件装配——`enabled=false` 时端点是唯一能读到
+「上次跑成了没有」的地方）。
+
+端点形状变了（`data` 从 report 变成 view），连带改了 3 条集成断言与 1 条端点单测。那不是顺手改，
+是这次语义变更的一部分：旧断言读 `data.total`，现在读 `data.report.total`，并把 `source=LIVE` 一并钉住
+——集成测试里定时器没装配，缓存必然空，正好覆盖「自动退回现查」那条路。
+
+踩坑两条：
+
+1. `Write` 工具写 Java 文件会吃掉末尾换行，checkstyle 的 `NewlineAtEndOfFile` 四个文件一起红；
+   写完统一 `rstrip("\n") + "\n"`。
+2. 集成测试里 `OrderReconcileRounds` 是单例 bean，缓存跨用例存活：不清的话第二条用例会读到上一条
+   写的轮次、根本不去问库存，`source` 与 `lastMethod` 两条断言一起红。`@BeforeEach` 里 `rounds.clear()`。
+
+变异（实测）：
+① 端点默认不读缓存 → `readsCachedRoundByDefault` 与 `returnsFailedRoundAsIs` 红（NPE 读 `null` 的 report）；
+② 失败轮不写缓存 → `schedulerRecordsFailedRound` 红（`NoSuchElementException: No value present`）；
+③ 容量满了不淘汰 → `evictsOldestWhenFull` 与 `concurrentWritesKeepLatest` 红（10 / 100 条）；
+④ 不校验「`live=false` 带窗口」→ `rejectsWindowWithoutLive` 红（`ApiException` 变 NPE：缓存空、
+   `limit` 被静默忽略后走了现查）。
+
+测试：`OrderReconcileRoundsTest` 8 例、`OrderReconcilerControllerTest` 6 例、`OrderReconcilerTest`
+补 3 例（调度成功 / 失败 / 跳过各 1）、`OrderReconcilerIntegrationTest` 补 1 例。order 模块 62 → 80 条全绿。
+

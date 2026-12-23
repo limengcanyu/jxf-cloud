@@ -204,9 +204,15 @@
 
 - **含义**：订单侧对账最近一轮发现不一致，持续 10 分钟。三类：缺扣（订单落了、库存没有对应扣减，
   **有超卖风险**）、数量不符（两边都在但数量不同）、未记账（扣了但库存账本没有 `OUT` 行）。
-- **第一眼看**：`curl -s 'http://127.0.0.1:8020/order/reconciler'`，`data` 里三类各带
-  `orderId` / `deductNo` / `count`；再看 order-service 日志里同名的 ERROR 行。
+- **第一眼看**：`curl -s 'http://127.0.0.1:8020/order/reconciler'`。**默认读的是定时器最近跑的那一轮**
+  （`source=CACHED`、`ageMinutes` 说多久以前、`round` 说第几轮），那才是告警那个时点的现场：
+  `data.report` 里三类各带 `orderId` / `deductNo` / `count`。日志里同一时间段有同名的 ERROR 行。
   `unclassified` 是加 `kind` 列之前的历史单数，**不是问题数**，别把它的涨落当告警。
+- **要看现在**：加 `live=true`，`curl -s 'http://127.0.0.1:8020/order/reconciler?live=true'`。
+  它与缓存那一轮不一致是正常的（中间有人补过扣、或者又下了几百笔单把老的挤出扫描窗口）——
+  **解释告警以缓存那一轮为准**，`live` 只回答「现在还有没有」。
+- **缓存是进程内存**：order-service 重启过就空了，这时只能看现查，并回去翻日志里同一时段的 `orderId`。
+  缓存空不等于问题没了。
 - **处置**：按 `deductNo`（`order-<id>`）去 `stock_deduct` 与 `stock_ledger` 各查一次，先确认是哪一步断的——
   - 缺扣：查这一单的下单日志与库存侧日志，确认当时是超时、被熔断挡掉、还是根本没过 Feign。
   - 数量不符：以订单为准还是以库存为准要人判（库存少扣了补扣会超卖，要人工确认库存实际出货量）。
@@ -217,11 +223,14 @@
 ### AthenaOrderReconcileFailed（订单履约对账连续失败） <a id="alert-athenaorderreconcilefailed"></a>
 
 - **含义**：1 小时内对账失败轮数 > 0，持续 30 分钟。**这不是「账都对」，是这一轮压根没查成**。
-- **第一眼看**：order-service 日志里的 `订单履约对账失败`；stock-service 是否可用；
-  `curl -s 'http://127.0.0.1:8020/order/reconciler'` 是否回 503 与「本轮对账没有结论」。
+- **第一眼看**：`curl -s 'http://127.0.0.1:8020/order/reconciler'` 默认读缓存：上一轮失败时它回 **200**，
+  `success=false`、`report` 为 `null`、`failureMessage` 就是原因（这就是「那一轮为什么没结论」）；
+  日志里有同一时间的 `订单履约对账失败`。`live=true` 现查才会回 503「本轮对账没有结论」，
+  两者都是「没查成」，区别只在于答案来自哪一轮。再看 stock-service 是否可用。
 - **处置**：先修库存服务的可用性（或是 Feign 超时配置），对账不需要处理——下一轮会自动恢复；
   如果库存长期不可用，这段时间的订单要人工抽查，别等对账恢复了才发现攒了一批缺扣。
-- **不要做**：不要把这轮失败当成「0 条不一致」写进值班记录。
+- **不要做**：不要把这轮失败当成「0 条不一致」写进值班记录；也不要拿缓存里更早那一轮的数
+  当成现在的结论（`ageMinutes` 会说话：几小时前的那一轮只是一个基线）。
 
 ### AthenaPointBalanceMismatch（积分余额与流水不一致） <a id="alert-athenapointbalancemismatch"></a>
 
