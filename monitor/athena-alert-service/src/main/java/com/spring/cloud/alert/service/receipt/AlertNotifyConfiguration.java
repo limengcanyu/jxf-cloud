@@ -40,4 +40,24 @@ public class AlertNotifyConfiguration {
                                                                AlertNotifyProperties properties) {
         return new AlertNotifyRetryScheduler(service, properties.getRetry().getInterval());
     }
+
+    @Bean
+    public AlertNotifyRetryArchiver alertNotifyRetryArchiver(org.springframework.jdbc.core.JdbcTemplate jdbcTemplate,
+                                                             AlertReceiptMetrics metrics,
+                                                             AlertNotifyProperties properties) {
+        AlertNotifyProperties.Archive archive = properties.getRetry().getArchive();
+        return new AlertNotifyRetryArchiver(jdbcTemplate, archive.getBatchSize(), archive.getMaxBatches(), metrics);
+    }
+
+    /**
+     * 死信清理定时器。与重投定时器并列，但周期差一个量级（1h vs 15s），所以不复用那一轮。
+     */
+    @Bean
+    public AlertNotifyRetryArchiveScheduler alertNotifyRetryArchiveScheduler(AlertNotifyRetryArchiver archiver,
+                                                                           AlertReceiptMetrics metrics,
+                                                                           AlertNotifyProperties properties) {
+        AlertNotifyProperties.Archive archive = properties.getRetry().getArchive();
+        return new AlertNotifyRetryArchiveScheduler(archiver, metrics, archive.getRetention(),
+                archive.getInterval(), archive.isEnabled());
+    }
 }

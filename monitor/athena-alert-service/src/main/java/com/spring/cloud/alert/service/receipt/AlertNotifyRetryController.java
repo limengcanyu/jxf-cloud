@@ -23,9 +23,13 @@ public class AlertNotifyRetryController {
 
     private final AlertNotifyRetryScheduler scheduler;
 
-    public AlertNotifyRetryController(AlertNotifyRetryService service, AlertNotifyRetryScheduler scheduler) {
+    private final AlertNotifyRetryArchiveScheduler archiveScheduler;
+
+    public AlertNotifyRetryController(AlertNotifyRetryService service, AlertNotifyRetryScheduler scheduler,
+                                      AlertNotifyRetryArchiveScheduler archiveScheduler) {
         this.service = service;
         this.scheduler = scheduler;
+        this.archiveScheduler = archiveScheduler;
     }
 
     @GetMapping(path = "/alert/notify/retries")
@@ -57,6 +61,11 @@ public class AlertNotifyRetryController {
             data.put("lastFailed", service.lastFailed());
             data.put("lastDead", service.lastDead());
             data.put("inFlight", service.inFlight());
+            // 死信不会永远留着：超过保留窗口的会被清掉，这里把窗口与上一轮/下一轮如实交出去。
+            data.put("retentionDays", archiveScheduler.retention().toDays());
+            data.put("lastPurged", archiveScheduler.lastPurged());
+            long nextPurge = archiveScheduler.nextRunEpochMilli();
+            data.put("nextPurgeAt", nextPurge == 0 ? null : Instant.ofEpochMilli(nextPurge).toString());
             return success(data);
         } catch (AlertReceiptException e) {
             return failure(e);
@@ -75,6 +84,15 @@ public class AlertNotifyRetryController {
     @PostMapping(path = "/alert/notify/retries/run")
     public Result run() {
         return success(scheduler.runOnce());
+    }
+
+    /**
+     * 手动清一轮死信。跟 {@code /run} 一样只是「现在就做一次」，不做额外确认：
+     * 删掉的都是过期死信，窗口由 {@code retention} 守，不由这个端点守。
+     */
+    @PostMapping(path = "/alert/notify/retries/purge")
+    public Result purge() {
+        return success(archiveScheduler.runOnce());
     }
 
     private static Result success(Object data) {

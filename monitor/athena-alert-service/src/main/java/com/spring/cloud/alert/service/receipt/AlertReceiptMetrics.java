@@ -46,6 +46,20 @@ public class AlertReceiptMetrics {
         registry.counter("athena.alert.notify.retry", "result", result).increment();
     }
 
+    /**
+     * @param deleted 本轮清掉的死信条数
+     */
+    public void retryPurged(int deleted) {
+        registry.counter("athena.alert.notify.retry.purged").increment(deleted);
+    }
+
+    /**
+     * 整轮清理失败（连库都没连上之类）。
+     */
+    public void retryArchiveFailed() {
+        registry.counter("athena.alert.notify.retry.archive.failed").increment();
+    }
+
     public void ack() {
         registry.counter("athena.alert.ack").increment();
     }

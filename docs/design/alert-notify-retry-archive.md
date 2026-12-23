@@ -1,6 +1,6 @@
 # 死信清理：发不出去的通知也得有个了结
 
-> 状态：设计（未开发）。`athena-alert-service` 第十三件，接在[通知重投](alert-notify-retry.md)之后。
+> 状态：已开发并测过（第 10 节）。`athena-alert-service` 第十三件，接在[通知重投](alert-notify-retry.md)之后。
 
 ## 1. 问题
 
@@ -111,3 +111,24 @@ athena:
 1. 删条件去掉 `status = 'DEAD'` → 「`PENDING` 再老也不删」红；
 2. 时间比较 `<` 改 `>` → 「超期被删」红；
 3. 分批上限不生效（去掉 `LIMIT`）→ 「一轮只删这么多」红。
+
+## 10. 已开发记录
+
+**改动面**：新增 `AlertNotifyRetryArchiver`（`DELETE … WHERE status='DEAD' AND updated_at < ? ORDER BY id LIMIT n`，
+删不满一批提前结束，删前一条汇总 `WARN`）、`AlertNotifyRetryArchiveScheduler`（`SmartLifecycle` + 单线程
+`athena-alert-notify-archive`，`runOnce` 返回 `RunResult{skipped,success,deleted,cutoff,durationMillis}`）；
+`AlertNotifyProperties.Retry.Archive`（enabled/retention=30d/interval=1h/batch-size=200/max-batches=10）；
+`AlertReceiptMetrics` 加 `retryPurged(int)` 与 `retryArchiveFailed()`；`AlertNotifyConfiguration` 手工装配两个 bean
+（`Archive` 同样是内部类，不是独立 bean）；控制器加 `POST /alert/notify/retries/purge`，summary 补
+`retentionDays`/`lastPurged`/`nextPurgeAt`；`application.yml` 补 `retry.archive` 段。
+
+**测试**：alert-service 240 → **250**（单测 161→165、IT 79→85）。
+- 真库 6 例（`AlertNotifyRetryArchiverIntegrationTest`）：超期 `DEAD` 删并返回条数、未到窗口的留着、
+  `PENDING` 拿「现在」当截止也不删、一轮只删 `max-batches*batch-size`（2*3 删 6 留 4，下一轮删完）、
+  `created_at` 很旧但 `updated_at` 是两天前的死信不删、`retention<7d` 与批量参数非正构造期抛。
+- 单测 4 例（`AlertNotifyRetryArchiveSchedulerTest`）：关掉一轮不碰库、撞锁跳过（另起线程占锁，
+  `ReentrantLock` 可重入）、整轮抛异常不打死且 `nextRunAt` 往后排并计 `archive.failed`、成功时 `lastPurged` 与
+  `nextRunAt` 都对。
+
+**变异**（三条都被抓住，跑完即恢复）：去掉 `status='DEAD'` → 「`PENDING` 再老也不删」红；`<` 改 `>` →
+超期删与批次上限多条红（5 条）；去掉 `LIMIT` → 批次上限红。

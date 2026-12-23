@@ -94,5 +94,41 @@ public class AlertNotifyProperties {
          * 必须大于 {@code webhook.timeout}，否则还没发完租约就过期了。
          */
         private Duration claimLease = Duration.ofSeconds(60);
+
+        private Archive archive = new Archive();
+    }
+
+    /**
+     * 死信清理：{@code DEAD} 行留多久。
+     *
+     * <p>{@code PENDING} 永不清理——它还没发出去，删掉等于把这条通知彻底丢了。</p>
+     */
+    @Data
+    public static class Archive {
+
+        /**
+         * 是否清理。关掉就只留不删，量由失败量决定。
+         */
+        private boolean enabled = true;
+
+        /**
+         * 死信保留窗口，按 {@code updated_at} 算（replay 过又从新算），下限 7 天。
+         */
+        private Duration retention = Duration.ofDays(30);
+
+        /**
+         * 清理周期。与重投的 15 秒不在一个量级，所以是独立定时器。
+         */
+        private Duration interval = Duration.ofHours(1);
+
+        /**
+         * 每批删多少。
+         */
+        private int batchSize = 200;
+
+        /**
+         * 一轮最多删几批（200 * 10 = 2000 行），删不完下一轮接着删。
+         */
+        private int maxBatches = 10;
     }
 }

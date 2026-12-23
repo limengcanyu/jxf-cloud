@@ -54,6 +54,16 @@ athena:
         batch-size: 20
         # 抢占租约，必须大于 webhook.timeout
         claim-lease: 60s
+        # 死信清理：只清 status=DEAD，PENDING 永不清理
+        archive:
+          enabled: true
+          # 保留窗口按 updated_at 算，下限 7d
+          retention: 30d
+          # 与重投那轮（15s）差一个量级，独立定时器
+          interval: 1h
+          batch-size: 200
+          # 一轮最多 200 * 10 = 2000 行
+          max-batches: 10
 
 logging:
   level:
