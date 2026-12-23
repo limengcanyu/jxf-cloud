@@ -85,6 +85,7 @@ class AlertNotifyIntegrationTest {
         jdbcTemplate = new JdbcTemplate(dataSource);
         jdbcTemplate.update("DELETE FROM alert_event");
         jdbcTemplate.update("DELETE FROM alert_ack");
+        jdbcTemplate.update("DELETE FROM alert_notify_retry");
         HITS.set(0);
         responseStatus = 200;
         registry = new SimpleMeterRegistry();
@@ -180,7 +181,16 @@ class AlertNotifyIntegrationTest {
         config.setEnabled(enabled);
         config.setUrl("http://127.0.0.1:" + server.getAddress().getPort() + "/hook");
         config.setTimeout(Duration.ofSeconds(2));
-        return new AlertWebhookNotifier(config, metrics);
+        return new AlertWebhookNotifier(config, retryConfig(), metrics,
+                new AlertNotifyRetryRepository(jdbcTemplate));
+    }
+
+    private static AlertNotifyProperties.Retry retryConfig() {
+        AlertNotifyProperties.Retry retry = new AlertNotifyProperties.Retry();
+        retry.setInitialDelay(Duration.ofMillis(1));
+        retry.setMaxDelay(Duration.ofMillis(10));
+        retry.setClaimLease(Duration.ofSeconds(5));
+        return retry;
     }
 
     private static AlertmanagerPayload payload(String status, String fingerprint, String startsAt) {

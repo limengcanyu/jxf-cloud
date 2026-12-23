@@ -42,6 +42,18 @@ athena:
         # url: https://open.feishu.cn/open-apis/bot/v2/hook/xxxx
         timeout: 3s
         # secret: 配了就在头上带 X-Athena-Signature: sha256=<hex(HMAC-SHA256(body))>
+      # 首发失败入队按退避重发；关掉就退回「失败只记账」，不再重投
+      retry:
+        enabled: true
+        # 最多失败几次转死信（含首发失败那一次）
+        max-attempts: 5
+        initial-delay: 10s
+        multiplier: 2
+        max-delay: 5m
+        interval: 15s
+        batch-size: 20
+        # 抢占租约，必须大于 webhook.timeout
+        claim-lease: 60s
 
 logging:
   level:

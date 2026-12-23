@@ -12,26 +12,34 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
- * 把「新响的告警」推到一个 HTTP webhook。
+ * 把告警推到一个 HTTP webhook。
  *
- * <p>失败只打 {@code WARN} 并计 {@code result=failed}：告警已经落库，出站失败不该让
- * Alertmanager 重投（重投会再来一遍，仍然发不出去，只会雪崩）。</p>
+ * <p>失败不让 Alertmanager 重投（重投会再来一遍，仍然发不出去，只会雪崩）：告警已经落库，
+ * 通知发不出去的补偿是**入重投队列**，由 {@link AlertNotifyRetryScheduler} 按退避重发。</p>
  */
 @Slf4j
 public class AlertWebhookNotifier {
 
-    private static final String CHANNEL = "webhook";
+    /**
+     * 补发时带的头。首发不带，对端可以用它区分「这条是补的」，忽略它也不影响解析。
+     */
+    private static final String RETRY_HEADER = "X-Athena-Retry";
 
     private static final String SIGNATURE_HEADER = "X-Athena-Signature";
 
     private final AlertNotifyProperties.Webhook config;
 
+    private final AlertNotifyProperties.Retry retry;
+
     private final AlertReceiptMetrics metrics;
+
+    private final AlertNotifyRetryRepository retryRepository;
 
     private final ObjectMapper objectMapper;
 
@@ -42,15 +50,19 @@ public class AlertWebhookNotifier {
     /**
      * 配置校验放在构造期：{@code enabled=true} 却漏了 URL，应该在启动时炸，而不是等第一条告警来了才发现推不出去。
      */
-    public AlertWebhookNotifier(AlertNotifyProperties.Webhook config, AlertReceiptMetrics metrics) {
+    public AlertWebhookNotifier(AlertNotifyProperties.Webhook config, AlertNotifyProperties.Retry retry,
+                                AlertReceiptMetrics metrics, AlertNotifyRetryRepository retryRepository) {
         this.config = config;
+        this.retry = retry;
         this.metrics = metrics;
+        this.retryRepository = retryRepository;
         this.objectMapper = new ObjectMapper();
         this.secret = trimToNull(config.getSecret());
         Duration timeout = config.getTimeout();
         if (timeout == null || timeout.isZero() || timeout.isNegative()) {
             throw new IllegalStateException("athena.alert.notify.webhook.timeout 必须为正：" + timeout);
         }
+        validateRetry(timeout);
         if (config.isEnabled()) {
             String url = trimToNull(config.getUrl());
             if (url == null) {
@@ -66,19 +78,77 @@ public class AlertWebhookNotifier {
     }
 
     /**
+     * 重投参数配错就在启动时失败：{@code multiplier <= 1} 退避不增长、{@code maxDelay < initialDelay}
+     * 等于把上限写反、租约短于单次超时会让两个实例抢同一条——这三种都不该等到第一条告警才发现。
+     */
+    private void validateRetry(Duration timeout) {
+        if (retry.getMaxAttempts() < 1) {
+            throw new IllegalStateException("athena.alert.notify.retry.max-attempts 必须 >= 1：" + retry.getMaxAttempts());
+        }
+        Duration initial = retry.getInitialDelay();
+        if (initial == null || initial.isZero() || initial.isNegative()) {
+            throw new IllegalStateException("athena.alert.notify.retry.initial-delay 必须为正：" + initial);
+        }
+        if (retry.getMultiplier() <= 1) {
+            throw new IllegalStateException("athena.alert.notify.retry.multiplier 必须 > 1：" + retry.getMultiplier());
+        }
+        Duration maxDelay = retry.getMaxDelay();
+        if (maxDelay == null || maxDelay.compareTo(initial) < 0) {
+            throw new IllegalStateException("athena.alert.notify.retry.max-delay 不能短于 initial-delay："
+                    + maxDelay + " < " + initial);
+        }
+        Duration lease = retry.getClaimLease();
+        if (lease == null || lease.compareTo(timeout) <= 0) {
+            throw new IllegalStateException("athena.alert.notify.retry.claim-lease 必须大于 webhook.timeout："
+                    + lease + " <= " + timeout);
+        }
+    }
+
+    /**
      * 推一条新响的告警。开关关着、或调用方判定不该发时，记 {@code skipped} 直接返回。
+     *
+     * <p>发失败时按 {@code athena.alert.notify.retry.enabled} 决定要不要入队；入队本身失败也只记
+     * {@code WARN}——告警已经落库，为一条发不出去的通知让 Alertmanager 重投整批，代价更大。</p>
      */
     void fire(AlertEventWrite event) {
         String kind = kind(event.status());
         if (!config.isEnabled()) {
-            metrics.notify(CHANNEL, kind, "skipped");
+            metrics.notify(AlertNotifyRetryService.CHANNEL, kind, "skipped");
             return;
         }
-        String body = toJson(event);
+        String body;
+        try {
+            body = toJson(event);
+        } catch (RuntimeException e) {
+            metrics.notify(AlertNotifyRetryService.CHANNEL, kind, "failed");
+            log.warn("告警 webhook 报文序列化失败：fingerprint={}, alertname={}，原因：{}",
+                    event.fingerprint(), event.alertName(), e.toString());
+            return;
+        }
+        SendResult result = send(body, 0);
+        if (result.sent()) {
+            metrics.notify(AlertNotifyRetryService.CHANNEL, kind, "sent");
+            return;
+        }
+        metrics.notify(AlertNotifyRetryService.CHANNEL, kind, "failed");
+        log.warn("告警 webhook 发送失败：fingerprint={}, alertname={}，原因：{}",
+                event.fingerprint(), event.alertName(), result.error());
+        enqueue(event, kind, body, result.error());
+    }
+
+    /**
+     * 真正发一次。{@code attempts} 为 0 表示首发，大于 0 时带上 {@code X-Athena-Retry} 头。
+     *
+     * <p>入参是**报文原文**而不是事件对象：重投必须原样发，重新序列化会让签名变掉。</p>
+     */
+    SendResult send(String body, int attempts) {
         HttpRequest.Builder builder = HttpRequest.newBuilder(URI.create(config.getUrl().trim()))
                 .timeout(config.getTimeout())
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8));
+        if (attempts > 0) {
+            builder.header(RETRY_HEADER, String.valueOf(attempts));
+        }
         if (secret != null) {
             builder.header(SIGNATURE_HEADER, "sha256=" + sign(body));
         }
@@ -86,19 +156,28 @@ public class AlertWebhookNotifier {
             HttpResponse<String> response = client.send(builder.build(),
                     HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
             if (response.statusCode() / 100 == 2) {
-                metrics.notify(CHANNEL, kind, "sent");
-            } else {
-                metrics.notify(CHANNEL, kind, "failed");
-                log.warn("告警 webhook 返回 {}：fingerprint={}, alertname={}, body={}",
-                        response.statusCode(), event.fingerprint(), event.alertName(), truncate(response.body()));
+                return SendResult.ok();
             }
+            return SendResult.failed("HTTP " + response.statusCode() + " " + truncate(response.body()));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            metrics.notify(CHANNEL, kind, "failed");
-            log.warn("告警 webhook 被中断：fingerprint={}, alertname={}", event.fingerprint(), event.alertName());
+            return SendResult.failed("被中断：" + e);
         } catch (Exception e) {
-            metrics.notify(CHANNEL, kind, "failed");
-            log.warn("告警 webhook 发送失败：fingerprint={}, alertname={}，原因：{}",
+            return SendResult.failed(e.toString());
+        }
+    }
+
+    private void enqueue(AlertEventWrite event, String kind, String body, String error) {
+        if (!retry.isEnabled()) {
+            return;
+        }
+        try {
+            Instant now = Instant.now();
+            retryRepository.enqueue(event.fingerprint(), event.alertName(), kind, event.startsAt(), body,
+                    1, now.plus(AlertNotifyRetryBackoff.delay(retry, 1)), error, now);
+            metrics.retry("queued");
+        } catch (RuntimeException e) {
+            log.warn("告警通知入重投队列失败（表没建或库不可用）：fingerprint={}, alertname={}，原因：{}",
                     event.fingerprint(), event.alertName(), e.toString());
         }
     }
@@ -120,7 +199,7 @@ public class AlertWebhookNotifier {
         try {
             return objectMapper.writeValueAsString(payload);
         } catch (JsonProcessingException e) {
-            // 字段全是字符串与 null，正常走不到这里；真到了就让 fire 的 catch 记 failed。
+            // 字段全是字符串与 null，正常走不到这里；真到了就让调用方记 failed。
             throw new IllegalStateException("告警 webhook 报文序列化失败", e);
         }
     }
@@ -155,5 +234,19 @@ public class AlertWebhookNotifier {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    /**
+     * 一次发送的结果。失败时 {@code error} 带上状态码与响应体开头，进库前会被截断到 500 字。
+     */
+    record SendResult(boolean sent, String error) {
+
+        static SendResult ok() {
+            return new SendResult(true, null);
+        }
+
+        static SendResult failed(String error) {
+            return new SendResult(false, error);
+        }
     }
 }

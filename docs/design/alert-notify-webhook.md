@@ -58,7 +58,7 @@
 
 ## 5. 不做
 
-- 不做重试队列（失败就丢一次，有 `athena.alert.notify{result=failed}` 可看）；恢复通知已单独一件补上；
+- ~~不做重试队列（失败就丢一次，有 `athena.alert.notify{result=failed}` 可看）~~ 已由[通知重投](alert-notify-retry.md)补上；恢复通知已单独一件补上；
 - 不做邮件 / 短信 / 每个 IM 各写一个适配器；
 - 不做按 `severity` 过滤（第一版全发，过滤规则等真有噪音再说）；
 - 不改 Alertmanager 的 receiver 配置、不改 `/alertByAlertmanager` 的路径与返回体。

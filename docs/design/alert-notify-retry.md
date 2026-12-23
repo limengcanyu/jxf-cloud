@@ -1,6 +1,6 @@
 # 告警通知重投：发不出去不能就这么算了
 
-> 状态：设计（未开发）。`athena-alert-service` 第十二件，接在[恢复通知](alert-notify-resolved.md)之后。
+> 状态：已开发并测过（第 14 节）。`athena-alert-service` 第十二件，接在[恢复通知](alert-notify-resolved.md)之后。
 
 ## 1. 问题
 
@@ -40,7 +40,6 @@
 | `last_error` | `VARCHAR(512)` | 最近一次失败原因，截断存 |
 | `created_at` | `DATETIME(3)` | 首发失败的时间 |
 | `updated_at` | `DATETIME(3)` | 最近一次尝试的时间 |
-| `sent_at` | `DATETIME(3)` | 重投成功的时间（保留一秒级证据，行随后即删，一般读不到） |
 
 唯一键 `uk_retry_target (channel, fingerprint, starts_at, kind)`：同一轮的同一种通知只会有一行。
 重复入队走 `ON DUPLICATE KEY UPDATE payload = VALUES(payload), last_error = VALUES(last_error),
@@ -129,7 +128,7 @@ updated_at = VALUES(updated_at)`，**不动 `attempts` 与 `next_attempt_at`**�
 | --- | --- | --- |
 | `GET` | `/alert/notify/retries` | 默认列 `PENDING`，`?status=dead` 列死信，`?limit=` 默认 50、上限 200 |
 | `GET` | `/alert/notify/retries/summary` | `{pending, dead, maxAttempts, intervalSeconds, nextRunAt, lastSent, lastDead, inFlight}` |
-| `POST` | `/alert/notify/retries/{id}/replay` | 死信改回 `PENDING`、`attempts=0`、`next_attempt_at=now`，记 `replayed`；不是 `DEAD` 的返回 409，找不到 404 |
+| `POST` | `/alert/notify/retries/{id}/replay` | 死信改回 `PENDING`、`attempts=0`、`next_attempt_at=now`，记 `replayed`；不是 `DEAD` 的返回 code `409`，找不到 code `404`（HTTP 仍是 200，与仓库里其它接口一致） |
 | `POST` | `/alert/notify/retries/run` | 手工跑一轮，返回本轮 `{skipped, sent, failed, dead}`（运维与测试都用它，不必等 15 秒） |
 
 ## 10. 配置
@@ -198,3 +197,38 @@ athena:
   没有「恢复必须晚于响」的额外保障：首发是同步的，正常顺序天然成立；补发时如果两条都积压，
   退避起点相同，先入队的先发；
 - 落库与出站互不影响：出站再慢，`receive` 也只多等一次 `timeout`。
+
+## 14. 已开发并测过
+
+改动面：
+
+- `docs/sql/alert.sql` 加 `alert_notify_retry`（唯一键 `uk_retry_target`、索引 `idx_retry_due`）；
+- `AlertNotifyProperties` 加内部类 `Retry`（`enabled/max-attempts/initial-delay/multiplier/max-delay/interval/batch-size/claim-lease`），
+  `application.yml` 补同名配置段；
+- 新增 `AlertNotifyRetryRecord`（行）、`AlertNotifyRetryRepository`（入队/抢占/删行/排下一次/转死信/replay/计数）、
+  `AlertNotifyRetryBackoff`（退避，`double` 比较后再取整，避开 `Math.pow` 溢出）、
+  `AlertNotifyRetryService`（一轮的编排 + 各读口）、`AlertNotifyRetryScheduler`（`SmartLifecycle` + 单线程）、
+  `AlertNotifyRetryController`（四个端点）；
+- `AlertWebhookNotifier`：抽出 `send(body, attempts)`，失败按 `retry.enabled` 入队；报文序列化失败只记 `failed`（没有 payload 可入队）；
+  补发带 `X-Athena-Retry`；
+- `AlertReceiptMetrics` 加 `retry(result)`；
+- `AlertNotifyConfiguration` 手工装配 notifier / service / scheduler。
+
+测试（alert-service 216 → 240，24 条新增）：
+
+| 用例 | 钉住什么 |
+| --- | --- |
+| `AlertNotifyRetryBackoffTest`（3） | 10s/20s/40s/80s/160s；`max-delay` 封顶；`attempts<1` 按第一次算 |
+| `AlertNotifyRetrySchedulerTest`（9） | 成功删行；失败 `attempts+1` 且下次在将来；到上限转死信；边界 `>=`；撞锁跳过；整轮抛异常不打死且放锁；开关关着一轮不做；`status` 只认 pending/dead；计数来自一条 `GROUP BY` |
+| `AlertNotifyRetryIntegrationTest`（7） | 首发失败入队（`attempts=1`）；到期重投成功即删且报文/签名与首发逐字相同、带 `X-Athena-Retry`；连败到上限 `DEAD`；重复入队不重置 `attempts`；死信 replay 后能发；replay 的 409/404；开关关着不入队 |
+| `AlertWebhookNotifierTest`（9 → 14） | 失败入队（含下次时间在将来、错误里带 `HTTP 503`）；成功不入队；`retry.enabled=false` 不入队；首发不带补发头/补发带次数；四类重投参数配错在构造期抛 |
+
+三条变异都被抓住：① 退避改线性 → 退避用例红（2 条）；
+② 上限判断 `>=` 改 `>` → 边界用例红（期望 0 dead 实得 1）；
+③ 重投时往报文尾部塞一个换行 → 「报文与签名和首发逐字相同」红。还原后模块 240 条全绿。
+
+一个装配上的坑：`AlertNotifyProperties.Retry` 是配置对象的内部类，**不是独立 bean**。
+第一版给 `AlertNotifyRetryService` 加 `@Service` 并构造器注入 `Retry`，整个上下文起不来
+（`No qualifying bean of type AlertNotifyProperties$Retry`），三个 `@SpringBootTest` 连坐 65 个错误。
+改成在 `AlertNotifyConfiguration` 里用 `@Bean` 手工 new（拿外层 `AlertNotifyProperties` 再取内层），
+与 `AlertWebhookNotifier` 同一个套路。

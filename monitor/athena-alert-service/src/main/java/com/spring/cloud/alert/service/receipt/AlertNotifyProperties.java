@@ -8,13 +8,15 @@ import java.time.Duration;
 /**
  * 告警出站通知配置，前缀 {@code athena.alert.notify}。
  *
- * <p>第一版只有 webhook 一条通道：一个 URL、一个 JSON 体、一个可选签名头。</p>
+ * <p>两条通道相关配置：{@code webhook} 管怎么发，{@code retry} 管发失败了怎么办。</p>
  */
 @Data
 @ConfigurationProperties(prefix = "athena.alert.notify")
 public class AlertNotifyProperties {
 
     private Webhook webhook = new Webhook();
+
+    private Retry retry = new Retry();
 
     /**
      * HTTP webhook 通道。
@@ -42,5 +44,55 @@ public class AlertNotifyProperties {
          * HMAC-SHA256 密钥。配了就在头上带 {@code X-Athena-Signature: sha256=<hex>}，空白当没配。
          */
         private String secret;
+    }
+
+    /**
+     * 首发失败之后的重投。关掉就退回「失败只记账」，不再入队。
+     *
+     * <p>默认打开：只要 webhook 开着，丢了通知就是事故，不该还要再记得开一个开关。</p>
+     */
+    @Data
+    public static class Retry {
+
+        /**
+         * 是否重投。{@code webhook.enabled=false} 时它没有意义（那种情况记 skipped，不入队）。
+         */
+        private boolean enabled = true;
+
+        /**
+         * 最多失败几次就转死信（含首发失败那一次）。必须 &gt;= 1。
+         */
+        private int maxAttempts = 5;
+
+        /**
+         * 第一次失败后等多久再试。
+         */
+        private Duration initialDelay = Duration.ofSeconds(10);
+
+        /**
+         * 退避倍数，必须 &gt; 1。
+         */
+        private double multiplier = 2;
+
+        /**
+         * 单次等待的上限，封顶后不再变长。必须 &gt;= initialDelay。
+         */
+        private Duration maxDelay = Duration.ofMinutes(5);
+
+        /**
+         * 扫描周期。
+         */
+        private Duration interval = Duration.ofSeconds(15);
+
+        /**
+         * 单轮最多发几条。
+         */
+        private int batchSize = 20;
+
+        /**
+         * 抢占租约：抢占时把 next_attempt_at 推到「现在 + 本值」，避免两个实例发同一条。
+         * 必须大于 {@code webhook.timeout}，否则还没发完租约就过期了。
+         */
+        private Duration claimLease = Duration.ofSeconds(60);
     }
 }

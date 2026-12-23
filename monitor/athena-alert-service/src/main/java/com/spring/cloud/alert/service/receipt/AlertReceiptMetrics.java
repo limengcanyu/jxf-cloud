@@ -39,6 +39,13 @@ public class AlertReceiptMetrics {
         registry.counter("athena.alert.notify", "channel", channel, "kind", kind, "result", result).increment();
     }
 
+    /**
+     * @param result queued / sent / failed / exhausted / replayed
+     */
+    public void retry(String result) {
+        registry.counter("athena.alert.notify.retry", "result", result).increment();
+    }
+
     public void ack() {
         registry.counter("athena.alert.ack").increment();
     }

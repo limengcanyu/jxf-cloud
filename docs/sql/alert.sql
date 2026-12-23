@@ -32,6 +32,28 @@ CREATE TABLE IF NOT EXISTS `alert_ack`
     PRIMARY KEY (`fingerprint`)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '告警确认：每个 fingerprint 最近一次';
 
+-- 出站通知的重投队列：首发失败才写一行，发成功即删；到上限转 DEAD 等人工。
+-- 一行 = 一条「还没发出去」或「发不出去」的通知，规模由失败量决定，不随告警总量增长。
+CREATE TABLE IF NOT EXISTS `alert_notify_retry`
+(
+    `id`              BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+    `channel`         VARCHAR(16)  NOT NULL DEFAULT 'webhook' COMMENT '通道，现在只有 webhook；留列是为了以后接第二个通道不用重建唯一键',
+    `fingerprint`     VARCHAR(64)  NOT NULL COMMENT '告警指纹',
+    `alert_name`      VARCHAR(128) NOT NULL COMMENT '告警名，排障时不用回查 alert_event',
+    `kind`            VARCHAR(16)  NOT NULL COMMENT 'firing / resolved，与指标标签同口径',
+    `starts_at`       DATETIME(3)  NOT NULL COMMENT '本轮开始时间，与 alert_event.starts_at 同义',
+    `payload`         MEDIUMTEXT   NOT NULL COMMENT '首发时序列化好的报文原文，重投原样发（签名才对得上）',
+    `status`          VARCHAR(16)  NOT NULL COMMENT 'PENDING 待重投 / DEAD 到上限',
+    `attempts`        INT          NOT NULL COMMENT '已失败次数，含首发失败那一次',
+    `next_attempt_at` DATETIME(3)  NOT NULL COMMENT '下次可发时间，兼作抢占租约',
+    `last_error`      VARCHAR(512) DEFAULT NULL COMMENT '最近一次失败原因，截断存',
+    `created_at`      DATETIME(3)  NOT NULL COMMENT '首发失败的时间',
+    `updated_at`      DATETIME(3)  NOT NULL COMMENT '最近一次尝试的时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_retry_target` (`channel`, `fingerprint`, `starts_at`, `kind`),
+    KEY `idx_retry_due` (`status`, `next_attempt_at`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT '告警通知重投队列：发成功即删，只留待发与死信';
+
 -- 发布记录：一次发布冒烟一行，monitor/athena-alert-service 的 /release/report 写入
 CREATE TABLE IF NOT EXISTS release_record (
   id BIGINT AUTO_INCREMENT PRIMARY KEY,
@@ -64,4 +86,3 @@ CREATE TABLE IF NOT EXISTS release_record (
   -- 加这列之前的老记录 batch_no 为 NULL，按批查永远读不到它们（那时没有批次概念，不补号）。
   KEY idx_release_batch (batch_no, application)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '发布冒烟记录';
-
