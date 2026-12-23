@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 #
-# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警链路（回执 / 通知 / 静默）+ 发布记录端到端跑一遍。
+# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警链路（回执 / 通知 / 通知重投与留存 / 静默）+ 发布记录端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 八段全跑
+#   ./scripts/drill.sh                      # 九段全跑
 #   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window release-report
+#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify alert-notify-chain silence-window release-report
 #
 # 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar 与 monitor/athena-alert-service/target/*-execute.jar。
 # 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、18085 alert、
-#       19094 alertmanager、19093 webhook（与日常探针错开）。
+#       19094 alertmanager、19093 webhook、19095 通知桩（与日常探针错开）。
 # 退出码：全部断言通过为 0，任何一条失败为 1。
 
 set -uo pipefail
@@ -22,6 +22,7 @@ KAFKA_PORT=19092
 ALERTMANAGER_CONTAINER="athena-drill-alertmanager"
 ALERTMANAGER_PORT=19094
 WEBHOOK_PORT=19093
+NOTIFY_PORT=19095
 MYSQL_PASSWORD=root
 LOG_DIR="${TMPDIR:-/tmp}/athena-drill"
 PIDS=()
@@ -42,7 +43,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify silence-window release-report)
+  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify alert-notify-chain silence-window release-report)
 fi
 
 ok() {
@@ -541,6 +542,245 @@ drill_alert_notify() {
   assert_eq "标题说了几条在响" "$(grep -cF '[FIRING 1] AthenaOutboxDeadLetters' "$inbox")" "1"
 }
 
+# 桩 webhook：读 mode 文件决定回 200 还是 500，收到的报文逐行落盘。
+# 用「文件当开关」而不是重启进程——重启会换端口、丢连接池，演练里没必要。
+start_notify_stub() {
+  local dir="$LOG_DIR/notify" inbox="$LOG_DIR/notify-hook.jsonl"
+  rm -rf "$dir"
+  mkdir -p "$dir"
+  printf 'ok' > "$dir/mode"
+  : > "$inbox"
+  lsof -ti "tcp:${NOTIFY_PORT}" 2>/dev/null | xargs -r kill -9 2>/dev/null
+
+  python3 - "$NOTIFY_PORT" "$inbox" "$dir/mode" <<'PYHOOK' &
+import http.server
+import sys
+
+port, inbox, modefile = int(sys.argv[1]), sys.argv[2], sys.argv[3]
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):  # noqa: N802 - 基类要求驼峰
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length).decode("utf-8", "replace")
+        try:
+            mode = open(modefile, encoding="utf-8").read().strip()
+        except OSError:
+            mode = "ok"
+        # 拒收时一行都不记：接收端只记「真的收到了」，否则「收到几条」的断言会把失败的也数进去
+        if mode != "fail":
+            with open(inbox, "a", encoding="utf-8") as handle:
+                handle.write(body.replace("\n", "\\n") + "\n")
+        self.send_response(500 if mode == "fail" else 200)
+        self.end_headers()
+
+    def do_GET(self):  # noqa: N802 - 探活用
+        self.send_response(200)
+        self.end_headers()
+
+    def log_message(self, *args):  # noqa: D401 - 静音访问日志
+        return
+
+
+http.server.HTTPServer(("127.0.0.1", port), Handler).serve_forever()
+PYHOOK
+  PIDS+=($!)
+
+  local i
+  for i in $(seq 1 20); do
+    [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${NOTIFY_PORT}/" 2>/dev/null)" = "200" ] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# 让桩下一个请求回 500（fail）还是 200（ok）
+notify_mode() {
+  printf '%s' "$1" > "$LOG_DIR/notify/mode"
+}
+
+# 往 alert-service 投一条 Alertmanager 同构报文；status 为 resolved 时自动带 endsAt
+post_chain_alert() {
+  local base="$1" fp="$2" name="$3" status="$4" starts="$5" ends=null
+  [ "$status" = "resolved" ] && ends="\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\""
+  curl -s -o /dev/null -X POST "$base/alertByAlertmanager" -H 'Content-Type: application/json' \
+    -d "{\"version\":\"4\",\"status\":\"${status}\",\"groupKey\":\"{}:{alertname=\\\"${name}\\\"}\",\"alerts\":[{\"status\":\"${status}\",\"labels\":{\"alertname\":\"${name}\",\"severity\":\"warning\",\"application\":\"order-service\"},\"annotations\":{\"summary\":\"演练：通知链路\",\"runbook_url\":\"https://example.invalid/runbook#alert-x\"},\"startsAt\":\"${starts}\",\"endsAt\":${ends},\"fingerprint\":\"${fp}\"}]}"
+}
+
+# 等重投表里某条到指定状态，最多 $4 秒
+wait_retry_status() {
+  local fp="$1" kind="$2" want="$3" seconds="$4" i current
+  for i in $(seq 1 "$seconds"); do
+    current="$(mysql_q alert "SELECT status FROM alert_notify_retry WHERE fingerprint='${fp}' AND kind='${kind}' LIMIT 1")"
+    [ "$current" = "$want" ] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# 等重投表里某条消失（发成功就从队列删掉，不留 SENT 行），最多 $3 秒
+wait_retry_gone() {
+  local fp="$1" kind="$2" seconds="$3" i left
+  for i in $(seq 1 "$seconds"); do
+    left="$(mysql_q alert "SELECT COUNT(*) FROM alert_notify_retry WHERE fingerprint='${fp}' AND kind='${kind}'")"
+    [ "$left" = "0" ] && return 0
+    sleep 1
+  done
+  return 1
+}
+
+# 等接收端里出现某段文本，最多 $1 秒
+wait_hook_text() {
+  local needle="$1" seconds="$2" i
+  local inbox="$LOG_DIR/notify-hook.jsonl"
+  for i in $(seq 1 "$seconds"); do
+    grep -qF "$needle" "$inbox" 2>/dev/null && return 0
+    sleep 1
+  done
+  return 1
+}
+
+drill_alert_notify_chain() {
+  echo
+  echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：告警通知链路（推不出去 → 入队 → 重投 / 死信 → replay → 清理）"
+  mysql_q mysql "CREATE DATABASE IF NOT EXISTS alert"
+  mysql_file alert "$ROOT_DIR/docs/sql/reliable-message.sql"
+  mysql_file alert "$ROOT_DIR/docs/sql/alert.sql"
+
+  if ! start_notify_stub; then
+    bad "桩 webhook 20s 内没起来"
+    return
+  fi
+
+  local base="http://127.0.0.1:18085"
+  local inbox="$LOG_DIR/notify-hook.jsonl"
+  # 重投压到 1s 一次、3 次即死信，演练在十几秒内就能把整条链走完；
+  # 生产默认是 10s 起、5 次转死信（见 application.yml）。
+  local json='{"athena":{"alert":{"notify":{"webhook":{"enabled":true,"url":"http://127.0.0.1:19095/hook","timeout":"3s"},"retry":{"maxAttempts":3,"initialDelay":"1s","multiplier":2,"maxDelay":"1s","interval":"1s","claimLease":"30s","archive":{"retention":"7d"}}},"retention":{"days":30}}}}'
+  start_service drill-alert-chain athena-alert-service 18085 \
+    SPRING_KAFKA_LISTENER_AUTO_STARTUP=false "SPRING_APPLICATION_JSON=$json"
+
+  local starts body fp1="drill-chain-1" fp2="drill-chain-2" fp3="drill-chain-3" fp4="drill-chain-4"
+  starts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+
+  # 1. 对端挂了：告警照样 200 落库，通知失败进重投队列而不是让 Alertmanager 重投
+  notify_mode fail
+  post_chain_alert "$base" "$fp1" AthenaDrillChain firing "$starts"
+  assert_eq "对端 500 时告警仍落库" "$(mysql_q alert "SELECT COUNT(*) FROM alert_event WHERE fingerprint='$fp1'")" "1"
+  if wait_retry_status "$fp1" firing PENDING 15; then
+    ok "首发失败已入重投队列（PENDING）"
+  else
+    bad "首发失败没有入重投队列：$(mysql_q alert "SELECT status FROM alert_notify_retry WHERE fingerprint='$fp1'")"
+  fi
+  assert_ge "指标 notify failed 计数" \
+    "$(metric_value 18085 athena_alert_notify_total 'result="failed"')" "1"
+
+  # 2. 对端恢复：同一轮重投把它发出去
+  notify_mode ok
+  if wait_retry_gone "$fp1" firing 20; then
+    ok "对端恢复后重投成功（发出去就从队列删掉）"
+  else
+    bad "重投没有成功：$(mysql_q alert "SELECT status, attempts, last_error FROM alert_notify_retry WHERE fingerprint='$fp1' AND kind='firing'")"
+  fi
+  if wait_hook_text '"alertname":"AthenaDrillChain"' 10; then
+    ok "接收端真的收到了这条通知"
+  else
+    bad "接收端没收到 AthenaDrillChain"
+  fi
+  assert_eq "补发的报文带 firing" "$(grep -c '"fingerprint":"drill-chain-1".*"status":"FIRING"' "$inbox")" "1"
+  assert_ge "指标 retry sent 计数" \
+    "$(metric_value 18085 athena_alert_notify_retry_total 'result="sent"')" "1"
+
+  # 3. 恢复通知：复用同一行事件，推第二条
+  post_chain_alert "$base" "$fp1" AthenaDrillChain resolved "$starts"
+  if wait_hook_text '"status":"RESOLVED"' 15; then
+    ok "恢复通知也推出去了（status=RESOLVED）"
+  else
+    bad "恢复通知没推出去"
+  fi
+  assert_eq "恢复复用同一行事件" "$(mysql_q alert "SELECT COUNT(*) FROM alert_event WHERE fingerprint='$fp1'")" "1"
+  if wait_retry_gone "$fp1" resolved 15; then
+    ok "恢复通知发出去之后也没在队列里留下"
+  else
+    bad "恢复通知还卡在队列里：$(mysql_q alert "SELECT status FROM alert_notify_retry WHERE fingerprint='$fp1' AND kind='resolved'")"
+  fi
+
+  # 4. 一直发不出去：3 次之后转死信，Gauge 立刻能看到
+  notify_mode fail
+  post_chain_alert "$base" "$fp2" AthenaDrillDead firing "$starts"
+  if wait_retry_status "$fp2" firing DEAD 30; then
+    ok "3 次都失败后转死信（DEAD）"
+  else
+    bad "没有转死信：$(mysql_q alert "SELECT status, attempts FROM alert_notify_retry WHERE fingerprint='$fp2'")"
+  fi
+  assert_eq "死信 attempts 就是 max-attempts" \
+    "$(mysql_q alert "SELECT attempts FROM alert_notify_retry WHERE fingerprint='$fp2' AND kind='firing'")" "3"
+  assert_eq "死信 Gauge 为 1" "$(metric_value 18085 athena_alert_notify_retry_dead)" "1"
+  assert_eq "summary 里 dead=1" \
+    "$(curl -s "$base/alert/notify/retries/summary" \
+      | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["dead"])')" "1"
+
+  # 5. 人工回血：replay 之后照样发得出去
+  notify_mode ok
+  local dead_id
+  dead_id="$(mysql_q alert "SELECT id FROM alert_notify_retry WHERE fingerprint='$fp2' AND kind='firing'")"
+  assert_eq "replay 返回成功" \
+    "$(curl -s -X POST "$base/alert/notify/retries/$dead_id/replay" -H 'Content-Type: application/json' | json_field code)" "0"
+  if wait_retry_gone "$fp2" firing 20; then
+    ok "replay 之后这条发出去了（队列里也删掉了）"
+  else
+    bad "replay 之后仍是 $(mysql_q alert "SELECT status FROM alert_notify_retry WHERE fingerprint='$fp2' AND kind='firing'")"
+  fi
+  if wait_hook_text '"alertname":"AthenaDrillDead"' 10; then
+    ok "接收端收到了 replay 的这一条"
+  else
+    bad "接收端没收到 AthenaDrillDead"
+  fi
+
+  # 6. 死信清理：只删 DEAD，还排着队的 PENDING 一条都不动
+  notify_mode fail
+  post_chain_alert "$base" "$fp3" AthenaDrillPending firing "$starts"
+  if wait_retry_status "$fp3" firing PENDING 15; then
+    ok "再造一条还在排队的（PENDING）用来对照"
+  else
+    bad "第三条没有进队列"
+  fi
+  # 又一条死信（replay 那条发成功就从队列删掉了，没法拿它当清理对象）
+  post_chain_alert "$base" "$fp4" AthenaDrillDeadOld firing "$starts"
+  if wait_retry_status "$fp4" firing DEAD 30; then
+    ok "再造一条死信，用来验清理"
+  else
+    bad "第四条没有转死信"
+  fi
+  # 把 fp3 钉成「排着队、已经 40 天没动、下一轮还在一小时后」：这类行任何情况下都不该被清理
+  mysql_q alert "UPDATE alert_notify_retry SET status='PENDING', attempts=1, next_attempt_at=NOW(3) + INTERVAL 1 HOUR, updated_at=NOW(3) - INTERVAL 40 DAY WHERE fingerprint='$fp3'" >/dev/null
+  mysql_q alert "UPDATE alert_notify_retry SET updated_at=NOW(3) - INTERVAL 40 DAY WHERE fingerprint='$fp4'" >/dev/null
+  body="$(curl -s -X POST "$base/alert/notify/retries/purge" -H 'Content-Type: application/json')"
+  assert_eq "清理删掉 1 条死信" "$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["deleted"])')" "1"
+  assert_eq "死信那条已不在" \
+    "$(mysql_q alert "SELECT COUNT(*) FROM alert_notify_retry WHERE fingerprint='$fp4'")" "0"
+  assert_eq "PENDING 那条留着（只清 DEAD）" \
+    "$(mysql_q alert "SELECT COUNT(*) FROM alert_notify_retry WHERE fingerprint='$fp3' AND status='PENDING'")" "1"
+
+  # 7. 事件留存：只删已恢复且超窗的，FIRING 一行不动
+  # fp1 已恢复且 40 天前 → 该删；fp2 还在响、也 40 天前 → 再老也不许删（这一条最关键）
+  mysql_q alert "UPDATE alert_event SET received_at=NOW(3) - INTERVAL 40 DAY WHERE fingerprint='$fp1'" >/dev/null
+  mysql_q alert "UPDATE alert_event SET received_at=NOW(3) - INTERVAL 40 DAY WHERE fingerprint='$fp2'" >/dev/null
+  body="$(curl -s "$base/alert/events/retention")"
+  assert_eq "预演：可删 1 条（超期 FIRING 不算）" "$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["deletable"])')" "1"
+  assert_eq "预演：FIRING 3 条不删" "$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["firing"])')" "3"
+  assert_eq "预演不改数据" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_event')" "4"
+  body="$(curl -s -X POST "$base/alert/events/purge" -H 'Content-Type: application/json')"
+  assert_eq "清理删掉 1 条已恢复事件" \
+    "$(printf '%s' "$body" | python3 -c 'import json,sys; print(json.load(sys.stdin)["data"]["deletedEvents"])')" "1"
+  assert_eq "还在响的三条都留着" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_event')" "3"
+  assert_eq "已恢复那条真没了" "$(mysql_q alert "SELECT COUNT(*) FROM alert_event WHERE fingerprint='$fp1'")" "0"
+  assert_eq "超期还在响的那条没被删" \
+    "$(mysql_q alert "SELECT COUNT(*) FROM alert_event WHERE fingerprint='$fp2' AND status='FIRING'")" "1"
+  assert_eq "确认记录不受影响（没有 ack，仍是 0 行）" "$(mysql_q alert 'SELECT COUNT(*) FROM alert_ack')" "0"
+  assert_ge "指标 event purged 计数" "$(metric_value 18085 athena_alert_event_purged_total)" "1"
+}
+
 drill_silence_window() {
   echo
   echo "== 演练 ${DRILL_NO}/${DRILL_TOTAL}：发布静默（静默期内不投递、解除后恢复）"
@@ -719,7 +959,7 @@ require python3
 # 前五段与 release-report 要数据库；alert-notify / silence-window 不用起 MySQL
 for drill in "${DRILLS[@]}"; do
   case "$drill" in
-    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay|alert-receipt|release-report)
+    order-archive-recovery|stock-archive-trigger|point-expire-trigger|outbox-replay|alert-receipt|alert-notify-chain|release-report)
       start_mysql
       mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_order"
       mysql_q mysql "CREATE DATABASE IF NOT EXISTS seata_stock"
@@ -739,6 +979,7 @@ for drill in "${DRILLS[@]}"; do
     outbox-replay) drill_outbox_replay ;;
     alert-receipt) drill_alert_receipt ;;
     alert-notify) drill_alert_notify ;;
+    alert-notify-chain) drill_alert_notify_chain ;;
     silence-window) drill_silence_window ;;
     release-report) drill_release_report ;;
     *) echo "未知演练：$drill" >&2; exit 2 ;;
