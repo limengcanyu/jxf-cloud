@@ -30,11 +30,15 @@ public class PointIdempotencyConflictRecorder {
 
     private final TransactionTemplate transactionTemplate;
 
+    private final PointConflictMetrics metrics;
+
     public PointIdempotencyConflictRecorder(PointIdempotencyConflictRepository repository,
-                                            PlatformTransactionManager transactionManager) {
+                                            PlatformTransactionManager transactionManager,
+                                            PointConflictMetrics metrics) {
         this.repository = repository;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        this.metrics = metrics;
     }
 
     /**
@@ -45,7 +49,9 @@ public class PointIdempotencyConflictRecorder {
         try {
             transactionTemplate.executeWithoutResult(status -> repository.insert(kind, bizKey, expectedCode,
                     expectedCount, actualCode, actualCount));
+            metrics.recorded(kind);
         } catch (RuntimeException e) {
+            metrics.failed();
             log.warn("冲突明细未写入：kind={}, bizKey={}, 已入账 {}/{}，本次 {}/{}",
                     kind, bizKey, expectedCode, expectedCount, actualCode, actualCount, e);
         }

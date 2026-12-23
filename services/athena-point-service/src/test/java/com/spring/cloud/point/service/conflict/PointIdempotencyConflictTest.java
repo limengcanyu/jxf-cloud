@@ -60,6 +60,8 @@ class PointIdempotencyConflictTest {
 
     private PointDeductService deductService;
 
+    private PointConflictMetrics conflictMetrics;
+
     @BeforeEach
     void setUp() {
         DriverManagerDataSource dataSource = new DriverManagerDataSource();
@@ -73,9 +75,10 @@ class PointIdempotencyConflictTest {
         }
 
         DataSourceTransactionManager transactionManager = new DataSourceTransactionManager(dataSource);
+        conflictMetrics = new PointConflictMetrics(new SimpleMeterRegistry());
         PointIdempotencyConflictRecorder recorder =
                 new PointIdempotencyConflictRecorder(new PointIdempotencyConflictRepository(jdbcTemplate),
-                        transactionManager);
+                        transactionManager, conflictMetrics);
         PointLotRepository lotRepository = new PointLotRepository(jdbcTemplate);
         PointLotProperties properties = new PointLotProperties();
         properties.setTtl(java.time.Duration.ofDays(365));
@@ -132,6 +135,36 @@ class PointIdempotencyConflictTest {
         adjustService.adjust(new PointAdjustRequest("A-2", ACCOUNT, 5, PointAdjustService.MODE_COMPENSATE, "r", "rock"));
 
         assertEquals(0, conflicts().size());
+    }
+
+    @Test
+    @DisplayName("冲突写入成功后 athena.point.conflict{kind} 跟着涨")
+    void countsConflictMetric() {
+        credit(ACCOUNT, "seed-metric", 100);
+        deductService.deduct(new PointDeductRequest("D-M1", ACCOUNT, 10, null));
+        assertThrows(ApiException.class, () -> deductService.deduct(new PointDeductRequest("D-M1", ACCOUNT, 20, null)));
+
+        assertEquals(1.0, conflictMetrics.recordedCount("DEDUCT"));
+        assertEquals(0.0, conflictMetrics.recordedCount("ADJUST"), "别的路径不该被算进来");
+        assertEquals(0.0, conflictMetrics.failedCount());
+    }
+
+    @Test
+    @DisplayName("明细表没了：写失败计数 +1，业务仍按 409 返回而不是 500")
+    void countsFailedMetricWhenDetailCannotBeWritten() {
+        credit(ACCOUNT, "seed-metric-fail", 100);
+        deductService.deduct(new PointDeductRequest("D-M2", ACCOUNT, 10, null));
+        jdbcTemplate.execute("DROP TABLE point_idempotency_conflict");
+        try {
+            ApiException error = assertThrows(ApiException.class,
+                    () -> deductService.deduct(new PointDeductRequest("D-M2", ACCOUNT, 20, null)));
+
+            assertEquals(HttpStatus.CONFLICT, error.getStatus());
+            assertEquals(1.0, conflictMetrics.failedCount());
+            assertEquals(0.0, conflictMetrics.recordedCount("DEDUCT"), "失败不计成功");
+        } finally {
+            initSchema();
+        }
     }
 
     @Test

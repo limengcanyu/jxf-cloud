@@ -1,6 +1,7 @@
 package com.spring.cloud.point.service.adjust;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.point.service.conflict.PointConflictMetrics;
 import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRecorder;
 import com.spring.cloud.point.service.conflict.PointIdempotencyConflictRepository;
 import com.spring.cloud.point.service.dto.PointAdjustRequest;
@@ -86,7 +87,8 @@ class PointAdjustServiceTest {
         adjustRepository = new PointAdjustRepository(jdbcTemplate);
         DataSourceTransactionManager transactionManager = new DataSourceTransactionManager(dataSource);
         conflictRecorder = new PointIdempotencyConflictRecorder(
-                new PointIdempotencyConflictRepository(jdbcTemplate), transactionManager);
+                new PointIdempotencyConflictRepository(jdbcTemplate), transactionManager,
+                new PointConflictMetrics(new SimpleMeterRegistry()));
         service = new PointAdjustService(adjustRepository, new PointLotRepository(jdbcTemplate),
                 lotProperties(), transactionManager, conflictRecorder, registry);
     }

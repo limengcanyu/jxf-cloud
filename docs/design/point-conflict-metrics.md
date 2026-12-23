@@ -65,3 +65,34 @@
    失败计数只数失败；同一 `kind` 的 Counter 实例被复用（不重复注册）。
 2. `PointIdempotencyConflictTest`（真库）加两条：409 之后 `athena.point.conflict{kind=deduct}` 为 1；
    把明细表删掉再触发一次冲突 → `athena.point.conflict.failed` 为 1、业务仍按 409 返回、不抛 500。
+
+## 7. 已开发并测过
+
+改动面（三处）：
+
+- 新增 `athena-point-service` 的 `conflict/PointConflictMetrics`：构造注入 `MeterRegistry`，
+  `recorded(kind)` 按 `kind` 缓存 Counter（`ConcurrentHashMap`，标签值 `toLowerCase()`），
+  `failed()` 走构造期注册好的 `athena.point.conflict.failed`；`recordedCount(kind)` / `failedCount()`
+  给测试用，包内可见。
+- `PointIdempotencyConflictRecorder` 构造器加第三个参数；`executeWithoutResult` 之后 `recorded(kind)`，
+  `catch` 里先 `failed()` 再打 `WARN`。
+- 装配不用改（两个都是 `@Component`，构造注入），但五处直接 `new` 的测试要补参数：
+  `PointAdjustQueryTest`（mock 仓库）、`PointAdjustServiceTest`、`PointDeductServiceTest`、
+  `PointDeductLotTest`、`PointIdempotencyConflictTest`（这条把 `PointConflictMetrics` 提成字段，好在用例里读）。
+
+测试（point-service 152 → 158）：
+
+| 用例 | 钉住什么 |
+| --- | --- |
+| `PointIdempotencyConflictMetricsTest`（4） | 同 `kind` 两次 = 2 且注册的标签是小写 `deduct`；`DEDUCT`/`ADJUST`/`CREDIT` 各数各的，没出现过的 `kind` 是 0 不是 null；同一 `kind` 只注册一个 Counter；`failed()` 只动失败计数 |
+| `PointIdempotencyConflictTest#countsConflictMetric` | 真库 409 之后 `recordedCount("DEDUCT")` 为 1、`ADJUST` 仍为 0（不串路径）、失败为 0 |
+| `PointIdempotencyConflictTest#countsFailedMetricWhenDetailCannotBeWritten` | `DROP TABLE point_idempotency_conflict` 再撞一次：`failedCount` 为 1、成功计数仍 0、业务照样 409（不是 500），`finally` 里重建表以免污染后续用例 |
+
+两条变异都被抓住：① 拿掉 `metrics.recorded(kind)` → `countsConflictMetric` 红（期望 1 实得 0）；
+② 标签不做 `toLowerCase()` → 指标单测两条红（按小写标签取不到 Counter，`NoSuchElementException`）。
+还原后模块 158 条全绿。
+
+一个测试写法上的坑：验证「写失败也要计数」必须真的让库拒绝写入。第一版想用 mock 仓库抛异常，
+但 `Recorder` 的 `transactionTemplate` 是 `REQUIRES_NEW`，mock 不参与事务，抛异常确实会走到 `catch`——
+不过这样只测了 `catch` 分支，测不到「真库里表没了」这条现实路径。最后选 `DROP TABLE` + `finally` 重建，
+代价是这条用例不能和别的用例并行跑（同一个库）。
