@@ -5,7 +5,9 @@ import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.entity.Stock;
 import com.spring.cloud.stock.service.entity.StockDeduct;
+import com.spring.cloud.stock.service.entity.StockLedger;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
+import com.spring.cloud.stock.service.mapper.StockLedgerMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
 import com.spring.cloud.stock.service.metrics.StockDeductAppliedMetrics;
 import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
@@ -65,6 +67,9 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
     private StockDeductMapper stockDeductMapper;
 
     @Autowired
+    private StockLedgerMapper stockLedgerMapper;
+
+    @Autowired
     private StockDeductRejectionMetrics rejectionMetrics;
 
     @Autowired
@@ -117,8 +122,29 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
             reject(HttpStatus.CONFLICT, StockDeductRejectionMetrics.INSUFFICIENT,
                     "库存不足，当前 " + current + "，需要 " + count);
         }
+        // 先读回余额再记账：deduct 的 UPDATE 还持着行锁，这一读必然是本事务写后的值，
+        // 别的事务进不来，balance_after 的链不会写交错（见 stock-ledger.md 第 4 节）
+        int balanceAfter = remaining(code);
+        recordLedger(code, deductNo, count, balanceAfter);
         appliedMetrics.record(StockDeductAppliedMetrics.APPLIED);
-        return new StockDeductResult(deductNo, code, count, remaining(code), true);
+        return new StockDeductResult(deductNo, code, count, balanceAfter, true);
+    }
+
+    /**
+     * 记一笔出库账。同事务：扣减成功但记账失败就让整笔回滚，宁可让调用方重试——
+     * 只扣不记会立刻让账本与余额分叉，而且分叉之前没人会发现。
+     *
+     * <p>{@code ref_no} 用 {@code deductNo}：幂等键就是「这一笔」的唯一标识，
+     * 对账时 {@code stock_deduct} 与 {@code stock_ledger} 能直接 join。</p>
+     */
+    private void recordLedger(String commodityCode, String deductNo, int count, int balanceAfter) {
+        stockLedgerMapper.insert(new StockLedger()
+                .setCommodityCode(commodityCode)
+                .setKind(StockLedger.OUT)
+                .setDelta(-count)
+                .setBalanceAfter(balanceAfter)
+                .setRefNo(deductNo)
+                .setCreatedAt(LocalDateTime.now(ZONE)));
     }
 
     /**

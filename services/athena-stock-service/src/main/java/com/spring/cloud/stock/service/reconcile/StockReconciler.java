@@ -1,0 +1,98 @@
+package com.spring.cloud.stock.service.reconcile;
+
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BalanceMismatch;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Gauge;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.time.ZonedDateTime;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 库存对账：账实相符、账链连续、扣减有账、从未记账四条，只报告不修复。
+ *
+ * <p>不自动修复的理由同积分对账（{@code docs/design/stock-ledger.md} 第 9 节）：不一致时
+ * 无法判断该信谁，自动重算会把人工调整抹掉，而且没有审计留痕。</p>
+ */
+@Slf4j
+public class StockReconciler {
+
+    /**
+     * 累计发现的不一致条数。
+     */
+    public static final String MISMATCH_METRIC = "athena.stock.reconcile.mismatch";
+
+    /**
+     * 最近一轮的不一致条数，告警看它。
+     */
+    public static final String LAST_MISMATCH_METRIC = "athena.stock.reconcile.last.mismatch";
+
+    private final StockReconcileRepository repository;
+
+    private final int maxMismatch;
+
+    private final Counter mismatchCounter;
+
+    private final AtomicInteger lastMismatch = new AtomicInteger();
+
+    public StockReconciler(StockReconcileRepository repository, MeterRegistry meterRegistry, int maxMismatch) {
+        if (maxMismatch <= 0) {
+            throw new IllegalArgumentException("athena.stock.reconcile.max-mismatch 必须大于 0：" + maxMismatch);
+        }
+        this.repository = repository;
+        this.maxMismatch = maxMismatch;
+        this.mismatchCounter = Counter.builder(MISMATCH_METRIC)
+                .description("库存对账累计发现的不一致条数")
+                .register(meterRegistry);
+        // 不带 commodityCode 标签：商品编码基数不可控，打标签会把 Prometheus 打爆，具体商品只进日志与端点
+        Gauge.builder(LAST_MISMATCH_METRIC, lastMismatch, AtomicInteger::doubleValue)
+                .description("库存对账最近一轮发现的不一致条数")
+                .register(meterRegistry);
+    }
+
+    /**
+     * 跑一轮对账。只读，多实例并发跑结果一致，只是日志重复。
+     */
+    public StockReconcileReport reconcileOnce() {
+        ZonedDateTime checkedAt = ZonedDateTime.now();
+        List<BalanceMismatch> balanceMismatches = repository.findBalanceMismatches(maxMismatch);
+        List<BrokenLink> brokenLinks = repository.findBrokenLinks(maxMismatch);
+        List<DeductWithoutLedger> deductsWithoutLedger = repository.findDeductsWithoutLedger(maxMismatch);
+        List<MissingLedger> missingLedger = repository.findMissingLedger(maxMismatch);
+
+        for (BalanceMismatch mismatch : balanceMismatches) {
+            log.error("库存账实不符：commodityCode={}, balance={}, ledgerBalance={}, diff={}",
+                    mismatch.commodityCode(), mismatch.balance(), mismatch.ledgerBalance(), mismatch.diff());
+        }
+        for (BrokenLink link : brokenLinks) {
+            log.error("库存账链断裂：commodityCode={}, id={}, delta={}, balanceAfter={}, prevBalance={}, diff={}",
+                    link.commodityCode(), link.id(), link.delta(), link.balanceAfter(), link.prevBalance(),
+                    link.diff());
+        }
+        for (DeductWithoutLedger missing : deductsWithoutLedger) {
+            log.error("库存扣减没有记账：deductNo={}, commodityCode={}, count={}",
+                    missing.deductNo(), missing.commodityCode(), missing.count());
+        }
+        for (MissingLedger missing : missingLedger) {
+            log.error("库存从未记账：commodityCode={}, balance={}", missing.commodityCode(), missing.balance());
+        }
+
+        int total = balanceMismatches.size() + brokenLinks.size() + deductsWithoutLedger.size()
+                + missingLedger.size();
+        mismatchCounter.increment(total);
+        lastMismatch.set(total);
+        if (total == 0) {
+            log.info("库存对账通过：未发现不一致");
+        } else {
+            log.warn("库存对账发现 {} 条不一致：账实 {} 条，账链 {} 条，扣减无账 {} 条，从未记账 {} 条", total,
+                    balanceMismatches.size(), brokenLinks.size(), deductsWithoutLedger.size(),
+                    missingLedger.size());
+        }
+        return new StockReconcileReport(checkedAt, maxMismatch, balanceMismatches, brokenLinks,
+                deductsWithoutLedger, missingLedger, total);
+    }
+}

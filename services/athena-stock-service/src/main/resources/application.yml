@@ -14,6 +14,15 @@ spring:
     username: ${DB_USERNAME:root}
     password: ${DB_PASSWORD:}
 
+athena:
+  stock:
+    # 库存对账：默认只开端点，定时器关着（全表扫描，不该在开发环境里跑）
+    # GET /stock/reconciler 随时可手工跑一轮，见 docs/design/stock-ledger.md
+    reconcile:
+      enabled: ${STOCK_RECONCILE_ENABLED:false}
+      interval: ${STOCK_RECONCILE_INTERVAL:24h}
+      max-mismatch: ${STOCK_RECONCILE_MAX_MISMATCH:20}
+
 logging:
   file:
     name: "${LOG_PATH:./logs}/spring-cloud-stock-service.log"

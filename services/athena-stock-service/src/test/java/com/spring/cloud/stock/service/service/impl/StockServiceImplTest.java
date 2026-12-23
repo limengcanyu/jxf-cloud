@@ -4,13 +4,16 @@ import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.entity.StockDeduct;
+import com.spring.cloud.stock.service.entity.StockLedger;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
+import com.spring.cloud.stock.service.mapper.StockLedgerMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
 import com.spring.cloud.stock.service.metrics.StockDeductAppliedMetrics;
 import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -46,6 +49,12 @@ class StockServiceImplTest {
 
     @Mock
     private StockDeductMapper stockDeductMapper;
+
+    /**
+     * 扣减成功后要记账，不注入就是 NPE——单测只关心「记账被调到了」，内容由真库测试验。
+     */
+    @Mock
+    private StockLedgerMapper stockLedgerMapper;
 
     @Mock
     private StockDeductRejectionMetrics rejectionMetrics;
@@ -183,6 +192,38 @@ class StockServiceImplTest {
         verify(rejectionMetrics, never()).record(anyString());
         verify(appliedMetrics).record(StockDeductAppliedMetrics.APPLIED);
         verify(appliedMetrics, never()).record(StockDeductAppliedMetrics.SKIPPED);
+    }
+
+    @Test
+    @DisplayName("扣减成功写一行出库账：负 delta、快照取扣完的余额、ref_no 用 deductNo")
+    void recordsLedgerOnSuccess() {
+        when(stockDeductMapper.insert(any(StockDeduct.class))).thenReturn(1);
+        when(stockMapper.deduct("product-1", 30)).thenReturn(1);
+        when(stockMapper.selectCountByCommodityCode("product-1")).thenReturn(70);
+
+        stockService.deduct(new StockDeductRequest("L0001", "product-1", 30));
+
+        ArgumentCaptor<StockLedger> captor = ArgumentCaptor.forClass(StockLedger.class);
+        verify(stockLedgerMapper).insert(captor.capture());
+        StockLedger ledger = captor.getValue();
+        assertEquals(StockLedger.OUT, ledger.getKind());
+        assertEquals(-30, ledger.getDelta());
+        assertEquals(70, ledger.getBalanceAfter(), "快照必须是扣完之后的余额");
+        assertEquals("L0001", ledger.getRefNo());
+        assertEquals("product-1", ledger.getCommodityCode());
+    }
+
+    @Test
+    @DisplayName("库存不足不记账：409 会回滚，账本不能留孤儿行")
+    void doesNotRecordLedgerWhenInsufficient() {
+        when(stockDeductMapper.insert(any(StockDeduct.class))).thenReturn(1);
+        when(stockMapper.deduct("product-1", 9)).thenReturn(0);
+        when(stockMapper.selectCountByCommodityCode("product-1")).thenReturn(4);
+
+        assertThrows(ApiException.class,
+                () -> stockService.deduct(new StockDeductRequest("L0002", "product-1", 9)));
+
+        verify(stockLedgerMapper, never()).insert(any(StockLedger.class));
     }
 
     private void assertRejected(String reason, StockDeductRequest request) {

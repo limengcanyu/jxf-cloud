@@ -103,6 +103,7 @@ class StockDeductIntegrationTest {
 
     @BeforeEach
     void clean() {
+        jdbcTemplate.update("DELETE FROM stock_ledger");
         jdbcTemplate.update("DELETE FROM stock_tbl");
         jdbcTemplate.update("DELETE FROM stock_deduct");
     }

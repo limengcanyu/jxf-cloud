@@ -233,3 +233,50 @@ LIMIT ?
 - **不做多仓 / 批次维度**。现在一个商品一个余额，加仓库和批次要改主键与全链路，先要账实相符。
 - **不按时间段抽样对账**。全表扫描一天一次可以接受，先要正确性。
 - **不加分布式锁**。只读查询多实例并发跑结果一致，只是日志重复。
+## 10. 已开发记录（2026-12-23）
+
+### 10.1 落地内容
+
+新增：
+
+- `docs/sql/stock.sql` 追加 `stock_ledger`（三条 CHECK + `uk_kind_ref` + `idx_commodity_id`）与末尾的开账语句；
+- `entity/StockLedger.java`、`mapper/StockLedgerMapper.java`；
+- `reconcile/StockReconcileProperties.java`、`StockReconcileRepository.java`、`StockReconciler.java`、
+  `StockReconcileScheduler.java`、`StockReconcileConfiguration.java`、`StockReconcilerController.java`、
+  `StockReconcileReport.java`（四个明细 record 都是嵌套类型）；
+- `deploy/monitoring/prometheus/rules/athena-stock-reconcile.yml`（`AthenaStockReconcileMismatch`）。
+
+改动：
+
+- `StockServiceImpl.deduct`：扣减成功后读回余额、同事务记一行 `OUT`；
+- `application.yml`：`athena.stock.reconcile.{enabled,interval,max-mismatch}`；
+- `StockDeductIntegrationTest.clean()` 与 `StockServiceImplTest`（补 `@Mock StockLedgerMapper` + 两条用例）；
+- `docs/runbook.md` 补 `AthenaStockReconcileMismatch` 小节，`README.md` / `TESTING.md` / `docs/design/README.md` 同步。
+
+### 10.2 装配与积分对账的一处刻意不同
+
+积分对账整体挂在 `@ConditionalOnProperty` 上（没端点，跟着开关走）。这里拆成两层：
+
+- 对账器 `StockReconciler` 始终装配 —— `GET /stock/reconciler` 是排查时最常用的入口，
+  不能因为「定时器关着」就用不了；
+- 只有 `StockReconcileScheduler` 受 `enabled` 控制。
+
+`StockReconcilerTest.reconcilerOnlyByDefault` 钉住了这个差别（默认 1 个 reconciler、0 个 scheduler）。
+
+### 10.3 变异验证
+
+| 变异 | 结果 |
+| --- | --- |
+| 注释掉 `recordLedger(...)` 调用（只扣不记） | 账本 3 条用例红：`writesOutLedgerRow`、`replayDoesNotWriteSecondRow`、`concurrentDeductsKeepChainContinuous` |
+| 账实 SQL 的 `WHERE s.count <> l.balance_after` 改成 `WHERE 1 = 1` | 对账 4 条红：正常库不再零误报、`recordsMetrics` 的 Gauge 也错、`findsBrokenLink` 与 `findsMissingLedger` 的「不该进这一栏」被打破 |
+
+### 10.4 三个坑
+
+1. **改一笔快照会断两处。** 第一版断言「改中间一笔 → 断链 1 条」，实测 2 条：它自己
+   （`balance_after` ≠ 上一笔 + 本笔 delta）和它的下一笔（下一笔的 `prev` 变成了被改后的值）。
+   这不是 bug，是逐行判断的必然结果；断言改成逐条校验两行各自的 `diff`（-2 与 +2）。
+2. **并发屏障的方数必须等于线程数。** 第一版线程池 `newFixedThreadPool(min(n, 8))` + `CyclicBarrier(n)`，
+   20 笔任务时线程只凑到 8 方，全部 `BrokenBarrierException`。
+3. **`StockServiceImplTest` 加了依赖必须补 `@Mock`。** `@InjectMocks` 不会给新增的
+   `StockLedgerMapper` 造代理，不补就是成功路径 NPE——而失败路径（参数校验、库存不足前）不碰记账，
+   所以只有「成功」那几条会红，很容易误判成偶发。

@@ -31,3 +31,32 @@ CREATE TABLE IF NOT EXISTS stock_deduct
     KEY idx_commodity_created (commodity_code, created_at)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='库存扣减幂等记录';
+
+-- 库存账本：每笔变动一行，带变动后的余额快照（见 docs/design/stock-ledger.md）
+-- 记 balance_after 而不只记 delta，是为了「账链」——相邻两笔的差必须等于本笔 delta，
+-- 一断就能定位到具体 id；末笔的快照与 stock_tbl.count 直接比对就是账实相符，不需要期初也能判。
+CREATE TABLE IF NOT EXISTS stock_ledger
+(
+    id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    commodity_code VARCHAR(255)    NOT NULL COMMENT '商品编码',
+    kind           VARCHAR(16)     NOT NULL COMMENT 'IN 入库 / OUT 出库 / ADJUST 调整',
+    delta          INT             NOT NULL COMMENT '带符号变动，OUT 为负',
+    balance_after  INT             NOT NULL COMMENT '本笔之后的库存快照',
+    ref_no         VARCHAR(64)     NOT NULL COMMENT '来源单号：OUT 用 deduct_no，期初用 opening-<商品>',
+    created_at     DATETIME(3)     NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_kind_ref (kind, ref_no),
+    KEY idx_commodity_id (commodity_code, id),
+    CONSTRAINT chk_ledger_kind CHECK (kind IN ('IN', 'OUT', 'ADJUST')),
+    CONSTRAINT chk_ledger_delta CHECK ((kind = 'OUT' AND delta < 0) OR (kind <> 'OUT' AND delta <> 0))
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='库存账本';
+
+-- 开账：给还没有账的商品补一条 IN 期初，balance_after 取当下余额。
+-- NOT EXISTS 让它幂等；它不追溯历史——开账之前发生过的扣减没有余额快照，补不出来，
+-- 对账的「扣减无账」也以每个商品的开账时间为下界，不把开账前的扣减报成漏账。
+INSERT INTO stock_ledger (commodity_code, kind, delta, balance_after, ref_no, created_at)
+SELECT s.commodity_code, 'IN', s.count, s.count, CONCAT('opening-', s.commodity_code), NOW(3)
+FROM stock_tbl s
+WHERE s.count > 0
+  AND NOT EXISTS (SELECT 1 FROM stock_ledger l WHERE l.commodity_code = s.commodity_code);

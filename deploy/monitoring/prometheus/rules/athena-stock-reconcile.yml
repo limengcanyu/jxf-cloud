@@ -1,0 +1,16 @@
+# 库存对账告警，指标来自 stock-service 的 StockReconciler：
+#   athena.stock.reconcile.mismatch      （Counter，累计）
+#   athena.stock.reconcile.last.mismatch （Gauge，最近一轮）
+# 阈值只能是 0：账不平没有「轻微」这一说，这条告警响了就要有人看日志里的 commodityCode/deductNo。
+groups:
+  - name: athena-stock-reconcile
+    rules:
+      - alert: AthenaStockReconcileMismatch
+        expr: athena_stock_reconcile_last_mismatch > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: "库存账本与余额不一致"
+          description: "最近一轮对账发现 {{ $value }} 条不一致；查 stock-service 日志中的 commodityCode/balance/ledgerBalance/deductNo，或用 GET /stock/reconciler 看明细，人工确认后再调整"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockreconcilemismatch"

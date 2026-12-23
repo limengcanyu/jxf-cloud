@@ -171,6 +171,24 @@
 - **第一眼看**：`lastRunMillis`；`point_lot` 的到期索引；表量级。
 - **处置**：索引缺失先补；量太大先确认 `batchSize`/`maxBatches` 没被调得过大。
 
+### AthenaStockReconcileMismatch（库存账本与余额不一致） <a id="alert-athenastockreconcilemismatch"></a>
+
+- **含义**：对账发现四类问题之一，持续 10 分钟。这是**账不平**，不是任务故障。四类分别是：
+  账实不符（余额与账本末笔快照对不上）、账链断裂（本笔快照 ≠ 上一笔快照 + 本笔变动）、
+  扣减有记录但没账、有库存但从未记账。
+- **第一眼看**：`curl -s 'http://127.0.0.1:8031/stock/reconciler'`，`data` 里四栏各带
+  `commodityCode` / 账本 `id` / `deductNo` 与 `diff`；再看 stock-service 日志里同名的 ERROR 行。
+  账链断裂给的是**出问题那一行**的 `id`，直接 `SELECT * FROM stock_ledger WHERE id = ?`。
+- **处置**：先分类再动手——
+  - 账实不符：查这一笔之后的余额是谁改的（`stock_ledger` 末笔之后有没有手工 `UPDATE stock_tbl`）；
+    确认余额错就补一条 `ADJUST` 账（带真实差额），不要只 `UPDATE` 余额，否则账实永远差一截。
+  - 账链断裂：看那一行的 `balance_after` 是不是被直接改过；错的是快照就改回来，错的是变动就补 `ADJUST`。
+  - 扣减无账：`deductNo` 在 `stock_deduct` 里有行但账本没有——只可能是扣减走了别的路径或事务边界写错；
+    查代码，不要手工补账（补了也对不上，因为不知道当时的余额）。
+  - 从未记账：新商品建了库存没走开账。跑 `docs/sql/stock.sql` 末尾的开账语句即可（幂等）。
+- **不要做**：不要自动重算余额、不要批量补账——这一版只报警，人工确认后才动账；
+  也不要把开账之前的扣减当漏账处理，那些补不出来（没有余额快照）。
+
 ### AthenaPointBalanceMismatch（积分余额与流水不一致） <a id="alert-athenapointbalancemismatch"></a>
 
 - **含义**：对账发现账户余额 ≠ 流水合计，持续 10 分钟。这是**账不平**，不是任务故障。
