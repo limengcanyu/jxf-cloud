@@ -106,3 +106,33 @@ athena.stock.reconcile.failed    Counter，累计失败轮数
 - 不因为失败而清零 `last.mismatch`（见第 6 节）；
 - 不进 `/actuator/health`：本仓库 `show-details: never`，接进去只是多一个永远 UP 的组件；
 - 不改 24h 的调度间隔、不动订单侧（已做完）、不抽公共件到 `athena-common`。
+
+## 10. 开发记录
+
+落地清单：
+
+- `StockReconciler` 加 `FAILED_METRIC = "athena.stock.reconcile.failed"`、`failedCounter`、
+  `recordFailure()`（一行 `increment()`，注释写明「只有调度失败时调」）。
+- `StockReconcileRunner.runScheduled()` 的 `catch` 里 `rounds.recordFailure(...)` 之后紧跟
+  `reconciler.recordFailure()`——缓存与指标在同一处迈腿；`runLive()` 里一个字都没加。
+- `deploy/monitoring/prometheus/rules/athena-stock-reconcile.yml`：文件头注释补 `failed` 与
+  「`last.mismatch` 失败轮不更新」，新增 `AthenaStockReconcileFailed`（现在这个文件 2 条规则）。
+- 新增 `deploy/monitoring/prometheus/tests/stock-reconcile-failed.test.yml` 三组用例：
+  失败一次且持续 30 分钟要报、才 10 分钟不报、90 分钟（窗口外）自动停。
+- `docs/runbook.md` 新增 `### AthenaStockReconcileFailed` 小节（两条 curl），并回 `Mismatch` 小节
+  补「先看 Failed 有没有在响」。
+- `README.md` 库存段补失败计数与告警名；`TESTING.md` 补用例段，告警 44 → 45、curl 40 → 42、规则用例 8 → 9 份。
+
+与设计的偏差：
+
+- 设计第 8 节只把规则交给 `verify.sh` 的语法校验，落地额外写了 promtool 用例。理由：`increase[1h]` +
+  `for: 30m` 真正要表达的是「失败一次会响、一小时后自动停」，这是**语义**，`amtool check-config`
+  只保证语法。把窗口改成 `[24h]` 或去掉 `for` 都不会让任何一个 Java 用例红。
+- 设计里第 ③ 条变异（表达式改成 `> 100`）诚实地说「无用例可红」——实测确实如此，此类改动只能靠用例里
+  的 `exp_alerts` 兜住（真正写错窗口/阈值时那三组会红），所以直接用用例替代了这条变异。
+
+一个坑：新小节里写了两条 curl，`curl 示例` 从 40 变成 42 而不是 41（最初按一条算，`check_doc_numbers.py` 当场抓到）。
+凡在手册里加处置步骤，先想清楚带几条 curl——这条数值是对账出来的，不是手填的。
+
+实测：`promtool check config` → 该文件 2 rules；`promtool test rules tests/stock-reconcile-failed.test.yml` → SUCCESS；
+`StockReconcilerTest` 8 例、`StockReconcilerControllerTest` 7 例全绿，stock 模块 105 条；`verify.sh --k8s-only` 退出 0。

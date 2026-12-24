@@ -205,6 +205,23 @@
   - 从未记账：新商品建了库存没走开账。跑 `docs/sql/stock.sql` 末尾的开账语句即可（幂等）。
 - **不要做**：不要自动重算余额、不要批量补账——这一版只报警，人工确认后才动账；
   也不要把开账之前的扣减当漏账处理，那些补不出来（没有余额快照）。
+- **注意**：失败轮不更新 `last.mismatch`，所以这里的数可能是**几小时前那次成功**的。先看
+  `AthenaStockReconcileFailed` 有没有在响——在响就先修失败，别拿一个冻住的数下结论。
+
+### AthenaStockReconcileFailed（库存对账连续失败） <a id="alert-athenastockreconcilefailed"></a>
+
+- **含义**：1 小时内库存对账失败轮数 > 0，持续 30 分钟。**这不是「账都平」，是这一轮压根没查成**。
+  最常见的原因是 `stock_ledger` / `stock_deduct` 表没建（上线漏跑 `docs/sql/stock.sql`）或库不可用；
+  前者探针不红、对账永远 0 条不一致，长得和「账都平」一模一样，这条告警就是为它加的。
+- **第一眼看**：`curl -s 'http://127.0.0.1:8031/stock/reconciler'` 默认读缓存——上一轮失败时它回
+  **200**，`success=false`、`report` 为 `null`、`failureMessage` 就是原因（截断 200 字符）；
+  stock-service 日志里有同一时间的 `库存对账失败`。再看 `SHOW TABLES LIKE 'stock_%'` 与库连通性。
+- **处置**：表缺就按 `docs/sql/stock.sql` 建表（含末尾的开账语句）；库不可用先修库。修好后
+  `curl -s 'http://127.0.0.1:8031/stock/reconciler?live=true'` 手工跑一轮，拿到的是现在的结论。
+- **注意**：这条告警用的是 1 小时滑动窗口，**失败一次之后 1 小时它会自己恢复**——恢复只说明
+  「最近一小时没有新的失败」，不说明「下一轮跑成了」（下一轮在 24h 后）。别把自动恢复当修好。
+- **不要做**：不要因为这条告警把 `AthenaStockReconcileMismatch` 静默掉；也不要拿 `last.mismatch`
+  当现在的结论——失败轮不更新它，那个数是上一轮的。
 
 ### AthenaOrderFulfillmentMismatch（订单履约与库存扣减不一致） <a id="alert-athenaorderfulfillmentmismatch"></a>
 
