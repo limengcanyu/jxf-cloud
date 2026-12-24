@@ -92,3 +92,25 @@ GET /order/reconciler            # source=CACHED
 - 不把读数落表、不做多副本聚合；
 - 不加指标与告警、不把它们放进告警通知模板（`AthenaOrderFulfillmentMismatch` 的正文不改）；
 - 不改上一件的游标规则、不动端点现查语义、不动库存侧。
+
+## 10. 开发记录
+
+落地：`OrderReconcileSweep` 加 `AtomicLong sweptSinceWrap`、`AtomicInteger roundsSinceWrap`、
+`AtomicLong wraps`，与游标同一把对象；`advance` 先累加（`scanned>0` 才累加），再按原规则决定推进还是
+回卷，回卷统一走私有 `wrap(complete)`——`complete=false` 只清读数、`true` 才 `wraps++` 并打「一圈扫完，
+共 N 轮、M 笔」的总结。`OrderReconcileView` 加三个字段，`cached(...)` 带、`live(...)` 恒 `null`；
+控制器抽了个私有 `cachedView(round)`，把「sweep 没装配时全部给 null」收在一处。
+
+与设计的两处偏差：
+
+1. **`wrap` 里读到的轮数/笔数是「含本轮」的**：`advance` 先累加再回卷，所以总结日志里那轮也在内。
+   设计里的「这一圈共 N 轮」本来就是这个意思，但顺序错了会少算一轮，写进记录免得以后被当成 bug 改回去。
+2. **`roundsSinceWrap` 用 `AtomicInteger` 而不是 `AtomicLong`**：它只在 `MAX_LIMIT` 级别的页数上累加，
+   一圈跑不到二十亿轮；`sweptSinceWrap` 与 `wraps` 用 `long`，因为后者是跨圈累计。
+
+测试：`OrderReconcileSweepTest` 7 → 11 例（累加、回卷归零、空表不算一圈、失败轮不动读数），
+`OrderReconcilerControllerTest` 第 7 例顺带断言三个新字段在缓存里有值、现查全 `null`。order 模块
+88 → 92 条全绿。三条变异实测有效：① 回卷时漏掉 `sweptSinceWrap.set(0)` → `wrapResetsProgress` 红；
+② 空表回卷也传 `wrap(true)` → `emptyPageIsNotALap` 红；③ 失败轮也调 `advance` → `failureRoundKeepsProgress`
+红（`expected: <500> but was: <1000>`）。
+
