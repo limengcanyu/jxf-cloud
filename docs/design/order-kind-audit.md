@@ -39,9 +39,9 @@
 查询：
 
 ```sql
-SELECT kind, COUNT(*) AS rows FROM order_tbl
+SELECT kind, COUNT(*) AS cnt FROM order_tbl
 WHERE kind IS NOT NULL AND BINARY kind NOT IN ('STOCK', 'POINT')
-GROUP BY kind ORDER BY rows DESC;
+GROUP BY kind ORDER BY cnt DESC;
 ```
 
 **`BINARY` 与约束用同一个比较口径**：不加的话 `'stock'` 会被 SQL 当成 `'STOCK'`，直接不计入脏行——而它恰恰是 Java 认不出来的那种值。两处口径不一致，这个体检就永远报「干净」。
@@ -113,3 +113,51 @@ ALTER TABLE order_tbl ADD CONSTRAINT ck_order_kind CHECK (BINARY kind IN ('STOCK
 - 不做定时巡检、不加指标与告警、不自动清理脏值、不回填 `NULL`；
 - 不把体检结果写进 `/order/reconciler` 的报告里（第 4 节）；
 - 不顺手检查其他表的其他列。
+
+## 10. 开发记录
+
+### 10.1 落地
+
+- `dto/OrderKindAuditView`：record + 嵌套 `Dirty(kind, rows)`。
+- `audit/OrderKindAudit`：`@Component`，构造函数查一次并打日志；`audit()` 现查，查不动抛 503。
+- `audit/OrderKindAuditController`：`GET /order/kind-audit`。
+- 两个测试：`OrderKindAuditTest`（4 条，真 MySQL 纯 JDBC）、`OrderKindAuditControllerTest`（2 条，Mockito，不启 Spring）。
+
+### 10.2 与设计的偏差
+
+1. **`COUNT(*) AS rows` 编译不过——`rows` 是 MySQL 8 保留字**。第一版按设计文的 SQL 写，真库直接
+   `You have an error in your SQL syntax ... near 'rows FROM order_tbl'`。别名改 `cnt` 后正常；
+   设计文第 3 节示例 SQL 同步改了。JSON 字段仍叫 `rows`（那是我们的接口，不归 SQL 管）。
+2. **「建一个空库」当「没有这张表」这条路走不通**：测试用户 `test` 没有 `CREATE DATABASE`，
+   `Access denied for user 'test'@'%' to database 'order_audit_empty'`，还顺着 `ExceptionInInitializerError`
+   把整个类的 4 条用例一起带塌。改用 MySQL 自带的 `information_schema`——连得上、没有 `order_tbl`、
+   人人可读，不需要任何权限。
+3. **端点查不动时给 503，而不是 200 + `UNKNOWN`**：设计第 3 节的三态是给启动日志用的；端点沿用
+   「查不动不给结论」的既有口径（与对账现查、余额读口同一条取舍）——返回一个 `clean=true` 的空视图
+   比报错危险得多。`UNKNOWN` 这个状态因此只出现在日志里，接口上没有这个值。
+4. **测试是 6 条不是 5 条**：控制器那两条（正常包装 + 异常透传）分开写，比塞成一条更清楚。
+   所以验收是 order 105 → **111**。
+
+### 10.3 变异验证
+
+- **变异 A**：`DIRTY_QUERY` 里去掉 `BINARY` → `reportsDirtyGroups` 红（23.74 s）：3 行 `stock` 被 SQL
+  当成 `STOCK`，`dirty` 只剩 `股票` 一类，断言 `size()==2` 直接崩。
+- **变异 B**：构造函数不再 `try/catch`（`report(audit())` 裸调）→ `missingTableIsUnknown` 与
+  `unreachableDatabaseIsUnknown` 两条红（30.66 s）——体检把服务挡在门外这件事被测试真的挡住了。
+- 两次都从 `/tmp/an39_audit.good` 还原。
+
+### 10.4 验收数字
+
+- `mvn -o -pl :athena-order-service test`：**111 条全绿**（105 → 111）。
+- `OrderKindAuditTest` 4 条 24.30 s；`OrderKindAuditControllerTest` 2 条 2.48 s。
+- 新增 `@Component` 没影响其他 IT：`OrderDeductCheckHttpTest`、`OrderReconcilerIntegrationTest` 等
+  在完整上下文里跑，启动时那条体检打的是 INFO（干净库），没有拖慢也没加异常。
+
+### 10.5 踩坑
+
+- **`rows` 是 MySQL 8 保留字**（窗口函数 `ROWS BETWEEN`），别名必须换。
+- **别用「建空库」模拟缺表**：Testcontainers 的 `test` 用户只有 `withDatabaseName` 那一个库的权限。
+  `information_schema` 是现成的「连得上但没有这张表」的库。
+- **改代码的补丁要把 `assert count == 1` 用足**：`BINARY kind NOT IN (...)` 在 `DIRTY_QUERY` 与
+  `SAMPLE_SQL` 里各出现一次，第一次变异补丁按短片段替换直接断言失败（`count == 2`），换成把整条
+  常量声明一起匹配才改对——否则会「以为做了变异，其实什么都没改」。
