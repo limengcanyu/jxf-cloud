@@ -112,7 +112,7 @@ ALTER TABLE stock_tbl ADD CONSTRAINT chk_stock_count CHECK (count >= 0);
 - 把「三条都在才算全在」改成「查到的都算」→ 第 2 条必须红；
 - 构造函数不再兜异常 → 第 3、4 条必须红。
 
-验收：`./scripts/verify.sh -m athena-stock-service` 通过（stock 113 → 117）。
+验收：`./scripts/verify.sh -m athena-stock-service` 通过（stock 113 → **119**，实际落了 6 条，见 §10.1）。
 
 ## 9. 不做的事
 
@@ -120,3 +120,32 @@ ALTER TABLE stock_tbl ADD CONSTRAINT chk_stock_count CHECK (count >= 0);
 - 不做全量结构 diff、不解析 CHECK 表达式、不查索引（索引那条在 alert 服务已有先例，这里只做约束）；
 - 不加指标与告警、不落表、不加配置开关；
 - 不顺手改 `stock.sql` 里那三条 DDL（它们本身没问题：`chk_ledger_kind` 大小写不敏感这件事对 SQL 查询无影响——账本查询全走 `WHERE kind = 'OUT'`，同样大小写不敏感，不会认错）。
+
+## 10. 开发记录
+
+### 10.1 与设计的偏差
+
+- **多了一次「表在不在」的查询**。原设计只有一条 `TABLE_CONSTRAINTS` 查询，但那条查询在两种完全不同的情况下都返回空：表没建、表建了但缺约束。前者给一句 `ALTER TABLE stock_tbl ...` 是纯误导（`ReleaseReportController` 在 `UNKNOWN` 时也只给 `note`，同一个理由）。于是 `check()` 先 `SELECT COUNT(DISTINCT TABLE_NAME) FROM information_schema.TABLES`，不足两张表直接 503「先跑 `docs/sql/stock.sql`」，再查约束。
+- **测试落在 6 条而不是 5 条**：实数 4 条（全在 / 缺一条 / 有库没表 / 连不上）+ 控制器 2 条（原样交出、503 原样抛）。stock 113 → 119。
+- **`@Component` 只在构造里打日志、不留 `state()`**。`ReleaseSchemaCheck` 把启动结论存成字段供调用方读，这里没有第二个读启动快照的地方（端点一律现查），存下来只是多一份会过期的状态。
+- **`StockSchemaController` 单独成类**，不塞进 `StockController`：后者装的是扣减与余额的业务读口，体检查的是 `information_schema`、失败语义是 503，与业务 4xx 不同源。
+
+### 10.2 变异验证
+
+| 变异 | 改法 | 红的用例 |
+| --- | --- | --- |
+| A | `allPresent` 由 `checked.allMatch(present)` 改成 `!checked.isEmpty()` | `reportsMissingCountCheck`（`allPresent` 断言 false 失败） |
+| B | 构造函数去掉 `try/catch`，`check()` 直接裸调 | `unreachableIsUnavailableButStartupSurvives`（`assertDoesNotThrow` 失败）、`missingTablesIsUnavailable`（构造即抛，报 Error） |
+
+两个变异都真跑、都红、恢复后全绿。
+
+### 10.3 验收
+
+- `mvn -o -pl :athena-stock-service test`：**119 条全绿**（`/tmp/an40_stock.log`）；
+- 清容器：`docker rm -fv $(docker ps -a --filter "label=org.testcontainers=true" --filter "status=exited")` + `docker volume prune -f`，回收 1.523GB。清理时机器上还有 3 个 `mysql:8.4` 测试容器在跑（另有两个仓库的构建正在进行：`yichen-pay` 的 `verify`、`jxf-boot` 的 pitest）——按在跑容器不动的口径留着，没碰。
+
+### 10.4 踩坑
+
+- **`DROP CHECK` 没有 `IF EXISTS`**，对不存在的约束报 3940，但 JDBC 拿到的 `getErrorCode()` 不是 3940（消息对得上、码对不上），按码判断会把「本来就不在」当成失败。测试里的恢复逻辑改成先查 `information_schema.TABLE_CONSTRAINTS` 再删——按事实判断，不按错误码猜。
+- **`Write` 工具吃末尾换行**，5 个新文件全部被 checkstyle 判 `NewlineAtEndOfFile`，编译期就挂了。老坑，又踩一次：写完统一 `rstrip("\n") + "\n"`。
+- 服务起来后 3 个测试容器还在 `Up`，头几秒看着像泄漏；等 Ryuk 回收再看，它们是**别的仓库**正在跑的构建起的（`ps` 里 `yichen-pay ... verify`、`jxf-boot ... pitest`）。看到在跑的容器先看进程，别当成自己的没清干净。
