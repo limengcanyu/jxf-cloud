@@ -130,6 +130,52 @@ class OrderReconcileSweepTest {
     }
 
     @Test
+    @DisplayName("跑完一圈记下时刻：取最后一轮报告的 checkedAt，不另取钟")
+    void lapTimeRecordsWhenWrapped() {
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+        ZonedDateTime first = ZonedDateTime.parse("2026-12-24T01:00:00+08:00");
+        ZonedDateTime last = ZonedDateTime.parse("2026-12-24T02:00:00+08:00");
+
+        sweep.advance(reportAt(first, 1000, 1500, 500), 500);
+        assertNull(sweep.lastLapAt(), "这一圈还没跑完，没有「上一圈」的时刻");
+
+        sweep.advance(reportAt(last, 1, 120, 120), 500);
+
+        assertEquals(last, sweep.lastLapAt(), "用最后一轮报告的时刻，不是当场取的那一个");
+        assertEquals(1, sweep.wraps(), "时刻与圈数永远对应");
+    }
+
+    @Test
+    @DisplayName("空表回卷不写时刻：与 wraps 保持一致，没扫过就没有「跑完一圈」")
+    void lapTimeUntouchedOnEmptyPage() {
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+
+        sweep.advance(emptyAt(ZonedDateTime.parse("2026-12-24T03:00:00+08:00")), 500);
+
+        assertNull(sweep.lastLapAt());
+        assertEquals(0, sweep.wraps());
+    }
+
+    @Test
+    @DisplayName("失败轮不抹掉上一次跑完的时刻")
+    void lapTimeKeepsOnFailure() {
+        OrderReconciler reconciler = mock(OrderReconciler.class);
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler, new OrderReconcileRounds(),
+                sweep, Duration.ofHours(24), 500);
+        ZonedDateTime finished = ZonedDateTime.parse("2026-12-24T04:00:00+08:00");
+        when(reconciler.reconcileOnce(500, null)).thenReturn(reportAt(finished, 1, 120, 120))
+                .thenThrow(new IllegalStateException("库存服务 503"));
+
+        scheduler.runOnce();
+        assertEquals(finished, sweep.lastLapAt());
+
+        scheduler.runOnce();
+        assertEquals(finished, sweep.lastLapAt(), "这一轮没跑成，不等于上一圈没跑完");
+        assertEquals(1, sweep.wraps());
+    }
+
+    @Test
     @DisplayName("调度器把游标当 maxId 传下去，成功一轮后自动推进")
     void schedulerPassesCursorToReconciler() {
         OrderReconciler reconciler = mock(OrderReconciler.class);
@@ -205,7 +251,14 @@ class OrderReconcileSweepTest {
     }
 
     private static OrderReconcileReport report(int fromId, int toId, int scanned) {
-        return new OrderReconcileReport(ZonedDateTime.now(), fromId, toId, scanned, 20, 0, 0, List.of(),
-                List.of(), List.of());
+        return reportAt(ZonedDateTime.now(), fromId, toId, scanned);
+    }
+
+    private static OrderReconcileReport reportAt(ZonedDateTime at, int fromId, int toId, int scanned) {
+        return new OrderReconcileReport(at, fromId, toId, scanned, 20, 0, 0, List.of(), List.of(), List.of());
+    }
+
+    private static OrderReconcileReport emptyAt(ZonedDateTime at) {
+        return new OrderReconcileReport(at, null, null, 0, 20, 0, 0, List.of(), List.of(), List.of());
     }
 }

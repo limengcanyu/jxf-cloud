@@ -80,10 +80,10 @@ public class OrderReconcilerController {
 
     private OrderReconcileView cachedView(OrderReconcileRound round) {
         if (sweep == null) {
-            return OrderReconcileView.cached(round, ZonedDateTime.now(), null, null, null, null);
+            return OrderReconcileView.cached(round, ZonedDateTime.now(), null, null, null, null, null);
         }
         return OrderReconcileView.cached(round, ZonedDateTime.now(), sweep.fromId(), sweep.sweptSinceWrap(),
-                sweep.roundsSinceWrap(), sweep.wraps());
+                sweep.roundsSinceWrap(), sweep.wraps(), sweep.lastLapAt());
     }
 
     private OrderReconcileView liveQuery(Integer limit, Integer maxId) {

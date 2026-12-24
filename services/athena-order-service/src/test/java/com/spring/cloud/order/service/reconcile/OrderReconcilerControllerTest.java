@@ -71,6 +71,7 @@ class OrderReconcilerControllerTest {
         assertEquals(500, cached.sweptOrders(), "这一圈已经扫了 500 笔");
         assertEquals(1, cached.roundsSinceWrap(), "这一圈跑了 1 轮");
         assertEquals(0, cached.wraps(), "还没跑完一圈");
+        assertNull(cached.lastLapAt(), "一圈都没跑完，没有「上一圈」的时刻");
 
         when(reconciler.reconcileOnce(null, null)).thenReturn(report(0));
         OrderReconcileView live = (OrderReconcileView) controller.reconciler(null, null, true).getData();
@@ -78,6 +79,7 @@ class OrderReconcilerControllerTest {
         assertNull(live.sweptOrders());
         assertNull(live.roundsSinceWrap());
         assertNull(live.wraps());
+        assertNull(live.lastLapAt());
     }
 
     @Test

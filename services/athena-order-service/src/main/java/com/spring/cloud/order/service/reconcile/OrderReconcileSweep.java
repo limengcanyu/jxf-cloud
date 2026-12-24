@@ -1,5 +1,6 @@
 package com.spring.cloud.order.service.reconcile;
 
+import java.time.ZonedDateTime;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -19,6 +20,9 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>失败轮与跳过轮都不推进游标：前者没有结论（库存查不动时整轮 503），后者是并发撞车没跑。这两种情况
  * 下前进等于把一整页订单跳过一整圈，恰恰是最不该发生的事。</p>
+ *
+ * <p>除了游标，还记这一圈的进度（扫了多少笔、跑了几轮）与「上一圈几点跑完」：{@code wraps} 是个只增不减的
+ * 计数，配上 {@code lastLapAt} 才能回答「现在这份结论，最后一次把全表看一遍是什么时候」。</p>
  */
 @Slf4j
 public class OrderReconcileSweep {
@@ -30,6 +34,8 @@ public class OrderReconcileSweep {
     private final AtomicInteger roundsSinceWrap = new AtomicInteger();
 
     private final AtomicLong wraps = new AtomicLong();
+
+    private final AtomicReference<ZonedDateTime> lastLapAt = new AtomicReference<>();
 
     /**
      * 下一轮从哪个 id 往下扫；{@code null} 表示从最新开始。
@@ -60,6 +66,13 @@ public class OrderReconcileSweep {
     }
 
     /**
+     * 最近一次完整跑完一圈的时刻；还没跑完过一圈为 {@code null}（与 {@code wraps=0} 对应）。
+     */
+    public ZonedDateTime lastLapAt() {
+        return lastLapAt.get();
+    }
+
+    /**
      * 按本轮报告推进游标。只在成功轮调用。
      *
      * @param report   本轮报告
@@ -67,18 +80,18 @@ public class OrderReconcileSweep {
      */
     void advance(OrderReconcileReport report, int pageSize) {
         if (report.scanned() == 0 || report.fromId() == null) {
-            wrap(false);
+            wrap(false, report.checkedAt());
             return;
         }
         roundsSinceWrap.incrementAndGet();
         sweptSinceWrap.addAndGet(report.scanned());
         if (report.scanned() < pageSize) {
-            wrap(true);
+            wrap(true, report.checkedAt());
             return;
         }
         int next = report.fromId() - 1;
         if (next <= 0) {
-            wrap(true);
+            wrap(true, report.checkedAt());
             return;
         }
         cursor.set(next);
@@ -89,10 +102,11 @@ public class OrderReconcileSweep {
     /**
      * 回卷到最新。
      *
-     * @param complete 是否算「完整跑完一圈」：不满一页、扫到最小 id 算一圈；一行都没扫到不算——否则空表的
-     *                 集群每小时刷一个「跑完一圈」，{@code wraps} 直接失去含义
+     * @param complete   是否算「完整跑完一圈」：不满一页、扫到最小 id 算一圈；一行都没扫到不算——否则空表的
+     *                   集群每小时刷一个「跑完一圈」，{@code wraps} 直接失去含义
+     * @param finishedAt 这一圈的收尾时刻：用最后一轮报告的 {@code checkedAt}，不另取钟
      */
-    private void wrap(boolean complete) {
+    private void wrap(boolean complete, ZonedDateTime finishedAt) {
         long rounds = roundsSinceWrap.get();
         long swept = sweptSinceWrap.get();
         roundsSinceWrap.set(0);
@@ -100,6 +114,7 @@ public class OrderReconcileSweep {
         cursor.set(null);
         if (complete) {
             long finished = wraps.incrementAndGet();
+            lastLapAt.set(finishedAt);
             log.info("订单履约对账：一圈扫完，共 {} 轮、{} 笔，回到最新（累计 {} 圈）", rounds, swept, finished);
         } else {
             log.info("订单履约对账：表里没有更多订单，下一轮回到最新");
