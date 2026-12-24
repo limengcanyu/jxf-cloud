@@ -53,7 +53,9 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
   根因是 `<clinit>` 里的 `initSchema` 抛「初始化积分/去重表失败」（建表连不上库）。
   同样是单跑即绿（9 条），不要顺着 `initSchema` 去改 SQL。
 
-判据是「单模块复跑绿」。处理顺序：清 `label=org.testcontainers=true` 的容器与卷 →
+判据是「单模块复跑绿」——`verify.sh` 起跑前会先扫一遍 `ps`，发现有别的 `mvn` / `surefirebooter`
+就打着「`[preflight] WARN 同机还有 N 个构建在跑`」把 pid 与已跑时长列出来（只提示不阻塞，
+`--strict-quiet` 才失败），所以现在不用等你跑到一半才发现。处理顺序：清 `label=org.testcontainers=true` 的容器与卷 →
 拆批串行 → 被挂的类单独复跑。**清理前先看容器名和创建时间**：别人的
 `testcontainers-ryuk-*`、`postgres:18-alpine` 挂在同一个 label 下，删掉会连带打断
 它们的构建。
@@ -69,6 +71,9 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 ./scripts/verify.sh -m athena-point-service    # 单模块，自动带 -am 一并构建依赖链
 ./scripts/verify.sh --k8s-only                 # 只校验面板与 deploy/kubernetes，不跑构建
 ./scripts/verify.sh --no-k8s                   # 只跑构建与测试
+./scripts/verify.sh --preflight-only          # 只看同机有没有别的构建在跑，不进构建
+./scripts/verify.sh --strict-quiet            # 有别的构建在跑直接退出 1（默认只提示）
+./scripts/verify.sh --selftest                # 只跑并发体检那一段的自测（7 条）
 ```
 
 几个约定：

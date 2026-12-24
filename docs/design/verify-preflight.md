@@ -58,6 +58,8 @@ $ ps -eo pid=,ppid=,etime=,args= | grep -E "mvn|surefirebooter" | grep -v grep
 - **不检测内存与 CPU**：`vm_stat` 的数看着唬人但阈值没法定，进程是更直接的证据。
 - **跨用户**：`ps -e` 能看到别的用户的进程，也一并报（同一台机器的 Docker 是共享的）。
 - **IDE 的 Maven 导入**：IDEA 后台同步偶尔会起 `maven` 进程，可能报一次；代价是一行提示，可接受。
+- **shell 包装层不算**：`bash -c "… mvn …"` 那层命令行里含 `mvn`，但它只是壳，真正的 `mvn` / `java`
+  子进程会被报出来；把壳也算进去只会让每条命令都「有构建在跑」。
 - **`--preflight-only` 不写日志文件**：它不跑构建，没有 `$LOG` 可写。
 
 ## 6. 谁读谁写
@@ -99,3 +101,30 @@ $ ps -eo pid=,ppid=,etime=,args= | grep -E "mvn|surefirebooter" | grep -v grep
 - 不检测内存/CPU/磁盘，不做阈值判断；
 - 不改 `-m` 单模块模式的行为，也不改构建命令本身（`clean install -Pexamples,extensions` 原样）；
 - 不把这段搬到 `release.sh`：发布脚本抢的是集群，不是本机 Docker。
+
+## 10. 开发记录
+
+落地：`verify.sh` 加 `self_pids`（沿 `$PPID` 上溯，最多 16 层）、`parallel_builds`（纯函数，stdin 吃
+`ps -eo pid=,ppid=,etime=,args=`、参数是要排除的 pid）、`preflight_parallel_builds`、`preflight_selftest`；
+参数加三个开关。构建路径里在**写日志之前**调一次；`--preflight-only` 与 `--selftest` 都会提前 `exit`。
+
+与设计的两处偏差，都是真机跑出来的：
+
+1. **自测从 4 条变 7 条，多出来的三条都是误报**。第一次真机验证时 `--preflight-only` 报了
+   `pid 83483 /bin/bash --noprofile --norc -c exec 9>log mvn -o -pl ...`——那是我自己那条命令的 shell
+   包装层，命令行里含 `mvn` 就被算成了构建。加了「命令行首词是 shell / 文本工具就跳过」
+   （`bash sh zsh dash fish env sudo` 与 `e?grep rg sed awk cat less more tail head vim nvim nano git ps`），
+   shell 包装层不报是对的——它**真正的 `mvn` / `java` 子进程**会被报出来，占内存的是那个。
+   自测相应补了「bash -c 包装层不报」与「只是 grep 到 mvn 不报」两条，加上空快照、别的仓库 `mvn`、
+   容器里 `mvn`、`surefirebooter`、排除自己，共 7 条。
+2. **匹配串里 `mvnw?` 是必要的**：`docker run … maven:3.9-… mvn -B ...` 这种，`mvn` 前面是空格、
+   后面是空格，裸词匹配会把 `maven:3.9` 也扫进来，所以用 `(^|[ /])mvnw?([ \t]|$)` 把边界钉死。
+
+变异实测：把 `surefirebooter` 拼成 `surefireboter` → `[preflight] selftest FAILED surefire 子进程应被报出`，
+退出 1；还原后 7 条全绿。
+
+真机验收（2026-12-24）：起一个 `mvn -o -pl :athena-common-core test` 再跑 `--preflight-only`，报出两个进程
+（`docker run … yichen-mall` 的构建与刚起的那个 java），`--strict-quiet` 退出 1；机器安静时打
+`[preflight] 同机没有别的构建在跑`。`./scripts/verify.sh -m athena-common-core` 端到端 31 秒
+`BUILD SUCCESS`，`[k8s]` 结构校验 23 个对象、9 个 Deployment 全 OK。
+
