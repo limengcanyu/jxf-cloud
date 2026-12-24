@@ -64,9 +64,11 @@
 - **第一眼看**：`GET /actuator/stock-ledger-archive`（需要 `athena.stock.ledger-archive.admin.enabled=true`
   且 exposure 里带 `stock-ledger-archive`）；日志关键字 `库存账本归档失败`。
 - **常见原因**：表名不存在（新库没跑 `docs/sql/stock.sql`）；数据库不可用；归档被 DBA 锁表挡住。
-- **处置**：先修数据库，再 `POST /actuator/stock-ledger-archive` 验证，`deleted` 有值或 `success=true` 即恢复。
+- **处置**：先修数据库，再 `POST /actuator/stock-ledger-archive` 验证，`deleted` 有值或 `success=true` 即恢复；
+  回执里的 `protected` 是这一轮因「对账点名过」而放过的行数（读的是对账缓存里最近一个成功轮）。
 - **不要做**：不要手工 `TRUNCATE stock_ledger` 或写 SQL 清旧账——每个商品的最后一行是「账实对账」的
-  基准，删光了它就从「账实一致」掉进「从未记账」，对账开始满屏误报。要清就用归档，它天然保住末笔。
+  基准，删光了它就从「账实一致」掉进「从未记账」，对账开始满屏误报。要清就用归档，它天然保住末笔；
+  对账刚点名的断点行归档也不会删（`protected` 大于 0 就是在说这件事），别为了「删干净」把它手工删掉。
 
 ### AthenaStockDeductTableGrowing（库存幂等表行数偏大） <a id="alert-athenastockdeducttablegrowing"></a>
 

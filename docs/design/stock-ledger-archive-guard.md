@@ -111,3 +111,32 @@ DELETE FROM stock_ledger
 - 不做「归档前导出被删行」：与 [账本保留与归档](stock-ledger-retention.md) 的结论一致——需要审计就调窗口，不做第二份存储；
 - 不改 180 天窗口、不改分批策略、不加 `batchSize` 与 `max-mismatch` 的联动校验（见第 5 节）；
 - 不动幂等表归档（`StockDeductArchiver`）与订单侧。
+
+## 10. 开发记录
+
+落地：`StockLedgerArchiver` 多一个依赖 `StockReconcileRounds` 与一个 `lastProtected` 计数，`archiveOnce`
+每轮开头读一次保护集合，`DELETE_SQL` 的 `WHERE` 里多一个 `%s` 片段（空集合时是空串），`guard()` 负责拼
+`AND id NOT IN (?, ?, …)`、`args()` 保证 `cutoff` 在前、id 在后；`StockLedgerArchiveScheduler` 暴露
+`lastProtected()` 直通；`StockLedgerArchiveEndpoint.TriggerResult` 多一个字段；`StockLedgerArchiveConfiguration`
+的 `stockLedgerArchiver(...)` 多注入 `StockReconcileRounds`（该 bean 由对账装配提供，**不受 `ledger-archive.enabled`
+影响**，也不需要 `reconcile.enabled=true`——缓存空就按空集合走，行为与改造前一致）。
+
+与设计的三处偏差：
+
+1. **既有 11 例一行没改**。设计说「凡构造 `StockLedgerArchiver` 的地方补参数」，实际做法是保留全部旧重载
+   （4 参、带表名的 5 参）并让它们内部退化成空 `StockReconcileRounds`：测试构造不必改，语义也不变。
+   现在一共四个重载：4 参、4 参 + rounds、5 参带表名、6 参全量。
+2. **端点字段叫 `protectedRows` 而不是 `protected`**。`protected` 是 Java 关键字，record 的组件名不能用它；
+   JSON 里读到的就是 `protectedRows`，含义仍是本轮保护集合大小。
+3. **变异 ②（漏掉 `AND id NOT IN (?)`）报的是 ERROR 而不是断言失败**——SQL 只剩一个占位符而传了两个参数，
+   驱动先抛参数不匹配。结论一样：两条保护用例都会红。
+
+坑一条：第一次整类跑 14 例全红，报 `Communications link failure`，`docker ps` 里却有别的容器在跑
+（一台机器上还有 k6 压测容器占着内存），同一份代码过几分钟重跑即全绿——**整类 `ExceptionInInitializerError`
+先看是不是容器没起来，别急着改代码**。另加一条老坑：用编辑工具整文件写 Java 会吃掉末尾换行，checkstyle
+`NewlineAtEndOfFile` 当场红。
+
+测试：`StockLedgerArchiveTest` 11 → 14 例（保护断点行 / 失败轮不清空保护 / 无缓存行为不变），stock 模块
+105 → 108 条全绿。三条变异实测有效：① 保护集合取 `latest()` → `failureRoundDoesNotClearProtection` 红；
+② SQL 漏掉保护片段 → 两条保护用例红；③ 空集合也拼 `NOT IN ()` → 9 例红（SQL 语法错）。
+
