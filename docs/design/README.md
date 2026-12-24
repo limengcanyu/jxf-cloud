@@ -101,4 +101,4 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 消费侧已接 `alert-service`（落库 + [webhook 出站](alert-notify-webhook.md)）与 `point-service`（积分入账）；邮件 / 短信渠道仍未做，`placePoint` 演示路径仍走同步 Feign；积分已支持批次与过期，冻结未做。
 - 积分对账只报告不修复（无审计、无法判断该信谁）；人工调账（`point-adjust.md`）已实现：COMPENSATE 业务补偿、REPAIR 以流水为准修余额；仍不做审批流与「以余额为准补流水」。
 - RocketMQ / RabbitMQ 的桥接实现：目前只有 Kafka 版本，其余按需再补。
-- 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 里尚未加 `readinessProbe`。
+- 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 已接 liveness / readiness 分组探针。注意**聚合端点不能当探针**——它含 `discoveryComposite`，没有注册中心时必然是 DOWN（见 [流水线为什么一直红](ci-timezone-red.md)）。

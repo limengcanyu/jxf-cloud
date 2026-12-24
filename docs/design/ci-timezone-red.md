@@ -104,3 +104,34 @@
   容器里 sibling MySQL 映射端口的偶发抖动，与本次改动无关，也不是 CI 的现象（CI 上这个类一直是过的）；
 - 本机（`Asia/Shanghai`）跑同模块：**79 条全绿**，改动不依赖时区，两边都得绿；
 - 最终验收看 `verify` job 由红转绿。
+
+## 11. 第二个原因：冒烟步骤在测「有没有注册中心」
+
+时区修好之后 step4 转绿（空提交 `5771805` 的 step4 跑满约 800 秒 success），**整体仍然 failure**——失败点转移到第 7 步 `Smoke test gateway image`。这条路之前一直没被走到：12-10 起每次都在 step4 就死，第 6、7 步全是 skipped。
+
+本地复现（`athena/gateway:ci` + `SPRING_PROFILES_ACTIVE=k8s` + `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/`，与 CI 同参数）：
+
+| 端点 | 状态 |
+| --- | --- |
+| `/actuator/health` | **503 DOWN** |
+| `/actuator/health/liveness` | 200 UP |
+| `/actuator/health/readiness` | 200 UP（9 秒就绪） |
+
+聚合端点 DOWN 是因为它包含 `discoveryComposite`（Eureka 指向死端口，连不上就是 DOWN）；`readiness` 分组只含 `readinessState,gatewayRoutes`（`application.yml` 的 `management.endpoint.health.group`）。这一步把 Eureka 指向死端口，本来就是为了「不依赖注册中心也能起来」，再拿聚合端点当门槛，测的是「有没有注册中心」而不是「镜像能不能起来」。
+
+改法：探 `readiness`，与 k8s 探针同一口径（`deploy/kubernetes/` 三份带 Pod 的清单里全是 liveness/readiness 分组，没有一处打聚合端点）；聚合状态只打印不设门槛，避免以后有人以为漏测了注册中心。
+
+## 12. 摘要在错的位置
+
+`Publish failure summary` 原来放在构建步骤之后、镜像步骤之前。GitHub 的步骤是顺序执行的，它执行时 job 还没失败，`if: failure()` 自然不成立——第 6、7 步挂掉时它是 **skipped**，一条评论也发不出来。挪到 job 最后一步，并补上 gateway 容器日志（镜像/冒烟失败时构建日志是绿的，真正的原因只在容器里）。
+
+## 13. 最终验收
+
+`44ac7e5`：`verify` job 的 7 个步骤全 success（`Publish failure summary` skipped，没有失败可发），12-10 以来第一次全绿。
+
+顺带修正 `docs/design/README.md` 里「`deploy/kubernetes/` 里尚未加 `readinessProbe`」——三份清单早已接上，那条描述过时了。
+
+### 踩坑（续）
+
+6. **「step4 绿」不等于「流水线绿」**：`5771805` 的 step4 success 时整体仍是 failure，只看构建步骤会以为修好了。
+7. **`if: failure()` 的步骤能覆盖哪些失败，由它所在的位置决定**：放在中间只能覆盖它之前的失败，放最后才能覆盖整个 job。
