@@ -5,21 +5,24 @@ import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.entity.StockDeduct;
 import com.spring.cloud.stock.service.entity.StockLedger;
+import com.spring.cloud.stock.service.mapper.StockAdjustMapper;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
 import com.spring.cloud.stock.service.mapper.StockLedgerMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
 import com.spring.cloud.stock.service.metrics.StockDeductAppliedMetrics;
 import com.spring.cloud.stock.service.metrics.StockDeductRejectionMetrics;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
-import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
 
+import java.lang.reflect.Field;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -56,14 +59,47 @@ class StockServiceImplTest {
     @Mock
     private StockLedgerMapper stockLedgerMapper;
 
+    /**
+     * 第 42 件加了调整：构造参数多一个 mapper，不声明出来 Mockito 会把扣减那几个 mock 全传 null。
+     */
+    @Mock
+    private StockAdjustMapper stockAdjustMapper;
+
     @Mock
     private StockDeductRejectionMetrics rejectionMetrics;
 
     @Mock
     private StockDeductAppliedMetrics appliedMetrics;
 
-    @InjectMocks
+    /**
+     * 第 42 件给实现类加了构造函数（{@code TransactionTemplate} 要拿事务管理器建），
+     * Mockito 就不再走字段注入了，这里显式 new + 反射塞依赖，和 {@code PointAdjustServiceTest} 一个路子。
+     */
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
     private StockServiceImpl stockService;
+
+    @BeforeEach
+    void setUp() {
+        stockService = new StockServiceImpl(transactionManager);
+        inject("stockMapper", stockMapper);
+        inject("stockDeductMapper", stockDeductMapper);
+        inject("stockLedgerMapper", stockLedgerMapper);
+        inject("stockAdjustMapper", stockAdjustMapper);
+        inject("rejectionMetrics", rejectionMetrics);
+        inject("appliedMetrics", appliedMetrics);
+    }
+
+    private void inject(String field, Object value) {
+        try {
+            Field target = StockServiceImpl.class.getDeclaredField(field);
+            target.setAccessible(true);
+            target.set(stockService, value);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("字段塞不进去: " + field, e);
+        }
+    }
 
     @Test
     @DisplayName("请求体为空记 invalid-body")

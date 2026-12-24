@@ -62,6 +62,7 @@ CREATE TABLE IF NOT EXISTS stock_adjust
     target_count   INT          NOT NULL COMMENT '盘点出来的实际数，调整后就是库存',
     delta          INT          NOT NULL COMMENT '本次变动，与目标的差，非 0',
     balance_before INT          NOT NULL,
+    balance_after  INT          NOT NULL COMMENT '调整后的库存，等于 target_count',
     reason         VARCHAR(200) NOT NULL COMMENT '为什么调',
     operator       VARCHAR(64)  NOT NULL COMMENT '谁调的',
     created_at     DATETIME(3)  NOT NULL,

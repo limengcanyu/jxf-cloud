@@ -3,12 +3,16 @@ package com.spring.cloud.stock.service.service.impl;
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.dto.StockBalanceView;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
+import com.spring.cloud.stock.service.dto.StockAdjustRequest;
+import com.spring.cloud.stock.service.dto.StockAdjustResult;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.dto.StockInboundRequest;
 import com.spring.cloud.stock.service.dto.StockInboundResult;
 import com.spring.cloud.stock.service.entity.Stock;
+import com.spring.cloud.stock.service.entity.StockAdjust;
 import com.spring.cloud.stock.service.entity.StockDeduct;
 import com.spring.cloud.stock.service.entity.StockLedger;
+import com.spring.cloud.stock.service.mapper.StockAdjustMapper;
 import com.spring.cloud.stock.service.mapper.StockDeductMapper;
 import com.spring.cloud.stock.service.mapper.StockLedgerMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
@@ -22,7 +26,9 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
@@ -72,6 +78,20 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
      */
     private static final int MAX_INBOUND_NO_LENGTH = 64;
 
+    /**
+     * 盘点单号、原因、操作人的长度，与 {@code stock_adjust} 的列宽一致。
+     */
+    private static final int MAX_ADJUST_NO_LENGTH = 64;
+
+    private static final int MAX_REASON_LENGTH = 200;
+
+    private static final int MAX_OPERATOR_LENGTH = 64;
+
+    /**
+     * 库存上限（人工调整的目标值）。与扣减/入库的上限同一个数量级，防手滑多打一个零。
+     */
+    private static final int MAX_STOCK = 1_000_000;
+
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     @Autowired
@@ -94,6 +114,19 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
      */
     @Autowired
     private StockInboundWriter inboundWriter;
+
+    @Autowired
+    private StockAdjustMapper stockAdjustMapper;
+
+    /**
+     * 人工调整用显式事务边界：撞 {@code uk_adjust_no} 之后要**回事务外**再查一次已提交的那笔，
+     * 在同一个事务里做不到（已被标记 rollback-only）。与 {@code PointAdjustService} 同一条理由。
+     */
+    private final TransactionTemplate transactionTemplate;
+
+    public StockServiceImpl(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = new TransactionTemplate(transactionManager);
+    }
 
     @Transactional(rollbackFor = Exception.class)
     @Override
@@ -155,13 +188,13 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
         if (request == null) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
         }
-        String inboundNo = requireInboundText(request.inboundNo(), "inboundNo", MAX_INBOUND_NO_LENGTH);
+        String inboundNo = requireQuietText(request.inboundNo(), "inboundNo", MAX_INBOUND_NO_LENGTH);
         if (inboundNo.startsWith(StockLedger.OPENING_PREFIX)) {
             // 开账是历史动作，不该借补货的接口再做一次；前缀已经加了一层，这里只是把明显写错的号挡住
             throw new ApiException(HttpStatus.BAD_REQUEST, "inboundNo 不能以 " + StockLedger.OPENING_PREFIX
                     + " 开头（那是开账的号段），补货请换一个单号");
         }
-        String code = requireInboundText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH);
+        String code = requireQuietText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH);
         Integer count = request.count();
         if (count == null || count < 1) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "count 必须是正整数");
@@ -214,10 +247,10 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
     }
 
     /**
-     * 入库入参校验。**不复用扣减的 {@code requireText}**：那个每拒一次都要记
+     * 入库与调整共用的入参校验。**不复用扣减的 {@code requireText}**：那个每拒一次都要记
      * {@code athena_stock_deduct_rejected_total}，入库的 400 记进去会让扣减的拒绝原因看板变脏。
      */
-    private String requireInboundText(String value, String field, int maxLength) {
+    private String requireQuietText(String value, String field, int maxLength) {
         if (!StringUtils.hasText(value)) {
             throw new ApiException(HttpStatus.BAD_REQUEST, field + " 不能为空");
         }
@@ -226,6 +259,109 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
             throw new ApiException(HttpStatus.BAD_REQUEST, field + " 最长 " + maxLength + " 个字符");
         }
         return trimmed;
+    }
+
+    @Override
+    public StockAdjustResult adjust(StockAdjustRequest request) {
+        if (request == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
+        }
+        String adjustNo = requireQuietText(request.adjustNo(), "adjustNo", MAX_ADJUST_NO_LENGTH);
+        String code = requireQuietText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH);
+        String reason = requireQuietText(request.reason(), "reason", MAX_REASON_LENGTH);
+        String operator = requireQuietText(request.operator(), "operator", MAX_OPERATOR_LENGTH);
+        Integer target = request.targetCount();
+        if (target == null || target < 0) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "targetCount 不能小于 0（盘成 0 是正常动作）");
+        }
+        if (target > MAX_STOCK) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "targetCount 不能超过 " + MAX_STOCK);
+        }
+        StockAdjustRequest checked = new StockAdjustRequest(adjustNo, code, target, reason, operator);
+
+        // 快路径：这个盘点单号入过就按重放判，不碰锁
+        StockAdjust recorded = findByAdjustNo(adjustNo);
+        if (recorded != null) {
+            return replayAdjust(recorded, checked);
+        }
+        String refNo = StockLedger.ADJUST_PREFIX + adjustNo;
+        try {
+            return transactionTemplate.execute(status -> applyAdjust(checked, refNo));
+        } catch (DuplicateKeyException e) {
+            // 并发同号：写事务已整体回滚（置数与记账一起没了），回到事务外查已提交的那笔
+            StockAdjust concurrent = findByAdjustNo(adjustNo);
+            if (concurrent == null) {
+                throw e;
+            }
+            log.info("调整并发同号，返回已提交结果：adjustNo={}", adjustNo);
+            return replayAdjust(concurrent, checked);
+        }
+    }
+
+    /**
+     * 真正动数据的那一段：锁行 → 算差额 → 抢键 → 置数 → 记账。
+     *
+     * <p>顺序不能换（见 {@code docs/design/stock-adjust.md} 第 4 节）：差额要在锁内算，
+     * 「不用调」要在抢键之前判，抢键要在置数之前——否则号被占了却没有对应库存改动。</p>
+     */
+    private StockAdjustResult applyAdjust(StockAdjustRequest request, String refNo) {
+        Integer before = stockMapper.selectCountForUpdate(request.commodityCode());
+        if (before == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "商品不存在: " + request.commodityCode());
+        }
+        int delta = request.targetCount() - before;
+        if (delta == 0) {
+            log.info("盘点数与账面一致，不落账：adjustNo={}, commodityCode={}, count={}",
+                    request.adjustNo(), request.commodityCode(), before);
+            return new StockAdjustResult(request.adjustNo(), request.commodityCode(), request.targetCount(), 0,
+                    before, before, false);
+        }
+
+        stockAdjustMapper.insert(new StockAdjust()
+                .setAdjustNo(request.adjustNo())
+                .setCommodityCode(request.commodityCode())
+                .setTargetCount(request.targetCount())
+                .setDelta(delta)
+                .setBalanceBefore(before)
+                .setBalanceAfter(request.targetCount())
+                .setReason(request.reason())
+                .setOperator(request.operator())
+                .setCreatedAt(LocalDateTime.now(ZONE)));
+        stockMapper.setCount(request.commodityCode(), request.targetCount());
+        stockLedgerMapper.insert(new StockLedger()
+                .setCommodityCode(request.commodityCode())
+                .setKind(StockLedger.ADJUST)
+                .setDelta(delta)
+                .setBalanceAfter(request.targetCount())
+                .setRefNo(refNo)
+                .setCreatedAt(LocalDateTime.now(ZONE)));
+        log.info("人工调整：adjustNo={}, commodityCode={}, before={}, after={}, operator={}",
+                request.adjustNo(), request.commodityCode(), before, request.targetCount(), request.operator());
+        return new StockAdjustResult(request.adjustNo(), request.commodityCode(), request.targetCount(), delta,
+                before, request.targetCount(), true);
+    }
+
+    /**
+     * 这个盘点单号之前用过：商品与目标数都对得上才算重发，否则是单号被换了参数。
+     */
+    private StockAdjustResult replayAdjust(StockAdjust recorded, StockAdjustRequest request) {
+        if (!Objects.equals(recorded.getCommodityCode(), request.commodityCode())
+                || !Objects.equals(recorded.getTargetCount(), request.targetCount())) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "同一个 adjustNo 之前调的是另一笔（商品或目标数不同），请换一个 adjustNo");
+        }
+        log.info("调整幂等命中，未改动：adjustNo={}, balanceAfter={}", request.adjustNo(),
+                recorded.getBalanceAfter());
+        return new StockAdjustResult(recorded.getAdjustNo(), recorded.getCommodityCode(),
+                recorded.getTargetCount(), recorded.getDelta(), recorded.getBalanceBefore(),
+                recorded.getBalanceAfter(), false);
+    }
+
+    /**
+     * 按 {@code adjust_no} 找凭据。{@code uk_adjust_no} 保证最多一行。
+     */
+    private StockAdjust findByAdjustNo(String adjustNo) {
+        return stockAdjustMapper.selectOne(new QueryWrapper<StockAdjust>().eq("adjust_no", adjustNo));
     }
 
     @Override

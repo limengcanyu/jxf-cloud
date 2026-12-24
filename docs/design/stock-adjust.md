@@ -114,3 +114,32 @@
 - 不做审批、不做批量、不做盘点单、不做调整列表端点；
 - 不加指标与告警、不加配置开关、不写第二张状态表；
 - 不碰扣减与入库两条链（形状已经各定，见 `stock-inbound.md` 第 5 节）。
+
+## 11. 开发记录
+
+### 11.1 与设计的偏差
+
+- **`requireInboundText` 改名 `requireQuietText`，入库与调整共用**。入库那版原本只服务入库，这次调整也要「参数错但不计扣减指标」，两边语义完全一致，改个中性名字共用，避免出现第三份同样的方法。扣减的 `requireText` 仍单列（它要记 `athena_stock_deduct_rejected_total`）。
+- **`stock_adjust` 多了 `balance_after` 列**：原表设计只有 `balance_before` + `delta`。实现时发现两个问题：一是验收要能一眼看出「这次调完是多少」而不必心算；二是这一列与账本同行的 `balance_after` 天然互为校验，缺了反而要多写一个派生字段。`balance_after` 恒等于 `target_count`（有 `delta != 0` 的前提），冗余但便宜。
+- **「同额不落账」在实现里被拆成两处判断**：`adjust` 外层先查一次已存在的单号（重放快路径），事务内 `applyAdjust` 再按锁内算出的 `delta == 0` 返回 NOOP。设计第 4 节只写了「先判差额」，分开是因为重放要不进事务就能答。
+
+### 11.2 变异验证
+
+| 变异 | 改法 | 红的用例 |
+| --- | --- | --- |
+| A | `if (delta == 0)` 改成 `if (false)`（不再短路 NOOP） | `sameCountWritesNothing`（`expected: <200> but was: <500>`：写 `delta=0` 的账本行撞 `chk_ledger_delta`） |
+| B | 重放分支只比 `commodityCode`、不比 `targetCount` | `sameNoDifferentTargetIsConflict`（同号换目标数被当成重放，回了 200） |
+
+两条都只红一条用例，其余 7 条不动——说明这两处判断各自只被一条用例钉着，没有互相掩护。
+
+### 11.3 验收
+
+- `mvn -o -pl :athena-stock-service test`：**136 条全绿**（`/tmp/an42_stock2.log`），较第 41 件的 128 条新增 8 条 `StockAdjustHttpTest`；
+- 清容器：只删 `status=exited` 且带 `org.testcontainers=true` 的，再 `docker volume prune -f` 回收 207MB；在跑的一律不动。
+
+### 11.4 踩坑
+
+- **建表 DDL 少写了 `balance_after`，8 条用例红了 7 条**（`Unknown column 'balance_after' in 'field list'`）。实体与 SQL 是两处手写，列名对不上只会在真库测试里炸；这也是为什么这一件必须用真 MySQL 跑，H2/内存库同样会炸但没人会去核对是不是同一份 DDL。
+- **给 `StockServiceImpl` 加了构造函数之后，`StockServiceImplTest` 的 11 条全红**。`@InjectMocks` 一旦走构造注入就不再走字段注入，7 个 `@Autowired` 字段全是 `null`，报出来却是「`rejectionMetrics` 空指针」这种离现场很远的样子。改成 `new StockServiceImpl(transactionManager)` + 反射塞字段（与 `PointAdjustServiceTest` 一致），补 `StockAdjustMapper` 的 mock。
+- **`Write` 工具吃末尾换行**：`StockAdjustHttpTest` 又被 checkstyle 判 `NewlineAtEndOfFile`，本件第二次（另一处是 `StockServiceImpl`）。写完统一 `rstrip("\n") + "\n"`。
+- **`ORDER BY` 之外别用 `rows` 当别名**：读账本行的辅助查询里 `rows` 是 MySQL 保留字，得换 `cnt`。

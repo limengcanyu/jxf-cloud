@@ -50,6 +50,11 @@ public class StockLedger implements Serializable {
      */
     public static final String INBOUND_PREFIX = "inbound-";
 
+    /**
+     * 人工调整的 {@code ref_no} 前缀：一次盘点一个号，与开账、补货各自分开。
+     */
+    public static final String ADJUST_PREFIX = "adjust-";
+
     @TableId(value = "id", type = IdType.AUTO)
     private Long id;
 

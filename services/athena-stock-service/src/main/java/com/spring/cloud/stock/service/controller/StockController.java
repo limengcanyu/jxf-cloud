@@ -1,6 +1,7 @@
 package com.spring.cloud.stock.service.controller;
 
 import com.spring.cloud.common.dto.Result;
+import com.spring.cloud.stock.service.dto.StockAdjustRequest;
 import com.spring.cloud.stock.service.dto.StockDeductQueryRequest;
 import com.spring.cloud.stock.service.dto.StockInboundRequest;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
@@ -49,6 +50,24 @@ public class StockController {
         log.debug("StockController deduct ......");
         return Result.builder().code(Result.SUCCESS_CODE).message("ok")
                 .data(stockService.deduct(request)).build();
+    }
+
+    /**
+     * 人工调整（幂等）：按盘点出来的实际数把库存置过去，差额记一笔 {@code ADJUST} 账。
+     *
+     * <p>为什么按「数出来多少」而不是「差多少」：盘点现场数的是 93，不是 {@code -2}；
+     * 让调用方先查库存再算差，那一刻的数已经不是调整时的数了。</p>
+     *
+     * <p>盘点数与账面一样时一行都不写（{@code applied=false}、{@code delta=0}），
+     * 所以「重发」与「不用调」能靠 {@code delta} 分开。见 {@code docs/design/stock-adjust.md}。</p>
+     *
+     * @param request 请求体，声明为可选，缺体也走 service 校验，保证错误体始终是 {@code Result}
+     */
+    @PostMapping(path = "/adjust")
+    public Result adjust(@RequestBody(required = false) StockAdjustRequest request) {
+        log.debug("StockController adjust ......");
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok")
+                .data(stockService.adjust(request)).build();
     }
 
     /**

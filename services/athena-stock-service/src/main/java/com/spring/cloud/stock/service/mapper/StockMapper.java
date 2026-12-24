@@ -42,6 +42,27 @@ public interface StockMapper extends BaseMapper<Stock> {
     int inbound(@Param("commodityCode") String commodityCode, @Param("count") int count);
 
     /**
+     * 锁住一件商品的库存行读当前值，给人工调整算差额用。
+     *
+     * <p>必须带 {@code FOR UPDATE}：不锁的话两个针对同一商品的调整会各自读到一个旧的 before，
+     * 算出的差额都错，后写的那笔还会把前一笔抹掉。</p>
+     *
+     * @return 当前库存；商品不存在返回 null
+     */
+    @Select("SELECT count FROM stock_tbl WHERE commodity_code = #{commodityCode} FOR UPDATE")
+    Integer selectCountForUpdate(@Param("commodityCode") String commodityCode);
+
+    /**
+     * 把库存直接置成给定值（人工调整）：目标值来自盘点，不是「加减多少」。
+     *
+     * <p>调用前必须已经用 {@link #selectCountForUpdate} 锁住这一行，否则置数会覆盖别人的改动。</p>
+     *
+     * @return 1 表示改了，0 表示商品不存在
+     */
+    @Update("UPDATE stock_tbl SET count = #{count} WHERE commodity_code = #{commodityCode}")
+    int setCount(@Param("commodityCode") String commodityCode, @Param("count") int count);
+
+    /**
      * 当前库存，商品不存在返回 null。只用于扣减失败后区分 404 与 409。
      */
     @Select("SELECT count FROM stock_tbl WHERE commodity_code = #{commodityCode}")
