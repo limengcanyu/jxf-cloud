@@ -150,8 +150,67 @@ preflight_selftest() {
   return 0
 }
 
+TRIAGE_ERRORS=0
+triage_selftest_fail() {
+  echo "[triage] selftest FAILED $1"
+  TRIAGE_ERRORS=$((TRIAGE_ERRORS + 1))
+}
+
+# stdin: 构建日志。命中连接层指纹就说出「这像抖动」，退出码恒 0（失败就是失败，不改判）。
+# 按症状认，不按用例类名：类名会改名会拆分，而容器层面的症状跨仓库都成立。
+failure_triage() {
+  local tmp hits=""
+  tmp="$(mktemp "${TMPDIR:-/tmp}/athena-triage.XXXXXX")" || return 0
+  cat >"$tmp"
+  grep -q 'Connection refused' "$tmp" && hits="${hits}Connection refused / "
+  grep -q 'Unable to connect to Redis' "$tmp" && hits="${hits}Unable to connect to Redis / "
+  grep -q 'Communications link failure' "$tmp" && hits="${hits}Communications link failure / "
+  grep -qE 'Could not (create|start) container|ContainerLaunchException' "$tmp" \
+    && hits="${hits}容器起不来（Could not start container） / "
+  grep -qE 'HTTP/1\.1 header parser received no bytes|Connection reset' "$tmp" \
+    && hits="${hits}网关首个请求被断（header parser received no bytes） / "
+  grep -q '初始化.*表失败' "$tmp" && hits="${hits}建表时连不上库（初始化…表失败） / "
+  rm -f "$tmp"
+  [ -z "$hits" ] && return 0
+  echo "-- 这像是同机抖动，不一定是代码 --"
+  echo "   命中：${hits% / }"
+  echo "   判据：单跑失败的那个类通常就绿（TESTING.md「同一台机器上并行跑测试的抖动」）"
+  echo "   想知道当时有没有别的构建：./scripts/verify.sh --preflight-only"
+  return 0
+}
+
+failure_triage_selftest() {
+  local out
+  out="$(printf 'Tests run: 5, Failures: 1\n<java.net.ConnectException: Unable to connect to localhost/127.0.0.1:59921: Connection refused>\n-- in com.example.FooTest\n' | failure_triage)"
+  printf '%s\n' "$out" | grep -q '命中：Connection refused$' \
+    || triage_selftest_fail "端口 refused 应命中那一类，且只列一行"
+
+  out="$(printf '[ERROR] 初始化积分/去重表失败\n' | failure_triage)"
+  printf '%s\n' "$out" | grep -q '命中：建表时连不上库' \
+    || triage_selftest_fail "<clinit> 里建表失败应认出建表那一类"
+
+  out="$(printf '[INFO] Tests run: 5, Failures: 0, Errors: 0, Skipped: 0\n[INFO] BUILD SUCCESS\n' | failure_triage)"
+  [ -z "$out" ] || triage_selftest_fail "干净日志不该说抖动"
+
+  out="$(printf '[ERROR] COMPILATION ERROR :\n[ERROR] /tmp/ws/A.java:[12,3] cannot find symbol\n' | failure_triage)"
+  [ -z "$out" ] || triage_selftest_fail "编译错误不该被说成抖动"
+
+  out="$(printf 'Caused by: com.mysql.cj.jdbc.exceptions.CommunicationsException: Communications link failure\n[ERROR] 初始化积分/去重表失败\njava.net.ConnectException: Connection refused\n' | failure_triage)"
+  printf '%s\n' "$out" | grep -qxF '   命中：Connection refused / Communications link failure / 建表时连不上库（初始化…表失败）' \
+    || triage_selftest_fail "三类同现时应各一行、按指纹表顺序"
+
+  if [ "$TRIAGE_ERRORS" -ne 0 ]; then
+    echo "[triage] selftest 失败 ${TRIAGE_ERRORS} 条"
+    return 1
+  fi
+  echo "[triage] selftest 5 条 OK（端口 refused / 建表失败 / 干净日志 / 编译错误 / 三类同现且有序）"
+  return 0
+}
+
 if [ "$RUN_SELFTEST" -eq 1 ]; then
   preflight_selftest || exit 1
+  failure_triage_selftest || exit 1
+  echo "[selftest] 12 条 OK（7 条并发体检 + 5 条抖动识别）"
   exit 0
 fi
 
@@ -216,6 +275,13 @@ print_failures() {
 
   modules="$(grep -E '^\[INFO\] athena.* (FAILURE|SKIPPED) \[' "$LOG" | head -20)"
   [ -n "$modules" ] && { echo "-- 模块状态 --"; echo "$modules"; }
+
+  local triage
+  triage="$(failure_triage <"$LOG")"
+  if [ -n "$triage" ]; then
+    echo
+    printf '%s\n' "$triage"
+  fi
   echo
   echo "完整日志: $LOG"
 }
