@@ -77,11 +77,12 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 ./scripts/verify.sh --no-k8s                   # 只跑构建与测试
 ./scripts/verify.sh --preflight-only          # 只看同机有没有别的构建在跑，不进构建
 ./scripts/verify.sh --strict-quiet            # 有别的构建在跑直接退出 1（默认只提示）
-./scripts/verify.sh --selftest                # 只跑并发体检那一段的自测（7 条）
+./scripts/verify.sh --selftest                # 只跑脚本内自测（17 条：并发体检 / 抖动识别 / 变慢提示）
 ```
 
 几个约定：
 
+- **跑得慢也会说一句**：成功跑完全量后，秒数记进仓库根的 `.verify-durations`（每行「秒数 时间戳」，保留最近 10 条，已进 `.gitignore`，删掉即忘）。下一次开始，只要这次 ≥ 最近中位数 1.5 倍且样本 ≥ 3 条，收尾就多打一行 `[slow] 这次 1523s，是最近 5 次成功全量的 1.7 倍（中位数 898s）`，并提示当时可能同机还有别的构建。只记**成功全量**：单模块（`-m`）和全量不可比，跑挂那轮的秒数是半截。它只提示不改退出码。
 - **改了共享模块必须跑全量或带 `-am`**。`mvn -pl :athena-point-service test` 解析的是本地仓库里已安装的 `athena-common-web` jar，改源码后单跑该模块读不到新配置。
 - 脚本按 `-pl :xxx -am` 构建，因此 `-m` 模式也会先安装被依赖的公共模块。
 - 面板校验（`[monitoring]`）解析 `deploy/monitoring/grafana/provisioning/dashboards/*.json`：JSON 合法性、uid 是否重复、每个查询里的 `athena_*` 指标能否在 Java 源码的指标常量里找到（`_total`/`_seconds`/`_count` 后缀会对齐）、面板引用的数据源 uid 是否在 provisioning 里声明。指标改名而忘了改面板时，这里会直接报出来，不用等 Grafana 上看到空图。
