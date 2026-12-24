@@ -44,6 +44,12 @@ public class StockLedger implements Serializable {
      */
     public static final String OPENING_PREFIX = "opening-";
 
+    /**
+     * 补货入库的 {@code ref_no} 前缀：与开账的 {@code opening-} 分开，
+     * 否则调用方传一个 {@code opening-<商品>} 就能伪造第二次开账。见 {@code docs/design/stock-inbound.md}。
+     */
+    public static final String INBOUND_PREFIX = "inbound-";
+
     @TableId(value = "id", type = IdType.AUTO)
     private Long id;
 

@@ -4,6 +4,8 @@ import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.dto.StockBalanceView;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
+import com.spring.cloud.stock.service.dto.StockInboundRequest;
+import com.spring.cloud.stock.service.dto.StockInboundResult;
 import com.spring.cloud.stock.service.entity.Stock;
 import com.spring.cloud.stock.service.entity.StockDeduct;
 import com.spring.cloud.stock.service.entity.StockLedger;
@@ -24,6 +26,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.LocalDateTime;
+import java.util.Optional;
 import java.time.ZoneId;
 import java.util.Objects;
 
@@ -59,6 +62,16 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
      */
     private static final int MAX_DEDUCT = 1_000_000;
 
+    /**
+     * 单次入库上限。数值与扣减相同但含义不同（一次最多补多少 vs 一次最多扣多少），各留各的常量。
+     */
+    private static final int MAX_INBOUND = 1_000_000;
+
+    /**
+     * 补货单号长度，与 {@code stock_ledger.ref_no} 的列宽一致（前缀另算，见 {@link StockLedger#INBOUND_PREFIX}）。
+     */
+    private static final int MAX_INBOUND_NO_LENGTH = 64;
+
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     @Autowired
@@ -75,6 +88,12 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
 
     @Autowired
     private StockDeductAppliedMetrics appliedMetrics;
+
+    /**
+     * 入库的写路径在另一个 bean 上：撞唯一键要靠事务回滚，自调用拿不到代理。
+     */
+    @Autowired
+    private StockInboundWriter inboundWriter;
 
     @Transactional(rollbackFor = Exception.class)
     @Override
@@ -129,6 +148,84 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
         recordLedger(code, deductNo, count, balanceAfter);
         appliedMetrics.record(StockDeductAppliedMetrics.APPLIED);
         return new StockDeductResult(deductNo, code, count, balanceAfter, true);
+    }
+
+    @Override
+    public StockInboundResult inbound(StockInboundRequest request) {
+        if (request == null) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "请求体不能为空");
+        }
+        String inboundNo = requireInboundText(request.inboundNo(), "inboundNo", MAX_INBOUND_NO_LENGTH);
+        if (inboundNo.startsWith(StockLedger.OPENING_PREFIX)) {
+            // 开账是历史动作，不该借补货的接口再做一次；前缀已经加了一层，这里只是把明显写错的号挡住
+            throw new ApiException(HttpStatus.BAD_REQUEST, "inboundNo 不能以 " + StockLedger.OPENING_PREFIX
+                    + " 开头（那是开账的号段），补货请换一个单号");
+        }
+        String code = requireInboundText(request.commodityCode(), "commodityCode", MAX_COMMODITY_CODE_LENGTH);
+        Integer count = request.count();
+        if (count == null || count < 1) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "count 必须是正整数");
+        }
+        if (count > MAX_INBOUND) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "count 不能超过 " + MAX_INBOUND);
+        }
+
+        // 快路径：账本就是幂等键，先看这个号有没有入过
+        String refNo = StockLedger.INBOUND_PREFIX + inboundNo;
+        Optional<StockLedger> recorded = findByRefNo(refNo);
+        if (recorded.isPresent()) {
+            return replayInbound(recorded.get(), inboundNo, code, count);
+        }
+        try {
+            StockLedger ledger = inboundWriter.write(code, refNo, count);
+            return new StockInboundResult(inboundNo, code, count, ledger.getBalanceAfter(), true);
+        } catch (DuplicateKeyException e) {
+            // 并发同号：写路径那个事务已整体回滚（余额也回去了），回到快路径再判一次
+            log.info("入库撞唯一键，按重放处理：refNo={}", refNo);
+            return replayInbound(findByRefNo(refNo).orElseThrow(
+                    () -> new IllegalStateException("入库撞唯一键却查不到账本行：" + refNo)), inboundNo, code, count);
+        }
+    }
+
+    /**
+     * 这个 {@code inboundNo} 之前入过：商品与数量都对得上才算重发，否则是单号被换了参数。
+     *
+     * <p>{@code balanceAfter} 给当前余额而不是账本里那笔的快照：重发的人想知道的是「现在多少」。</p>
+     */
+    private StockInboundResult replayInbound(StockLedger recorded, String inboundNo, String code, int count) {
+        Integer delta = recorded.getDelta();
+        if (!Objects.equals(recorded.getCommodityCode(), code) || delta == null || delta != count) {
+            throw new ApiException(HttpStatus.CONFLICT,
+                    "同一个 inboundNo 之前入的是另一笔（商品或数量不同），请换一个 inboundNo");
+        }
+        log.info("入库幂等命中，未改动：inboundNo={}, commodityCode={}, count={}", inboundNo, code, count);
+        Integer balance = stockMapper.selectCountByCommodityCode(code);
+        return new StockInboundResult(inboundNo, code, count,
+                balance == null ? recorded.getBalanceAfter() : balance, false);
+    }
+
+    /**
+     * 按 {@code (IN, ref_no)} 找那一笔入库账。{@code uk_kind_ref} 保证最多一行。
+     */
+    private Optional<StockLedger> findByRefNo(String refNo) {
+        return Optional.ofNullable(stockLedgerMapper.selectOne(new QueryWrapper<StockLedger>()
+                .eq("kind", StockLedger.IN)
+                .eq("ref_no", refNo)));
+    }
+
+    /**
+     * 入库入参校验。**不复用扣减的 {@code requireText}**：那个每拒一次都要记
+     * {@code athena_stock_deduct_rejected_total}，入库的 400 记进去会让扣减的拒绝原因看板变脏。
+     */
+    private String requireInboundText(String value, String field, int maxLength) {
+        if (!StringUtils.hasText(value)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 不能为空");
+        }
+        String trimmed = value.trim();
+        if (trimmed.length() > maxLength) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, field + " 最长 " + maxLength + " 个字符");
+        }
+        return trimmed;
     }
 
     @Override

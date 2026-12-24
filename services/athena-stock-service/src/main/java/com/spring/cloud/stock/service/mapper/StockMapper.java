@@ -31,6 +31,17 @@ public interface StockMapper extends BaseMapper<Stock> {
     int deduct(@Param("commodityCode") String commodityCode, @Param("count") int count);
 
     /**
+     * 原子补货：一条 SQL 加数，不需要读回再写回。
+     *
+     * <p>没有条件：补货不做上限判断（上限是业务规则，不是数据完整性）。商品不存在时
+     * 这条 UPDATE 影响 0 行，调用方据此报 404，不会把新商品凭空插进来。</p>
+     *
+     * @return 1 表示加成功，0 表示商品不存在
+     */
+    @Update("UPDATE stock_tbl SET count = count + #{count} WHERE commodity_code = #{commodityCode}")
+    int inbound(@Param("commodityCode") String commodityCode, @Param("count") int count);
+
+    /**
      * 当前库存，商品不存在返回 null。只用于扣减失败后区分 404 与 409。
      */
     @Select("SELECT count FROM stock_tbl WHERE commodity_code = #{commodityCode}")

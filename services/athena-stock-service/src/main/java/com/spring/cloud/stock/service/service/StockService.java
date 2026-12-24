@@ -3,6 +3,8 @@ package com.spring.cloud.stock.service.service;
 import com.spring.cloud.stock.service.dto.StockBalanceView;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
+import com.spring.cloud.stock.service.dto.StockInboundRequest;
+import com.spring.cloud.stock.service.dto.StockInboundResult;
 import com.spring.cloud.stock.service.entity.Stock;
 import com.baomidou.mybatisplus.spring.service.IService;
 
@@ -38,5 +40,16 @@ public interface StockService extends IService<Stock> {
      * @throws com.spring.cloud.common.exception.ApiException 400 参数非法 / 404 商品不存在
      */
     StockBalanceView balance(String commodityCode);
+
+    /**
+     * 补货入库（幂等）。
+     *
+     * <p>同一个 {@code inboundNo} 重复调用只加一次，第二次返回 {@code applied=false}；
+     * 换数量或换商品是 409。入库写的账与扣减同一个账本，{@code kind=IN}、{@code delta} 为正。</p>
+     *
+     * @param request 请求体，不能为空；{@code inboundNo}、{@code commodityCode} 必填
+     * @throws com.spring.cloud.common.exception.ApiException 400 参数非法 / 404 商品不存在 / 409 单号被换过
+     */
+    StockInboundResult inbound(StockInboundRequest request);
 
 }

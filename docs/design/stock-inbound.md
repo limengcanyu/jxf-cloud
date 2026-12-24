@@ -101,7 +101,7 @@
 - 把 `ref_no` 的前缀去掉 → 第 7 条必须红；
 - 写路径挪回同一个类（自调用）→ 第 2 条在并发下不再保证只加一次——这条没法稳定复现并发，改为**静态**判据：`StockInboundWriter` 上必须有 `@Transactional`，且 `StockInboundService` 不标（用一个测试断言注解存在，防止后来的人图省事合并回去）。
 
-验收：`./scripts/verify.sh -m athena-stock-service` 全绿（stock 119 → 127）。
+验收：`./scripts/verify.sh -m athena-stock-service` 全绿（stock 119 → **128**，实际落了 9 条，见 §10.1）。
 
 ## 10. 不做的事
 
@@ -109,3 +109,31 @@
 - 不做红冲 / 冲销（`ADJUST` 是人工动作，不走接口）；
 - 不加指标与告警、不加配置开关、不落第二张状态表；
 - 不顺手改扣减：两条链形状不同（一条先抢键、一条先改数），合并成一个抽象会把「为什么不一样」藏起来。
+
+## 10. 开发记录
+
+### 10.1 与设计的偏差
+
+- **写路径的调用方不是新类 `StockInboundService`，而是 `StockServiceImpl.inbound`**。`StockService` 本来就是这个模块唯一的服务接口，为一次入库再开一个 service 只是多一层转发；`deduct` 与 `balance` 也在这里。设计第 5 节要的是「判断与写入不在同一个事务里」，这一点由 `StockInboundWriter` 独立成 bean 满足，与它挂在哪个类上无关。`StockServiceImpl` 类上没有 `@Transactional`，`inbound` 也不标。
+- **`opening-` 只拦 `inboundNo`，没拦 `commodityCode`**。原设计写了两个。`ref_no` 现在是 `inbound-` + 单号，前缀叠了一层，`inboundNo=opening-x` 也变不成开账行，所以这条拒绝纯粹是「别拿开账号当补货单号」的卫生规则；把商品编码也拦下来没有对应的坏处可防，反而会挡住真叫 `opening-…` 的商品。
+- **测试 9 条而不是 8 条**：7 条 HTTP + 2 条接线（`StockInboundWiringTest`）。第 9 节原本写「8 条 + 一条静态判据」，静态那条实际是两条断言、单独成类。
+
+### 10.2 变异验证
+
+| 变异 | 改法 | 红的用例 |
+| --- | --- | --- |
+| A | `ref_no` 去掉 `inbound-` 前缀（`String refNo = inboundNo;`） | `inboundAddsStockAndLedgerRow`（账本行断言 `IN\|30\|130\|inbound-po-1` 失败） |
+| B | 去掉 `StockInboundWriter.write` 上的 `@Transactional` | `writerIsTransactional`（`expected: not <null>`） |
+
+**变异 B 第一次没跑成**：只删注解、留着 `import ...Transactional`，checkstyle 的 `UnusedImports` 先把构建挡下来——构建失败比用例失败更早，等于这条变异根本没执行。删掉 import 重跑才红。这类「变异被构建挡住」和「变异没改到」一样会骗人。
+
+### 10.3 验收
+
+- `mvn -o -pl :athena-stock-service test`：**128 条全绿**（`/tmp/an41_stock.log`）；
+- 清容器：退出的 `org.testcontainers=true` 容器 + `docker volume prune -f`，回收 758MB；跑完那一刻 `docker ps` 里还列着 9 个 `mysql:8.4`，几秒后 Ryuk 全部回收，再查已经没有了（在跑的不动）。
+
+### 10.4 踩坑
+
+- **`Write` 工具吃末尾换行**，三个新文件又被 checkstyle 判 `NewlineAtEndOfFile`。第三次了：写完统一补。
+- **`Integer` 与 `int` 比较**：`recorded.getDelta() != count` 在 `delta` 为 `null` 时会自动拆箱 NPE。重放分支显式先判 `delta == null`——账本 `delta` 是 `NOT NULL`，但这个类不该依赖别人表的约束。
+- 入库的 400 **不能复用扣减的 `requireText`**：那个每拒一次都记 `athena_stock_deduct_rejected_total`，把入库的参数错记进扣减的拒绝原因，会让那张看板开始说假话。另写了 `requireInboundText`，且注释里写明原因，防止后来的人「顺手合并」。

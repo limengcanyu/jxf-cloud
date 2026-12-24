@@ -2,6 +2,7 @@ package com.spring.cloud.stock.service.controller;
 
 import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.stock.service.dto.StockDeductQueryRequest;
+import com.spring.cloud.stock.service.dto.StockInboundRequest;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.service.DeductQueryService;
 import com.spring.cloud.stock.service.service.StockService;
@@ -48,6 +49,24 @@ public class StockController {
         log.debug("StockController deduct ......");
         return Result.builder().code(Result.SUCCESS_CODE).message("ok")
                 .data(stockService.deduct(request)).build();
+    }
+
+    /**
+     * 补货入库（幂等）。{@code inboundNo} 是补货单号，重发只加一次。
+     *
+     * <p>与扣减写在同一个账本上（{@code kind=IN}、{@code delta} 为正），<b>不经过</b>扣减那张幂等表：
+     * 入库本身就是一笔账，{@code stock_ledger.uk_kind_ref} 就是幂等键
+     * （见 {@code docs/design/stock-inbound.md} 第 2 节）。</p>
+     *
+     * <p>返回体里带加完之后的库存；重发时 {@code applied=false}，库存不变。</p>
+     *
+     * @param request 请求体，声明为可选，缺体也走 service 校验，保证错误体始终是 {@code Result}
+     */
+    @PostMapping(path = "/inbound")
+    public Result inbound(@RequestBody(required = false) StockInboundRequest request) {
+        log.debug("StockController inbound ......");
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok")
+                .data(stockService.inbound(request)).build();
     }
 
     /**
