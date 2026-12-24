@@ -1,6 +1,7 @@
 package com.spring.cloud.order.service.reconcile;
 
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 
 import java.util.List;
 
@@ -11,6 +12,9 @@ import java.util.List;
  * 不给 {@code order_tbl} 加 {@code created_at} 就不必回填历史（见 order-fulfillment-reconcile.md 第 4 节）。</p>
  */
 public class OrderReconcileRepository {
+
+    private static final RowMapper<OrderRow> ROW_MAPPER = (rs, rowNum) -> new OrderRow(rs.getInt("id"),
+            rs.getString("commodity_code"), rs.getInt("count"), rs.getString("kind"));
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -30,10 +34,16 @@ public class OrderReconcileRepository {
      */
     public List<OrderRow> findOrders(int maxId, int limit) {
         return jdbcTemplate.query("SELECT id, commodity_code, count, kind FROM order_tbl "
-                        + "WHERE id <= ? ORDER BY id DESC LIMIT ?",
-                (rs, rowNum) -> new OrderRow(rs.getInt("id"), rs.getString("commodity_code"),
-                        rs.getInt("count"), rs.getString("kind")),
-                maxId, limit);
+                + "WHERE id <= ? ORDER BY id DESC LIMIT ?", ROW_MAPPER, maxId, limit);
+    }
+
+    /**
+     * 按主键取一行订单；没有这张单时为 {@code null}。
+     */
+    public OrderRow findById(int id) {
+        List<OrderRow> rows = jdbcTemplate.query(
+                "SELECT id, commodity_code, count, kind FROM order_tbl WHERE id = ?", ROW_MAPPER, id);
+        return rows.isEmpty() ? null : rows.get(0);
     }
 
     /**

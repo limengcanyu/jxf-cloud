@@ -102,3 +102,49 @@
 - 不自动补扣、不自动改单、不自动清账——发现不一致之后怎么办，仍然是人决定（与对账一致）；
 - 不返回账本明细与流水（要看流水走 `/stock/reconciler` 或直接查库）；
 - 不把 `kind=null` 的历史单「猜」成 `STOCK` 或 `POINT`：猜错就是一次误报，宁可给 `UNKNOWN_KIND`。
+
+## 10. 开发记录
+
+### 10.1 落地的类
+
+- `dto/OrderDeductCheckView`：record + 嵌套枚举 `Status`（六个常量，序列化成常量名）。
+- `reconcile/OrderDeductChecker`：查订单行 → 分腿 → 问库存一个号 → 组视图；503 与对账同一取舍。
+- `reconcile/OrderDeductCheckController`：`GET /order/{id}/deduct`，单独一个控制器（不往
+  `OrderReconcilerController` 里塞第四个依赖，那个控制器有测试在用的两参构造）。
+- `reconcile/OrderReconcileRepository#findById`：顺手把行映射抽成 `ROW_MAPPER`，`findOrders` 一起用。
+- `reconcile/OrderReconcileConfiguration`：`orderDeductChecker` 始终装配，不受 `athena.order.reconcile.enabled` 影响。
+- `OrderDeductCheckHttpTest`：6 条，真 MySQL + 真 Tomcat + JDK `HttpServer` 冒充库存。
+
+### 10.2 与设计的偏差
+
+1. **`kind` 只要不是 `STOCK`/`POINT` 就判 `UNKNOWN_KIND`**：设计只写了「`null` 是历史单」，
+   但这一列没有 CHECK 约束，写脏一个 `stock`（小写）就会掉进「既不是 STOCK 也不是 null」的缝里。
+   现在所有非 `STOCK`/`POINT` 值统一进 `UNKNOWN_KIND` 并打一行 INFO，宁可说「判不了」也不误判。
+2. **路径变量声明成 `String` 再在控制器里转 `Integer`**：直接声明 `Integer` 时，
+   `/order/abc/deduct` 会在参数绑定阶段抛类型转换异常（500 级别），不是我们要的 400。
+3. **`DEDUCT_NO_PREFIX` 与 `KIND_STOCK` 从 `private` 改成包级可见**：checker 要拼同一个号，
+   复制一份常量就是给将来「两边前缀写歪」留口子。
+4. **不新建 `OrderDeductCheckConfiguration`**：装配只有一行，放进已经管着这份仓储与 Feign 的
+   `OrderReconcileConfiguration`，避免两个配置类互相引用同一个 `OrderReconcileRepository`。
+
+### 10.3 变异验证（真跑）
+
+- **变异 A**：两个分腿判断都改成 `if (false)`（所有单都当 `STOCK` 判）→
+  `skipsNonStockOrders` 红（21.08 s，BUILD FAILURE），报的是「不归库存管的单，一个请求都不该往库存发」。
+- **变异 B**：数量比较改成 `if (false)` → `reportsCountMismatch` 红（22.16 s，BUILD FAILURE）。
+- 两个变异都只跑 `-Dtest='OrderDeductCheckHttpTest'`，改完立刻从 `/tmp/an37_checker.good` 还原。
+
+### 10.4 验收数字
+
+- `mvn -o -pl :athena-order-service test`：**101 条全绿**（95 → 101，正好 6 条）。
+- `OrderDeductCheckHttpTest` 单独跑 6 条 22.89 s，模块里 21.40 s；同模块既有
+  `OrderReconcilerIntegrationTest` 4 条、`OrderReconcilerTest` 22 条都没受影响。
+- 跑完清容器：只删 `label=org.testcontainers=true` 且 `status=exited` 的，再 `docker volume prune -f`。
+
+### 10.5 踩坑
+
+- **桩里必须把请求体读掉**（`exchange.getRequestBody().readAllBytes()`）：不读就回响应，
+  JDK `HttpServer` 与 Feign 之间会出现「连接被提前关闭」，表现为间歇性 503 而不是确定的结果。
+- **熔断器是单例 bean**：`STOCK_FAILING` 那条把熔断打开后，后面的用例全部短路成 503。
+  `@BeforeEach` 里对所有熔断器 `reset()`，否则用例顺序一变就红。
+- **`order_tbl` 没有 `created_at`**：断言只能落在 `id` 上（`order-<id>`），别去猜时间。

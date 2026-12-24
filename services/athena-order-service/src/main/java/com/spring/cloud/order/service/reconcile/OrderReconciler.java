@@ -76,12 +76,13 @@ public class OrderReconciler {
      */
     private static final int DEFAULT_PAGE = 500;
 
-    private static final String KIND_STOCK = "STOCK";
+    static final String KIND_STOCK = "STOCK";
 
     /**
      * 幂等键前缀，与 {@code OrderServiceImpl#orderDeductNo} 同一个约定。
+     * 包级可见：{@link OrderDeductChecker} 要用同一个前缀拼号。
      */
-    private static final String DEDUCT_NO_PREFIX = "order-";
+    static final String DEDUCT_NO_PREFIX = "order-";
 
     private final OrderReconcileRepository repository;
 

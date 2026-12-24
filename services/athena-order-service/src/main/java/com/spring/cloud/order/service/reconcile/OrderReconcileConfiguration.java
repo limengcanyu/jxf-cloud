@@ -49,6 +49,15 @@ public class OrderReconcileConfiguration {
                 properties.getBatchSize(), properties.getMaxMismatch());
     }
 
+    /**
+     * 单张单的扣减结论。始终装配：客服问「这单扣了没」不该受定时器开关影响。
+     */
+    @Bean
+    public OrderDeductChecker orderDeductChecker(OrderReconcileRepository repository,
+                                                  StockFeignClient stockFeignClient, ObjectMapper objectMapper) {
+        return new OrderDeductChecker(repository, stockFeignClient, objectMapper);
+    }
+
     @Bean
     @ConditionalOnProperty(prefix = "athena.order.reconcile", name = "enabled", havingValue = "true")
     public OrderReconcileScheduler orderReconcileScheduler(OrderReconciler reconciler,
