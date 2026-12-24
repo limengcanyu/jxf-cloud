@@ -380,6 +380,7 @@
 | `GET/POST /actuator/order-request-archive` | `athena.order.request-archive.admin.enabled` | 同上（订单侧） | 手动跑一轮归档 |
 | `GET/POST /actuator/point-conflict-archive` | `athena.point.conflict-archive.admin.enabled` | 删除量、失败轮、明细表行数、下一轮时间 | 手动跑一轮归档 |
 | `GET/POST /actuator/stock-ledger-archive` | `athena.stock.ledger-archive.admin.enabled` | 删除量、失败轮、账本行数、下一轮时间 | 手动跑一轮归档（每个商品恒留末笔） |
+| `GET/POST /actuator/stock-adjust-archive` | `athena.stock.adjust-archive.admin.enabled` | 删除量、失败轮、凭据行数、下一轮时间 | 手动跑一轮归档（窗口 365 天） |
 | `GET /actuator/gateway-routes` | bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关（默认**不在** exposure 里，排障时临时加，用完撤掉） | 每条路由生效的响应/连接超时、目标实例数 | 无 |
 | `GET /actuator/health`、`/metrics`、`/prometheus` | 内建 | 健康分量（含路由健康）、指标 | 无 |
 
@@ -397,6 +398,7 @@
 curl -s "http://127.0.0.1:${PORT}/actuator/order-request-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/stock-deduct-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/stock-ledger-archive"
+curl -s "http://127.0.0.1:${PORT}/actuator/stock-adjust-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/point-expiry"
 curl -s "http://127.0.0.1:${PORT}/actuator/point-conflict-archive"
 curl -s "http://127.0.0.1:${PORT}/actuator/outbox"

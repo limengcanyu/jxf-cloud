@@ -104,3 +104,35 @@
 - 不做「凭据 ↔ 账本」的对账检查（那是另一件，见 §4.2 的窗口约束）；
 - 不给 `/stock/adjust` 加删除或撤销接口；
 - 不在启动时交叉校验账本窗口。
+
+## 11. 开发记录
+
+### 偏差
+
+| 设计 | 落地 | 原因 |
+| --- | --- | --- |
+| §9 列 6 条用例 | `StockAdjustArchiveTest` 12 条 | 照 `StockDeductArchiveTest` 的形状把端点、跳过、表缺失一并钉住，否则端点是零覆盖 |
+| §9 第 4 条「提前结束」只说「不跑满 `maxBatches`」 | 用 `CountingJdbcTemplate` 数实际发出的 `DELETE` 条数（断言 1 条） | 只看删除行数分不清「跑了一轮删 300」和「跑两轮、第二轮删 0」——后者总行数也是 300 |
+| §6 配置块 | `application.yml` 里三项都用环境变量（`ATHENA_STOCK_ADJUST_ARCHIVE_ENABLED/RETENTION/INTERVAL`），默认 `false` / `365d` / `24h` | 与 `ledger-archive` 保持同一写法，运维不用记两套 |
+
+### 变异
+
+| 变异 | 结果 |
+| --- | --- |
+| A：`WHERE created_at < ?` → `>` | 红 7 条，含第 1 条 `deletesOnlyRowsOlderThanCutoff`（窗口内被删）与第 2 条 `doesNothingWhenNothingIsOld` |
+| B：去掉 `LIMIT` | 只红第 3 条 `deletesInBatchesRespectingUpperBound`：`expected: <2000> but was: <2500>`，单轮删穿上限口径被抓住 |
+
+两条各自单红/单点红，说明用例不是互相兜底堆出来的。
+
+### 验收
+
+- `StockAdjustArchiveTest` 12 条全绿（首次即绿，无返工）；
+- `mvn -o -pl :athena-stock-service test`：stock 140 → **152**，0 失败 0 错误；
+- `python3 scripts/check_doc_numbers.py --root .` → `[docs] OK`；`spotless:check` 过。
+
+### 踩坑
+
+1. **`INSERT` 显式列名要含 `balance_after`**：第 42 件建表时漏过这列、补过一次；测试里手写 `INSERT` 时列名一多就容易照着旧记忆写，漏了就是 `Unknown column`。
+2. **`COUNT(*)` 返回 `Long`**：`queryForObject(..., Long.class)` 拿到的是 `Long`，写 `assertEquals(2, metrics.rows())` 会因 `int`/`Long` 不匹配走错重载（`assertEquals(long, long)` 才能自动拆），断言值统一写 `2L`。
+3. **同线程持锁再 `tryLock` 会成功**：`ReentrantLock` 可重入，验证「已有轮次在跑时跳过」必须另起线程持锁并 `CountDownLatch` 握手，否则测试永远走不到 `skipped` 分支。
+4. **`DELETE` 计数要在 `update` 里数**：`JdbcTemplate` 的 `update` 是唯一出口，子类覆写 `update(String, Object...)` 才数得到；数 `execute` 会漏（内部也走 `update` 的重载）。

@@ -27,6 +27,11 @@ athena:
       enabled: ${ATHENA_STOCK_LEDGER_ARCHIVE_ENABLED:false}
       retention: ${ATHENA_STOCK_LEDGER_ARCHIVE_RETENTION:180d}
       interval: ${ATHENA_STOCK_LEDGER_ARCHIVE_INTERVAL:6h}
+    # 调整凭据归档：窗口 365 天，比账本长——账本旧行被删之后，凭据是唯一能解释「那天为什么动过数」的东西
+    adjust-archive:
+      enabled: ${ATHENA_STOCK_ADJUST_ARCHIVE_ENABLED:false}
+      retention: ${ATHENA_STOCK_ADJUST_ARCHIVE_RETENTION:365d}
+      interval: ${ATHENA_STOCK_ADJUST_ARCHIVE_INTERVAL:24h}
 
 logging:
   file:
