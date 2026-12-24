@@ -4,12 +4,13 @@ import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BalanceMism
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanLedger;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
- * 对账查询。四条都是整表聚合，一条 SQL 拿全，而不是「先查所有商品再逐个 SUM」的 N+1。
+ * 对账查询。五条都是整表聚合，一条 SQL 拿全，而不是「先查所有商品再逐个 SUM」的 N+1。
  *
  * <p>SQL 与 {@code docs/design/stock-ledger.md} 第 5 节逐条对应，改一处要同步改文档。</p>
  */
@@ -25,8 +26,8 @@ public class StockReconcileRepository {
     /**
      * 账实不符：余额与账本末笔快照对不上。
      *
-     * <p>从 {@code stock_tbl} 出发，因此看不到「商品行被删了、账本还在」——那属已知盲区，
-     * 记在设计文档第 9 节，不在这一条里报。</p>
+     * <p>从 {@code stock_tbl} 出发，因此看不到「商品行被删了、账本还在」——那个方向由
+     * {@link #findOrphanLedger(int)} 单独负责（见 {@code docs/design/stock-orphan-ledger.md}）。</p>
      */
     public List<BalanceMismatch> findBalanceMismatches(int limit) {
         return jdbcTemplate.query("""
@@ -92,6 +93,30 @@ public class StockReconcileRepository {
                 LIMIT ?""",
                 (rs, rowNum) -> new DeductWithoutLedger(rs.getString("deduct_no"),
                         rs.getString("commodity_code"), rs.getInt("count")),
+                limit);
+    }
+
+    /**
+     * 有账没货：账本里记得清清楚楚，{@code stock_tbl} 里查不到这个商品。
+     *
+     * <p>与 {@link #findMissingLedger(int)} 方向相反、互斥。归档只删账本行、不动商品行，代码里也没有删商品行的
+     * 路径，所以这条一报出来基本就是有人手工改过库：要么删商品忘了清账，要么误删了商品行。</p>
+     *
+     * <p>按商品聚合成一行而不是逐笔列出：一个被删的商品可能留着几万笔账，逐笔只会把同一个商品重复报满上限。
+     * 值班要的只是「这件商品、多少笔账、最新一笔在哪」，据此决定清账还是补商品行。</p>
+     */
+    public List<OrphanLedger> findOrphanLedger(int limit) {
+        return jdbcTemplate.query("""
+                SELECT l.commodity_code AS commodity_code,
+                       COUNT(*)         AS ledger_rows,
+                       MAX(l.id)        AS last_id
+                FROM stock_ledger l
+                WHERE NOT EXISTS (SELECT 1 FROM stock_tbl s WHERE s.commodity_code = l.commodity_code)
+                GROUP BY l.commodity_code
+                ORDER BY l.commodity_code
+                LIMIT ?""",
+                (rs, rowNum) -> new OrphanLedger(rs.getString("commodity_code"), rs.getInt("ledger_rows"),
+                        rs.getLong("last_id")),
                 limit);
     }
 

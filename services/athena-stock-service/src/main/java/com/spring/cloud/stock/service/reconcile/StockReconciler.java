@@ -4,6 +4,7 @@ import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BalanceMism
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanLedger;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -13,7 +14,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 库存对账：账实相符、账链连续、扣减有账、从未记账四条，只报告不修复。
+ * 库存对账：账实相符、账链连续、扣减有账、从未记账、有账没货五条，只报告不修复。
  *
  * <p>不自动修复的理由同积分对账（{@code docs/design/stock-ledger.md} 第 9 节）：不一致时
  * 无法判断该信谁，自动重算会把人工调整抹掉，而且没有审计留痕。</p>
@@ -83,6 +84,7 @@ public class StockReconciler {
         List<BrokenLink> brokenLinks = repository.findBrokenLinks(maxMismatch);
         List<DeductWithoutLedger> deductsWithoutLedger = repository.findDeductsWithoutLedger(maxMismatch);
         List<MissingLedger> missingLedger = repository.findMissingLedger(maxMismatch);
+        List<OrphanLedger> orphanLedger = repository.findOrphanLedger(maxMismatch);
 
         for (BalanceMismatch mismatch : balanceMismatches) {
             log.error("库存账实不符：commodityCode={}, balance={}, ledgerBalance={}, diff={}",
@@ -100,19 +102,23 @@ public class StockReconciler {
         for (MissingLedger missing : missingLedger) {
             log.error("库存从未记账：commodityCode={}, balance={}", missing.commodityCode(), missing.balance());
         }
+        for (OrphanLedger orphan : orphanLedger) {
+            log.error("库存有账没货：commodityCode={}, ledgerRows={}, lastId={}", orphan.commodityCode(),
+                    orphan.ledgerRows(), orphan.lastId());
+        }
 
         int total = balanceMismatches.size() + brokenLinks.size() + deductsWithoutLedger.size()
-                + missingLedger.size();
+                + missingLedger.size() + orphanLedger.size();
         mismatchCounter.increment(total);
         lastMismatch.set(total);
         if (total == 0) {
             log.info("库存对账通过：未发现不一致");
         } else {
-            log.warn("库存对账发现 {} 条不一致：账实 {} 条，账链 {} 条，扣减无账 {} 条，从未记账 {} 条", total,
-                    balanceMismatches.size(), brokenLinks.size(), deductsWithoutLedger.size(),
-                    missingLedger.size());
+            log.warn("库存对账发现 {} 条不一致：账实 {} 条，账链 {} 条，扣减无账 {} 条，从未记账 {} 条，"
+                            + "有账没货 {} 条", total, balanceMismatches.size(), brokenLinks.size(),
+                    deductsWithoutLedger.size(), missingLedger.size(), orphanLedger.size());
         }
         return new StockReconcileReport(checkedAt, maxMismatch, balanceMismatches, brokenLinks,
-                deductsWithoutLedger, missingLedger, total);
+                deductsWithoutLedger, missingLedger, orphanLedger, total);
     }
 }

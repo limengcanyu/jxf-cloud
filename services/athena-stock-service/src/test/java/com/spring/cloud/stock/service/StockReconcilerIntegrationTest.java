@@ -8,6 +8,7 @@ import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BalanceMism
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRepository;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRounds;
 import com.spring.cloud.stock.service.reconcile.StockReconciler;
@@ -222,6 +223,41 @@ class StockReconcilerIntegrationTest {
     }
 
     @Test
+    @DisplayName("有账没货：账本还在、商品行没了，按商品聚合成一条并计入 total")
+    void reportsLedgerRowsWithoutCommodity() {
+        // 只写账、不建商品行：这就是「删商品忘了清账」留在库里的样子
+        ledger("product-gone", 10, 10, "opening-gone");
+        ledger("product-gone", -3, 7, "R-gone-1");
+        ledger("product-gone", -2, 5, "R-gone-2");
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertEquals(1, report.orphanLedger().size(), "三笔账是同一个商品，只报一条");
+        OrphanLedger orphan = report.orphanLedger().get(0);
+        assertEquals("product-gone", orphan.commodityCode());
+        assertEquals(3, orphan.ledgerRows());
+        Long lastId = jdbcTemplate.queryForObject(
+                "SELECT MAX(id) FROM stock_ledger WHERE commodity_code = 'product-gone'", Long.class);
+        assertEquals(lastId == null ? -1L : lastId.longValue(), orphan.lastId(), "给的是最新那一笔，手工核对的入口");
+        assertEquals(1, report.total(), "这一条也要算进合计，否则告警看不见它");
+        assertTrue(report.missingLedger().isEmpty(), "它不是「从未记账」：那个方向从商品行出发");
+        assertTrue(report.balanceMismatches().isEmpty(), "商品行都没了，账实那一栏 JOIN 不上");
+    }
+
+    @Test
+    @DisplayName("商品行还在就不报有账没货：防 NOT EXISTS 写成 EXISTS")
+    void noOrphanWhenCommodityExists() {
+        seed(PRODUCT, 100);
+        openLedger(PRODUCT);
+        stockService.deduct(new StockDeductRequest("R-9", PRODUCT, 30));
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertTrue(report.orphanLedger().isEmpty(), "账与商品行都在，这条不该响");
+        assertEquals(0, report.total());
+    }
+
+    @Test
     @DisplayName("max-mismatch 截断生效：3 条不一致、上限 2，只回 2 条但计数按实际查到的算")
     void truncatesPerCheck() {
         for (int i = 1; i <= 3; i++) {
@@ -300,7 +336,7 @@ class StockReconcilerIntegrationTest {
         stockService.deduct(new StockDeductRequest("R-8", PRODUCT, 30));
         jdbcTemplate.update("UPDATE stock_tbl SET count = 95 WHERE commodity_code = ?", PRODUCT);
         rounds.record(new StockReconcileReport(ZonedDateTime.now(), 20, List.of(), List.of(), List.of(),
-                List.of(), 0), 836);
+                List.of(), List.of(), 0), 836);
 
         HttpRequest request = HttpRequest.newBuilder(
                 URI.create("http://localhost:" + port + "/stock/reconciler")).GET().build();
@@ -339,6 +375,15 @@ class StockReconcilerIntegrationTest {
             FROM stock_tbl s
             WHERE s.commodity_code = ? AND s.count > 0
               AND NOT EXISTS (SELECT 1 FROM stock_ledger l WHERE l.commodity_code = ?)""";
+
+    /**
+     * 直接写一笔账，不建商品行——用来构造「有账没货」。
+     */
+    private void ledger(String commodityCode, int delta, int balanceAfter, String refNo) {
+        jdbcTemplate.update("INSERT INTO stock_ledger(commodity_code, kind, delta, balance_after, ref_no, "
+                        + "created_at) VALUES (?, ?, ?, ?, ?, NOW(3))", commodityCode, delta < 0 ? "OUT" : "IN",
+                delta, balanceAfter, refNo);
+    }
 
     private void seed(String commodityCode, int count) {
         jdbcTemplate.update("INSERT INTO stock_tbl(commodity_code, count) VALUES (?, ?)", commodityCode, count);
