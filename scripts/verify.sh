@@ -31,6 +31,7 @@ RUN_SELFTEST=0
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 LOG="${TMP_BASE}/athena-verify-$(date +%Y%m%d-%H%M%S).log"
+DURATION_FILE="${ROOT_DIR}/.verify-durations"
 
 usage() {
   awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "${BASH_SOURCE[0]}"
@@ -82,7 +83,6 @@ parallel_builds() {
       cmd = args
       sub(/ .*/, "", cmd)
       sub(/.*\//, "", cmd)
-      # 「grep mvn」「vim verify.sh」这类只是命令行里提到 mvn，不是构建
       # 「grep mvn」「vim verify.sh」只是命令行里提到 mvn；bash -c "mvn ..." 这层包装也不算，
       # 它真正的 mvn / java 子进程会被报出来，那才是占内存的那个。
       if (cmd ~ /^(e?grep|rg|sed|awk|cat|less|more|tail|head|vim|nvim|nano|git|ps|bash|sh|zsh|dash|fish|env|sudo)$/) next
@@ -207,10 +207,86 @@ failure_triage_selftest() {
   return 0
 }
 
+DURATION_ERRORS=0
+duration_selftest_fail() {
+  echo "[slow] selftest FAILED $1"
+  DURATION_ERRORS=$((DURATION_ERRORS + 1))
+}
+
+# 参数：当前秒数、历史文件（每行「秒数 时间戳」）。样本 < 3 或不足 1.5 倍中位数就什么都不打。
+# 只比「成功全量」：单模块 6 分钟和全量 15 分钟不是一回事，被 kill 的半截秒数会把中位数拉低。
+duration_verdict() {
+  local current="$1" file="$2" median count ratio
+  [ -f "$file" ] || return 0
+  count="$(awk '$1 ~ /^[0-9]+$/ { n++ } END { print n + 0 }' "$file")"
+  [ "$count" -ge 3 ] || return 0
+  median="$(awk '$1 ~ /^[0-9]+$/ { print $1 }' "$file" | sort -n | awk '
+    { a[NR] = $1 }
+    END {
+      if (NR == 0) exit
+      if (NR % 2) print a[(NR + 1) / 2]
+      else print int((a[NR / 2] + a[NR / 2 + 1]) / 2)
+    }')"
+  [ -n "$median" ] && [ "$median" -gt 0 ] || return 0
+  ratio="$(awk -v c="$current" -v m="$median" 'BEGIN { printf "%.1f", c / m }')"
+  awk -v c="$current" -v m="$median" 'BEGIN { exit !(c >= m * 1.5) }' || return 0
+  echo "[slow] 这次 ${current}s，是最近 ${count} 次成功全量的 ${ratio} 倍（中位数 ${median}s）"
+  echo "[slow] 同机当时可能还有别的构建；跑前看一眼：./scripts/verify.sh --preflight-only"
+  return 0
+}
+
+# 追加一行并裁到 10 条。写不进去只 warn，不能让验证本身失败。
+record_duration() {
+  local current="$1" file="$2"
+  if ! printf '%s %s\n' "$current" "$(date +%Y-%m-%dT%H:%M:%S)" >>"$file" 2>/dev/null; then
+    echo "[slow] WARN 记不进 $file（只读？），这次不参与下次比较"
+    return 0
+  fi
+  if [ "$(wc -l <"$file" | tr -d ' ')" -gt 10 ]; then
+    tail -n 10 "$file" >"$file.tmp" 2>/dev/null && mv "$file.tmp" "$file" 2>/dev/null
+  fi
+  return 0
+}
+
+duration_selftest() {
+  local dir out
+  dir="$(mktemp -d "${TMPDIR:-/tmp}/athena-duration.XXXXXX")" || return 1
+
+  printf '880 2026-12-24T10:00:00\n900 2026-12-24T11:15:23\n910 2026-12-24T12:00:00\n' >"$dir/h3"
+  out="$(duration_verdict 1523 "$dir/h3")"
+  printf '%s\n' "$out" | grep -q '是最近 3 次成功全量的 1.7 倍（中位数 900s）' \
+    || duration_selftest_fail "1523s 对中位数 900 应报 1.7 倍"
+
+  out="$(duration_verdict 950 "$dir/h3")"
+  [ -z "$out" ] || duration_selftest_fail "950s 是 1.06 倍，属于噪音不该报"
+
+  printf '900 2026-12-24T11:15:23\n898 2026-12-24T12:00:00\n' >"$dir/h2"
+  out="$(duration_verdict 3000 "$dir/h2")"
+  [ -z "$out" ] || duration_selftest_fail "只有 2 条样本不该比"
+
+  : >"$dir/empty"
+  out="$(duration_verdict 3000 "$dir/empty")"
+  [ -z "$out" ] || duration_selftest_fail "空历史不该报"
+
+  printf '880 a\n900 b\n1000 c\n1100 d\n' >"$dir/h4"
+  out="$(duration_verdict 1500 "$dir/h4")"
+  printf '%s\n' "$out" | grep -q '1.6 倍（中位数 950s）' \
+    || duration_selftest_fail "偶数条应取中间两个的均值 950（不是第 3 条 1000）"
+
+  rm -rf "$dir"
+  if [ "$DURATION_ERRORS" -ne 0 ]; then
+    echo "[slow] selftest 失败 ${DURATION_ERRORS} 条"
+    return 1
+  fi
+  echo "[slow] selftest 5 条 OK（1.7 倍要报 / 1.06 倍不报 / 样本不足不比 / 空历史不报 / 偶数条取均值）"
+  return 0
+}
+
 if [ "$RUN_SELFTEST" -eq 1 ]; then
   preflight_selftest || exit 1
   failure_triage_selftest || exit 1
-  echo "[selftest] 12 条 OK（7 条并发体检 + 5 条抖动识别）"
+  duration_selftest || exit 1
+  echo "[selftest] 17 条 OK（7 条并发体检 + 5 条抖动识别 + 5 条耗时比较）"
   exit 0
 fi
 
@@ -854,8 +930,14 @@ if [ "$K8S_ONLY" -eq 0 ]; then
     exit 1
   fi
 
-  echo "===== BUILD SUCCESS ($((SECONDS - START_SECONDS))s) ====="
+  DURATION=$((SECONDS - START_SECONDS))
+  echo "===== BUILD SUCCESS (${DURATION}s) ====="
   print_test_totals
+  # 只记全量：-m 单模块的 6 分钟和全量的 15 分钟不可比。
+  if [ -z "$SELECT_ARGS" ]; then
+    duration_verdict "$DURATION" "$DURATION_FILE"
+    record_duration "$DURATION" "$DURATION_FILE"
+  fi
 fi
 
 check_smoke() {

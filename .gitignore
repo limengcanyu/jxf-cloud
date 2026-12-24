@@ -41,3 +41,6 @@ build/
 
 ### 发布/演练运行产物 ###
 logs/
+
+### verify.sh 全量耗时历史（本地状态，删掉即忘）
+.verify-durations
