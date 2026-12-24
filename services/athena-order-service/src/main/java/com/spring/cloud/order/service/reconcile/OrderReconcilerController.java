@@ -3,6 +3,7 @@ package com.spring.cloud.order.service.reconcile;
 import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.common.exception.ApiException;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -35,9 +36,18 @@ public class OrderReconcilerController {
 
     private final OrderReconcileRounds rounds;
 
+    private final OrderReconcileSweep sweep;
+
     public OrderReconcilerController(OrderReconciler reconciler, OrderReconcileRounds rounds) {
+        this(reconciler, rounds, null);
+    }
+
+    @Autowired
+    public OrderReconcilerController(OrderReconciler reconciler, OrderReconcileRounds rounds,
+                                     OrderReconcileSweep sweep) {
         this.reconciler = reconciler;
         this.rounds = rounds;
+        this.sweep = sweep;
     }
 
     /**
@@ -62,7 +72,8 @@ public class OrderReconcilerController {
         }
         Optional<OrderReconcileRound> latest = rounds.latest();
         if (latest.isPresent()) {
-            return ok(OrderReconcileView.cached(latest.get(), ZonedDateTime.now()));
+            return ok(OrderReconcileView.cached(latest.get(), ZonedDateTime.now(),
+                    sweep == null ? null : sweep.fromId()));
         }
         log.info("还没有跑过调度轮次，退回现查");
         return ok(liveQuery(limit, maxId));

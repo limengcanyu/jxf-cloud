@@ -31,13 +31,16 @@ class OrderReconcilerControllerTest {
 
     private OrderReconcileRounds rounds;
 
+    private OrderReconcileSweep sweep;
+
     private OrderReconcilerController controller;
 
     @BeforeEach
     void setUp() {
         reconciler = mock(OrderReconciler.class);
         rounds = new OrderReconcileRounds();
-        controller = new OrderReconcilerController(reconciler, rounds);
+        sweep = new OrderReconcileSweep();
+        controller = new OrderReconcilerController(reconciler, rounds, sweep);
     }
 
     @Test
@@ -54,6 +57,21 @@ class OrderReconcilerControllerTest {
         assertEquals(3, view.report().total());
         assertEquals(42, view.durationMillis());
         verify(reconciler, never()).reconcileOnce(any(), any());
+    }
+
+    @Test
+    @DisplayName("读缓存时带上扫表游标：下一轮从哪个 id 往下扫；现查永远是 null")
+    void cachedViewCarriesSweepCursor() {
+        rounds.record(report(0), 1);
+        sweep.advance(new OrderReconcileReport(ZonedDateTime.now(), 1000, 1500, 500, 20, 0, 0, List.of(),
+                List.of(), List.of()), 500);
+
+        OrderReconcileView cached = (OrderReconcileView) controller.reconciler(null, null, null).getData();
+        assertEquals(999, cached.sweepFromId(), "扫满一页后游标推到这一页最老那笔的上一号");
+
+        when(reconciler.reconcileOnce(null, null)).thenReturn(report(0));
+        OrderReconcileView live = (OrderReconcileView) controller.reconciler(null, null, true).getData();
+        assertNull(live.sweepFromId(), "现查不是一圈，不带调度状态");
     }
 
     @Test

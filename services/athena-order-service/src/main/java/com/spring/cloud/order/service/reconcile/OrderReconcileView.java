@@ -17,10 +17,11 @@ import java.time.ZonedDateTime;
  * @param checkedAt      这一轮的时间
  * @param durationMillis 这一轮的耗时；现查是这一次的耗时
  * @param report         报告；失败轮为 {@code null}
+ * @param sweepFromId    下一轮从哪个 id 往下扫（扫表游标）；{@code null} 表示从最新开始，现查永远是 {@code null}
  */
 public record OrderReconcileView(String source, Integer ageMinutes, Integer round, boolean success,
                                  String failureMessage, ZonedDateTime checkedAt, long durationMillis,
-                                 OrderReconcileReport report) {
+                                 OrderReconcileReport report, Integer sweepFromId) {
 
     /**
      * 读的是调度留下的那一轮。
@@ -39,10 +40,21 @@ public record OrderReconcileView(String source, Integer ageMinutes, Integer roun
      * @param now   当前时间，用来算「多久以前」
      */
     public static OrderReconcileView cached(OrderReconcileRound round, ZonedDateTime now) {
+        return cached(round, now, null);
+    }
+
+    /**
+     * 把一条缓存记录包成响应，并带上扫表游标。
+     *
+     * @param round       缓存里的轮次
+     * @param now         当前时间，用来算「多久以前」
+     * @param sweepFromId 下一轮从哪个 id 往下扫
+     */
+    public static OrderReconcileView cached(OrderReconcileRound round, ZonedDateTime now, Integer sweepFromId) {
         long minutes = Duration.between(round.startedAt(), now).toMinutes();
         return new OrderReconcileView(SOURCE_CACHED, (int) Math.max(0, minutes), round.round(),
                 round.success(), round.failureMessage(), round.startedAt(), round.durationMillis(),
-                round.report());
+                round.report(), sweepFromId);
     }
 
     /**
@@ -53,6 +65,6 @@ public record OrderReconcileView(String source, Integer ageMinutes, Integer roun
      */
     public static OrderReconcileView live(OrderReconcileReport report, long durationMillis) {
         return new OrderReconcileView(SOURCE_LIVE, 0, null, true, null, report.checkedAt(), durationMillis,
-                report);
+                report, null);
     }
 }

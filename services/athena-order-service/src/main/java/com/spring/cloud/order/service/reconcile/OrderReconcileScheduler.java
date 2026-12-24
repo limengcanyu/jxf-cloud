@@ -33,6 +33,8 @@ public class OrderReconcileScheduler implements SmartLifecycle {
 
     private final int limit;
 
+    private final OrderReconcileSweep sweep;
+
     private final long intervalMillis;
 
     /**
@@ -54,6 +56,11 @@ public class OrderReconcileScheduler implements SmartLifecycle {
 
     public OrderReconcileScheduler(OrderReconciler reconciler, OrderReconcileRounds rounds, Duration interval,
                                    int limit) {
+        this(reconciler, rounds, new OrderReconcileSweep(), interval, limit);
+    }
+
+    public OrderReconcileScheduler(OrderReconciler reconciler, OrderReconcileRounds rounds,
+                                   OrderReconcileSweep sweep, Duration interval, int limit) {
         long millis = interval.toMillis();
         if (millis <= 0) {
             throw new IllegalArgumentException("athena.order.reconcile.interval 必须大于 0：" + interval);
@@ -63,6 +70,7 @@ public class OrderReconcileScheduler implements SmartLifecycle {
         this.interval = interval;
         this.intervalMillis = millis;
         this.limit = limit;
+        this.sweep = sweep == null ? new OrderReconcileSweep() : sweep;
     }
 
     @Override
@@ -103,7 +111,8 @@ public class OrderReconcileScheduler implements SmartLifecycle {
         }
         long start = System.nanoTime();
         try {
-            OrderReconcileReport report = reconciler.reconcileOnce(limit, null);
+            OrderReconcileReport report = reconciler.reconcileOnce(limit, sweep.fromId());
+            sweep.advance(report, pageSize());
             lastTotal.set(report.total());
             long elapsed = elapsedMillis(start);
             rounds.record(report, elapsed);
@@ -126,6 +135,17 @@ public class OrderReconcileScheduler implements SmartLifecycle {
      */
     public int lastTotal() {
         return lastTotal.get();
+    }
+
+    /**
+     * 下一轮从哪个 id 往下扫；{@code null} 表示从最新开始（开局或一圈扫完）。
+     */
+    public Integer sweepFromId() {
+        return sweep.fromId();
+    }
+
+    private int pageSize() {
+        return Math.max(1, Math.min(limit, OrderReconciler.MAX_LIMIT));
     }
 
     /**

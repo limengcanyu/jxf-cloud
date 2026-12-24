@@ -28,6 +28,14 @@ public class OrderReconcileConfiguration {
         return new OrderReconcileRounds();
     }
 
+    /**
+     * 扫表游标。始终装配：定时器与端点共用同一个，端点才能报出「下一轮从哪开始」。
+     */
+    @Bean
+    public OrderReconcileSweep orderReconcileSweep() {
+        return new OrderReconcileSweep();
+    }
+
     @Bean
     public OrderReconcileRepository orderReconcileRepository(JdbcTemplate jdbcTemplate) {
         return new OrderReconcileRepository(jdbcTemplate);
@@ -45,7 +53,9 @@ public class OrderReconcileConfiguration {
     @ConditionalOnProperty(prefix = "athena.order.reconcile", name = "enabled", havingValue = "true")
     public OrderReconcileScheduler orderReconcileScheduler(OrderReconciler reconciler,
                                                            OrderReconcileRounds rounds,
+                                                           OrderReconcileSweep sweep,
                                                            OrderReconcileProperties properties) {
-        return new OrderReconcileScheduler(reconciler, rounds, properties.getInterval(), properties.getLimit());
+        return new OrderReconcileScheduler(reconciler, rounds, sweep, properties.getInterval(),
+                properties.getLimit());
     }
 }
