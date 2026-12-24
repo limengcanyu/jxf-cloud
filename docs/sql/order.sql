@@ -7,7 +7,9 @@ CREATE TABLE IF NOT EXISTS order_tbl
     commodity_code VARCHAR(64)    NOT NULL COMMENT '商品/积分代码',
     count          INT            NOT NULL COMMENT '数量',
     money          DECIMAL(10, 2) NOT NULL COMMENT '金额，单价 5 元',
-    kind           VARCHAR(16)    NULL COMMENT 'STOCK 扣库存 / POINT 走积分；NULL 是加列前的历史单'
+    kind           VARCHAR(16)    NULL COMMENT 'STOCK 扣库存 / POINT 走积分；NULL 是加列前的历史单',
+    -- BINARY 让比较大小写敏感：列是 utf8mb4_0900_ai_ci，不加的话 'stock' 也会被放行
+    CONSTRAINT ck_order_kind CHECK (BINARY kind IN ('STOCK', 'POINT'))
 ) COMMENT '订单表';
 
 CREATE TABLE IF NOT EXISTS order_request
