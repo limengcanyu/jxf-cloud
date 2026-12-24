@@ -115,3 +115,34 @@
 - 不加「覆盖率」指标与告警，不按单量自适应调 `limit`；
 - 不改库存侧 `/stock/deduct/query` 的 200 上限，也不并行打库存服务（对账不该抢业务流量）；
 - 不动库存侧对账与两侧的归档。
+
+## 10. 开发记录
+
+落地：新增 `OrderReconcileSweep`（`AtomicReference<Integer>` 游标 + `advance(report, pageSize)`），作为
+**始终装配**的 bean（`OrderReconcileConfiguration#orderReconcileSweep`）——定时器与端点必须共用同一个实例，
+否则端点报的 `sweepFromId` 与调度真正用的游标是两份东西。`OrderReconcileScheduler.runOnce()` 把它当
+`maxId` 传给 `reconcileOnce`，成功轮后 `advance`；`OrderReconcileView` 加 `sweepFromId`，只在
+`cached(round, now, sweepFromId)` 里填，`live(...)` 恒为 `null`。两个类都保留旧构造（调度器的 4 参、
+控制器的 2 参）并退化成「没有游标 / 不报游标」，既有测试因此一行没改。
+
+与设计的两处偏差：
+
+1. **`advance` 多一条 `next <= 0` 的保护**：报告 `fromId=1` 且扫满一页时，`fromId-1` 是 0，`id <= 0` 虽然
+   查不出东西但游标会卡在 0 上、每轮都白跑一次；改成直接回卷。
+2. **控制器需要 `@Autowired`**：加了第二个构造之后，`@RestController` 有两个构造、Spring 不知道选哪个，
+   集成测试里报 `No default constructor found`。设计里没预见到这一点——**凡给 `@Component`/`@RestController`
+   加构造重载，必须显式标 `@Autowired`**，否则只有单测（`new` 出来的）会绿，集成测试才红。
+
+坑一条（老坑重现）：整模块跑的时候 `OrderReconcilerIntegrationTest` 4 例全红，报
+`Failed to obtain JDBC Connection`，单跑这一类 4 例全绿——同机器上并行着别的容器，MySQL 起来慢。结论不变：
+**先怀疑容器，再怀疑代码**。
+
+测试：新增 `OrderReconcileSweepTest` 7 例（推进到 `fromId-1`、不满一页回卷、空页回卷、扫到 id=1 回卷、
+调度器把游标当 `maxId` 传下去且两轮后回卷、失败轮不动游标、被锁跳过不动游标），`OrderReconcilerControllerTest`
+6 → 7 例（缓存视图带游标、现查不带）。order 模块 81 → 88 条全绿。三条变异实测有效：
+① 游标一律置空 → 4 例红；② 失败轮也推进游标（拿上一页的报告硬推）→ `failureRoundKeepsCursor` 红
+（`expected: <999> but was: <498>`）；③ 回卷条件写成 `scanned < 0` → `schedulerPassesCursorToReconciler` 红。
+
+注意变异②第一版没被抓住：合成报告用 `fromId=1000`，推出来的下一轮游标恰好还是 999，与期望相同。
+**变异用的假数据必须与断言值错开**，否则等于没变异。
+

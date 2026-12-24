@@ -233,6 +233,9 @@
   （`source=CACHED`、`ageMinutes` 说多久以前、`round` 说第几轮），那才是告警那个时点的现场：
   `data.report` 里三类各带 `orderId` / `deductNo` / `count`。日志里同一时间段有同名的 ERROR 行。
   `unclassified` 是加 `kind` 列之前的历史单数，**不是问题数**，别把它的涨落当告警。
+  读数里的 `sweepFromId` 是**下一轮从哪个订单 id 往下扫**（定时对账一圈一圈从新往旧扫，扫到底再回到最新）：
+  `null` 表示下一轮从最新开始；它是非空且 `nextRunAt` 又很靠后时，说明这一圈还要走很久——
+  老单的不一致只能等它扫到，别拿 `live` 去补这一段。
 - **要看现在**：加 `live=true`，`curl -s 'http://127.0.0.1:8020/order/reconciler?live=true'`。
   它与缓存那一轮不一致是正常的（中间有人补过扣、或者又下了几百笔单把老的挤出扫描窗口）——
   **解释告警以缓存那一轮为准**，`live` 只回答「现在还有没有」。
