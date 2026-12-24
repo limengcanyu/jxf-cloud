@@ -1,6 +1,7 @@
 # 库存对账告警，指标来自 stock-service 的 StockReconciler：
 #   athena.stock.reconcile.mismatch      （Counter，累计）
-#   athena.stock.reconcile.last.mismatch （Gauge，最近一轮）
+#   athena.stock.reconcile.last.mismatch （Gauge，最近一轮；失败轮不更新，冻在最后一次成功那轮）
+#   athena.stock.reconcile.failed        （Counter，失败轮数）
 # 阈值只能是 0：账不平没有「轻微」这一说，这条告警响了就要有人看日志里的 commodityCode/deductNo。
 groups:
   - name: athena-stock-reconcile
@@ -14,3 +15,12 @@ groups:
           summary: "库存账本与余额不一致"
           description: "最近一轮对账发现 {{ $value }} 条不一致；查 stock-service 日志中的 commodityCode/balance/ledgerBalance/deductNo，或用 GET /stock/reconciler 看明细，人工确认后再调整"
           runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockreconcilemismatch"
+      - alert: AthenaStockReconcileFailed
+        expr: increase(athena_stock_reconcile_failed_total[1h]) > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "库存对账连续失败"
+          description: "1 小时内对账失败 {{ $value }} 轮，通常是 stock_ledger/stock_deduct 表没建或库不可用；此时对账没有结论（不是「账都平」），先查表结构与库可用性，再手工跑一轮"
+          runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockreconcilefailed"

@@ -86,8 +86,9 @@ class StockReconcilerTest {
         when(broken.findBalanceMismatches(anyInt()))
                 .thenThrow(new IllegalStateException("Table 'stock_ledger' doesn't exist"));
         StockReconcileRounds rounds = new StockReconcileRounds();
+        SimpleMeterRegistry schedulerRegistry = new SimpleMeterRegistry();
         StockReconcileScheduler scheduler = new StockReconcileScheduler(
-                new StockReconcileRunner(new StockReconciler(broken, new SimpleMeterRegistry(), 20), rounds),
+                new StockReconcileRunner(new StockReconciler(broken, schedulerRegistry, 20), rounds),
                 Duration.ofHours(1));
 
         scheduler.reconcileSafely();
@@ -97,6 +98,7 @@ class StockReconcilerTest {
         StockReconcileRound latest = rounds.latest().orElseThrow();
         assertFalse(latest.success());
         assertTrue(latest.failureMessage().contains("doesn't exist"));
+        assertEquals(2.0, failed(schedulerRegistry), 1e-9, "两次失败各记一次 failed，告警看它");
     }
 
     @Test
@@ -119,11 +121,26 @@ class StockReconcilerTest {
     }
 
     @Test
+    @DisplayName("跑成一轮不记 failed：失败计数只表达「没查成」")
+    void successDoesNotCountFailure() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        StockReconcileRunner runner = new StockReconcileRunner(
+                new StockReconciler(mock(StockReconcileRepository.class), registry, 20),
+                new StockReconcileRounds());
+
+        runner.runScheduled();
+        runner.runScheduled();
+
+        assertEquals(0.0, failed(registry), 1e-9, "成功轮不该点亮 AthenaStockReconcileFailed");
+    }
+
+    @Test
     @DisplayName("被锁挡下的调度不算一轮：缓存什么都不留")
     void skippedRoundIsNotRecorded() throws InterruptedException {
         StockReconcileRounds rounds = new StockReconcileRounds();
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
         StockReconcileRunner runner = new StockReconcileRunner(
-                new StockReconciler(mock(StockReconcileRepository.class), new SimpleMeterRegistry(), 20), rounds);
+                new StockReconciler(mock(StockReconcileRepository.class), registry, 20), rounds);
         // ReentrantLock 可重入：同一个线程先 lock 再 tryLock 会直接拿到，必须在另一个线程里占住
         CountDownLatch acquired = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -146,9 +163,15 @@ class StockReconcilerTest {
 
             assertTrue(result.skipped());
             assertEquals(0, rounds.size(), "跳过不是一轮，没有结论可留");
+            assertEquals(0.0, failed(registry), 1e-9, "跳过不是失败：告警不该因为调度撞车响起来");
         } finally {
             release.countDown();
             holder.join(Duration.ofSeconds(5).toMillis());
         }
+    }
+
+    private static double failed(SimpleMeterRegistry registry) {
+        var counter = registry.find(StockReconciler.FAILED_METRIC).counter();
+        return counter == null ? 0.0 : counter.count();
     }
 }

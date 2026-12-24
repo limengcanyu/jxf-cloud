@@ -54,6 +54,7 @@ public class StockReconcileRunner {
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             log.error("库存对账失败（表未建或数据库不可用时会持续出现）：{}", message, e);
             rounds.recordFailure(message, elapsed);
+            reconciler.recordFailure();
             return new RunResult(false, false, 0, null, elapsed);
         } finally {
             roundLock.unlock();

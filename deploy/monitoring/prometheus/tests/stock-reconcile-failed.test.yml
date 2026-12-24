@@ -1,0 +1,47 @@
+# 库存对账失败告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/stock-reconcile-failed.test.yml
+# 三组用例：失败一次并持续 30 分钟要报、才过 10 分钟不许报（滚动重启的窗口）、
+# 失败发生在 1 小时窗口之外要自动停（恢复不等于下一轮跑成了，这条把语义钉在用例里）。
+rule_files:
+  - ../rules/athena-stock-reconcile.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 第 5 分钟失败一次，之后计数不再涨；for: 30m 意味着到第 35 分钟才 firing。
+  #    counter 是单调的，所以「停」不能靠计数回落，只能靠 1 小时窗口滑过去（见用例 3）。
+  - interval: 1m
+    input_series:
+      - series: 'athena_stock_reconcile_failed_total'
+        values: '0x5 1x60'
+    alert_rule_test:
+      - eval_time: 36m
+        alertname: AthenaStockReconcileFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "库存对账连续失败"
+              description: "1 小时内对账失败 1 轮，通常是 stock_ledger/stock_deduct 表没建或库不可用；此时对账没有结论（不是「账都平」），先查表结构与库可用性，再手工跑一轮"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockreconcilefailed"
+
+  # 2. 失败后只过了 10 分钟：可能只是滚动重启那一分钟，不许报。
+  - interval: 1m
+    input_series:
+      - series: 'athena_stock_reconcile_failed_total'
+        values: '0x5 1x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: AthenaStockReconcileFailed
+        exp_alerts: []
+
+  # 3. 很久以前失败过一次、之后再没涨：1 小时窗口滑过去，increase 归 0，告警要自己停。
+  #    这正是手册里那句「恢复只说明最近一小时没有新的失败，不说明下一轮跑成了」。
+  - interval: 1m
+    input_series:
+      - series: 'athena_stock_reconcile_failed_total'
+        values: '0x5 1x120'
+    alert_rule_test:
+      - eval_time: 90m
+        alertname: AthenaStockReconcileFailed
+        exp_alerts: []

@@ -173,6 +173,17 @@ class StockReconcilerControllerTest {
         assertSame(HttpStatus.SERVICE_UNAVAILABLE, error.getStatus());
     }
 
+    @Test
+    @DisplayName("现查失败不记 failed：值班点一次不该点亮「连续失败」")
+    void liveFailureIsNotCounted() {
+        when(reconciler.reconcileOnce()).thenThrow(new IllegalStateException("Table doesn't exist"));
+
+        assertThrows(IllegalStateException.class, () -> controller.reconciler(true));
+
+        verify(reconciler, never()).recordFailure();
+        assertTrue(rounds.latest().isEmpty(), "现查不写缓存，更不该记失败轮");
+    }
+
     private static StockReconcileReport report(int total) {
         return new StockReconcileReport(ZonedDateTime.now(), 20, List.of(), List.of(), List.of(), List.of(),
                 total);

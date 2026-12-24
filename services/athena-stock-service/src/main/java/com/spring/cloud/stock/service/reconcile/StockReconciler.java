@@ -31,6 +31,14 @@ public class StockReconciler {
      */
     public static final String LAST_MISMATCH_METRIC = "athena.stock.reconcile.last.mismatch";
 
+    /**
+     * 累计失败轮数，{@code AthenaStockReconcileFailed} 看它。
+     *
+     * <p>不带标签：失败原因可能是异常文本（表不存在、连接超时、SQL 错），拿它当标签等于把
+     * series 基数交给报错信息；原因留在缓存与日志里（见 stock-reconcile-failed.md 第 3 节）。</p>
+     */
+    public static final String FAILED_METRIC = "athena.stock.reconcile.failed";
+
     private final StockReconcileRepository repository;
 
     private final int maxMismatch;
@@ -38,6 +46,8 @@ public class StockReconciler {
     private final Counter mismatchCounter;
 
     private final AtomicInteger lastMismatch = new AtomicInteger();
+
+    private final Counter failedCounter;
 
     public StockReconciler(StockReconcileRepository repository, MeterRegistry meterRegistry, int maxMismatch) {
         if (maxMismatch <= 0) {
@@ -52,6 +62,16 @@ public class StockReconciler {
         Gauge.builder(LAST_MISMATCH_METRIC, lastMismatch, AtomicInteger::doubleValue)
                 .description("库存对账最近一轮发现的不一致条数")
                 .register(meterRegistry);
+        this.failedCounter = Counter.builder(FAILED_METRIC)
+                .description("库存对账累计失败轮数（不是「账都平」，是这一轮没查成）")
+                .register(meterRegistry);
+    }
+
+    /**
+     * 记一次失败轮。只有调度失败时调，端点现查不调——现查是人按的，不该点亮「连续失败」。
+     */
+    public void recordFailure() {
+        failedCounter.increment();
     }
 
     /**
