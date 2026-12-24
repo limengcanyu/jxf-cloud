@@ -108,3 +108,32 @@ PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
 - 不改归档的 `batchSize`/`maxBatches` 默认值——索引到位后这个上限才真正有意义，先不动；
 - 不给 `stock_adjust` 加归档任务（那是另一件，见下一轮候选）；
 - 不做「索引使用率」巡检，不读 `performance_schema`。
+
+## 11. 开发记录
+
+### 11.1 与设计的偏差
+
+- **表存在性从 3 张查成 4 张**：设计只想着「三张表都要有这条索引」，写实现时才意识到 `stock_tbl` 也得在——它不在时整个库就是没初始化，先报 `stock_tbl` 比先报某条索引更像人话。`EXPECTED_TABLES` 因此是 4。
+- **约束查询也带上了表名**（`CONCAT(TABLE_NAME, '.', CONSTRAINT_NAME)`）：约束名全局唯一，本来不必带；但索引名在三个表上重名，逐条比对要一个统一的键，两边都拼成 `表.名字` 之后 `check()` 里只有一个 `contains`，不用分两种查找。
+- **`StockArchiveIndexTest` 用 20 万行 × 3 张表**，而不是挑一张表验：三张表的索引形状不同（账本原来只有 `(commodity_code, id)`、另外两张是 `(commodity_code, created_at)`），只验一张等于没验另外两张。
+
+### 11.2 变异验证
+
+| 变异 | 改法 | 红的用例 |
+| --- | --- | --- |
+| A | `stock.sql` 里去掉 `stock_ledger` 的 `KEY idx_created_at` | `StockArchiveIndexTest.ledgerArchiveUsesIndex`（`expected: <range> but was: <ALL>`，`rows=199469`） |
+| B | 索引查询加一句 `AND TABLE_NAME = 'stock_ledger'`（只看一张表） | `reportsAllPresent`（第 74 行 `allPresent` 变 false）、`reportsMissingArchiveIndex`（「别的表的同名索引不能被连坐」） |
+
+变异 B 先用「把 `STATISTICS` 写成 `TABLE_CONSTRAINTS`」试过一次，五条用例全红——但红在静态初始化抛 SQL 异常，不是红在断言上，这种红说明不了断言有没有用。换成「只查一张表」才有意义：索引存在、SQL 也合法，错的是**认的范围**。
+
+### 11.3 验收
+
+- `mvn -o -pl :athena-stock-service test`：**140 条全绿**（136 → 140：体检 +1、归档索引 +3）；
+- 真库实测（MySQL 8.4.13，20 万行）：补索引前 `type=ALL, rows=199144`，补后 `type=range, key=idx_created_at`；
+- 清容器：退出的 `org.testcontainers=true` 容器 + `docker volume prune -f`。
+
+### 11.4 踩坑
+
+- **`SET SESSION cte_max_recursion_depth` 灌不进递归 CTE**：`DriverManagerDataSource` 每条语句新开一个连接，`SET SESSION` 落在上一个连接里，紧接着的 `WITH RECURSIVE ... n < 200000` 仍被默认 1000 层掐死（报 3636）。灌数据那一段必须整段跑在同一个 `Connection` 上。
+- **`catch (SQLException | IOException)` 写在只抛 SQL 的 try 上编译不过**：`Statement.execute` 不抛 `IOException`，Java 直接判「try 体里不能抛这个受检异常」。这个类里没有读文件的动作，把 `IOException` 去掉就行——是从隔壁 `StockSchemaCheckTest` 抄骨架时带过来的。
+- **灌 20 万行把 Docker Desktop 的守护进程搞挂了**：探针容器 + 三张表各 20 万行之后，`docker info` 开始返回 500，`com.docker.backend.log` 里是 `Cannot connect to the Docker daemon at unix:///var/run/docker.sock`。重启 Docker Desktop 才恢复。教训是造数据要节制：这次每张表 20 万行、跑完容器没清就接着灌，峰值太高。

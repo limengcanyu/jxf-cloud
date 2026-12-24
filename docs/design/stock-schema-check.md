@@ -121,6 +121,15 @@ ALTER TABLE stock_tbl ADD CONSTRAINT chk_stock_count CHECK (count >= 0);
 - 不加指标与告警、不落表、不加配置开关；
 - 不顺手改 `stock.sql` 里那三条 DDL（它们本身没问题：`chk_ledger_kind` 大小写不敏感这件事对 SQL 查询无影响——账本查询全走 `WHERE kind = 'OUT'`，同样大小写不敏感，不会认错）。
 
+## 11. 后来多查了三件事
+
+第 43 件（[归档扫的是全表](stock-archive-index.md)）把这份体检从「三条 `CHECK`」扩成「三条 `CHECK` + 三条 `idx_created_at`」：
+索引缺失和约束缺失是同一类安静坏状态（服务照常 200，只是归档退化成全表扫），另开端点只会让人两处都忘了看。
+
+响应结构没变（`allPresent` + `checked[{table,name,present,alter}]`），只是 `checked` 从 3 条变 6 条、顺序固定为
+「先约束后索引」；表存在性检查从 2 张扩到 4 张（`stock_deduct`、`stock_adjust` 不在时那句 `ALTER` 同样是误导）。
+本文第 3 节里「三条」的说法指当时的状态，读的时候按这一节补齐。
+
 ## 10. 开发记录
 
 ### 10.1 与设计的偏差

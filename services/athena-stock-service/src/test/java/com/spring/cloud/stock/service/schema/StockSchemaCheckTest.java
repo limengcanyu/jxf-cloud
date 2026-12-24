@@ -29,7 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * 结构体检：三条 {@code CHECK} 在不在、缺了给不给 ALTER、查不动会不会把人带沟里。
+ * 结构体检：三条 {@code CHECK} 与三条 {@code idx_created_at} 在不在、缺了给不给 ALTER、
+ * 查不动会不会把人带沟里。
  *
  * <p>真 MySQL、纯 JDBC，不启 Spring：这里要钉的是「对着一个真实库能看到什么」，
  * 而 Spring 上下文只会让它慢、让它不稳。表用 {@code docs/sql/stock.sql} 建——
@@ -48,8 +49,8 @@ class StockSchemaCheckTest {
     }
 
     @BeforeEach
-    void restoreConstraints() {
-        // 上一个用例可能把某条 DROP 掉了：先删再建，让每个用例都从「三条都在」出发。
+    void restoreSchema() {
+        // 上一个用例可能把某条 DROP 掉了：先删再建，让每个用例都从「六条都在」出发。
         dropConstraint("stock_tbl", "chk_stock_count");
         dropConstraint("stock_ledger", "chk_ledger_kind");
         dropConstraint("stock_ledger", "chk_ledger_delta");
@@ -58,22 +59,46 @@ class StockSchemaCheckTest {
                 + " CHECK (kind IN ('IN', 'OUT', 'ADJUST'))");
         addConstraint("ALTER TABLE stock_ledger ADD CONSTRAINT chk_ledger_delta"
                 + " CHECK ((kind = 'OUT' AND delta < 0) OR (kind <> 'OUT' AND delta <> 0))");
+        for (String table : List.of("stock_ledger", "stock_deduct", "stock_adjust")) {
+            if (!indexExists(table, "idx_created_at")) {
+                addConstraint("ALTER TABLE " + table + " ADD KEY idx_created_at (created_at)");
+            }
+        }
     }
 
     @Test
-    @DisplayName("三条都在：allPresent=true，逐条 present，全都不给 alter")
+    @DisplayName("六条都在：allPresent=true，逐条 present，全都不给 alter")
     void reportsAllPresent() {
         StockSchemaView view = check().check();
 
         assertTrue(view.allPresent());
-        assertEquals(List.of("chk_stock_count", "chk_ledger_kind", "chk_ledger_delta"),
+        assertEquals(List.of("chk_stock_count", "chk_ledger_kind", "chk_ledger_delta",
+                        "idx_created_at", "idx_created_at", "idx_created_at"),
                 view.checked().stream().map(StockSchemaView.Checked::name).toList());
-        assertEquals(List.of(true, true, true),
+        assertEquals(List.of(true, true, true, true, true, true),
                 view.checked().stream().map(StockSchemaView.Checked::present).toList());
         assertTrue(view.checked().stream().allMatch(c -> c.alter() == null), "在位就不该给 ALTER，会让人以为还得再跑");
-        assertEquals(List.of("stock_tbl", "stock_ledger", "stock_ledger"),
+        assertEquals(List.of("stock_tbl", "stock_ledger", "stock_ledger",
+                        "stock_ledger", "stock_deduct", "stock_adjust"),
                 view.checked().stream().map(StockSchemaView.Checked::table).toList());
         assertNotNull(view.checkedAt());
+    }
+
+    @Test
+    @DisplayName("老库缺账本那条 created_at 索引：只报它，带 ALTER，另外两条索引仍在位")
+    void reportsMissingArchiveIndex() {
+        dropIndex("stock_ledger", "idx_created_at");
+
+        StockSchemaView view = check().check();
+
+        assertFalse(view.allPresent());
+        StockSchemaView.Checked missing = view.checked().get(3);
+        assertEquals("stock_ledger", missing.table());
+        assertEquals("idx_created_at", missing.name());
+        assertFalse(missing.present());
+        assertEquals("ALTER TABLE stock_ledger ADD KEY idx_created_at (created_at);", missing.alter());
+        assertTrue(view.checked().subList(4, 6).stream().allMatch(StockSchemaView.Checked::present),
+                "别的表的同名索引不能被连坐");
     }
 
     @Test
@@ -111,7 +136,7 @@ class StockSchemaCheckTest {
 
         ApiException error = assertThrows(ApiException.class, unreachable::check);
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, error.getStatus());
-        assertTrue(error.getMessage().contains("查不到库存约束"), error.getMessage());
+        assertTrue(error.getMessage().contains("查不到库存结构"), error.getMessage());
     }
 
     private static StockSchemaCheck check() {
@@ -139,6 +164,22 @@ class StockSchemaCheckTest {
             }
         } catch (SQLException | IOException e) {
             throw new IllegalStateException("删约束 " + name + " 失败", e);
+        }
+    }
+
+    private static boolean indexExists(String table, String index) {
+        Integer exists = jdbcTemplateFor(MYSQL.getJdbcUrl()).queryForObject(
+                "SELECT COUNT(*) FROM information_schema.STATISTICS"
+                        + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
+                Integer.class, table, index);
+        return exists != null && exists > 0;
+    }
+
+    private static void dropIndex(String table, String index) {
+        try (Connection connection = connect(); Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE " + table + " DROP INDEX " + index);
+        } catch (SQLException | IOException e) {
+            throw new IllegalStateException("删索引 " + index + " 失败", e);
         }
     }
 

@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS stock_deduct
     created_at     DATETIME(3)  NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_deduct_no (deduct_no),
-    KEY idx_commodity_created (commodity_code, created_at)
+    KEY idx_commodity_created (commodity_code, created_at),
+    KEY idx_created_at (created_at)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='库存扣减幂等记录';
 
@@ -47,6 +48,7 @@ CREATE TABLE IF NOT EXISTS stock_ledger
     PRIMARY KEY (id),
     UNIQUE KEY uk_kind_ref (kind, ref_no),
     KEY idx_commodity_id (commodity_code, id),
+    KEY idx_created_at (created_at),
     CONSTRAINT chk_ledger_kind CHECK (kind IN ('IN', 'OUT', 'ADJUST')),
     CONSTRAINT chk_ledger_delta CHECK ((kind = 'OUT' AND delta < 0) OR (kind <> 'OUT' AND delta <> 0))
 ) ENGINE = InnoDB
@@ -68,7 +70,8 @@ CREATE TABLE IF NOT EXISTS stock_adjust
     created_at     DATETIME(3)  NOT NULL,
     PRIMARY KEY (id),
     UNIQUE KEY uk_adjust_no (adjust_no),
-    KEY idx_commodity_created (commodity_code, created_at)
+    KEY idx_commodity_created (commodity_code, created_at),
+    KEY idx_created_at (created_at)
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='库存人工调整凭据';
 
