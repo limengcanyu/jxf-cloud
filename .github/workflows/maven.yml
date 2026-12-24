@@ -31,14 +31,59 @@ jobs:
       - name: Build, check style and test
         run: |
           set -o pipefail
-          # 失败也要留下完整输出：下一步把它写进提交评论
+          # 失败也要留下完整输出：末尾的摘要步骤把它写进提交评论
           mvn -B -Pexamples,extensions install 2>&1 | tee mvn-build.log
           status=${PIPESTATUS[0]}
-          cp mvn-build.log "$RUNNER_TEMP/mvn-build.log" 2>/dev/null || true
           exit "$status"
+
+      # 三个代表性模块打镜像：platform 里的网关、普通业务服务、依赖最重的告警服务。
+      # 只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
+      - name: Build runtime images
+        run: |
+          set -e
+          for entry in \
+            gateway:platform/athena-gateway/target/athena-gateway-1.0.0-SNAPSHOT-execute.jar \
+            user-service:services/athena-user-service/target/athena-user-service-1.0.0-SNAPSHOT-execute.jar \
+            alert-service:monitor/athena-alert-service/target/athena-alert-service-1.0.0-SNAPSHOT-execute.jar ; do
+            name="${entry%%:*}"
+            jar="${entry#*:}"
+            echo "== building athena/${name}"
+            docker build -t "athena/${name}:ci" --build-arg JAR_FILE="${jar}" .
+          done
+
+      # 镜像能起来、能接流量才算过。
+      # 探针口径与 k8s 一致：liveness / readiness 两个分组。聚合端点 /actuator/health 含
+      # discoveryComposite，本步骤故意把 Eureka 指向死端口，聚合状态必然是 DOWN，
+      # 拿它当门槛等于在测「有没有注册中心」而不是「镜像能不能起来」。
+      - name: Smoke test gateway image
+        run: |
+          set -e
+          docker rm -f gateway-ci >/dev/null 2>&1 || true
+          docker run -d --name gateway-ci -p 8091:8091 \
+            -e SPRING_PROFILES_ACTIVE=k8s \
+            -e EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/ \
+            athena/gateway:ci
+          code=000
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o /tmp/readiness.json -w '%{http_code}' http://localhost:8091/actuator/health/readiness || true)
+            [ "${code}" = "200" ] && break
+            sleep 2
+          done
+          echo "readiness=${code} $(cat /tmp/readiness.json 2>/dev/null || true)"
+          # 聚合端点只记录不设门槛：无注册中心时它必然是 DOWN，值本身有意义，不该当失败
+          echo -n 'aggregate health (no eureka, expect DOWN): '
+          curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8091/actuator/health || true
+          if [ "${code}" != "200" ]; then
+            echo '--- gateway container logs ---'
+            docker logs gateway-ci 2>&1 | tail -40 || true
+            docker rm -f gateway-ci >/dev/null 2>&1 || true
+            exit 1
+          fi
+          docker rm -f gateway-ci >/dev/null 2>&1 || true
 
       # 失败时把原因写到这次提交的评论里：Actions 日志要登录才能看，
       # 评论是匿名的，出问题的人（和帮忙看的人）都不用先拿到仓库权限。
+      # 必须放在最后一步：GitHub 的步骤是顺序执行的，放在中间只能覆盖它之前的失败。
       - name: Publish failure summary
         if: failure()
         # 摘要发不出去不能改变「构建失败」这个结论，也不能让这一步再挂一次
@@ -57,7 +102,7 @@ jobs:
               echo '--- 尾部 60 行 ---'
               tail -60 mvn-build.log
             else
-              echo '没有 mvn-build.log：失败发生在构建命令之前'
+              echo '没有 mvn-build.log：失败发生在构建命令之前，或构建命令没跑起来'
             fi
             echo '```'
             echo
@@ -69,6 +114,14 @@ jobs:
               fi
             done
             echo '```'
+            # 镜像与冒烟步骤失败时，构建日志是绿的，真正的原因在容器里
+            if docker ps -a --format '{{.Names}}' 2>/dev/null | grep -qx gateway-ci; then
+              echo
+              echo 'gateway 容器日志（尾部 60 行）'
+              echo '```'
+              docker logs gateway-ci 2>&1 | tail -60 || true
+              echo '```'
+            fi
           } > "$out"
           python3 -c 'import json;print(json.dumps({"body": open("/tmp/failure.md", encoding="utf-8").read()}))' > /tmp/failure.json
           code=$(curl -sS -o /tmp/failure.resp -w '%{http_code}' -X POST \
@@ -81,36 +134,3 @@ jobs:
             2*) : ;;
             *) echo '发评论失败（不影响失败结论），响应如下：'; head -c 400 /tmp/failure.resp 2>/dev/null || true ;;
           esac
-
-      # 三个代表性模块打镜像：platform 里的网关、普通业务服务、依赖最重的告警服务。
-      # 只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
-      - name: Build runtime images
-        run: |
-          set -e
-          for entry in \
-            gateway:platform/athena-gateway/target/athena-gateway-1.0.0-SNAPSHOT-execute.jar \
-            user-service:services/athena-user-service/target/athena-user-service-1.0.0-SNAPSHOT-execute.jar \
-            alert-service:monitor/athena-alert-service/target/athena-alert-service-1.0.0-SNAPSHOT-execute.jar ; do
-            name="${entry%%:*}"
-            jar="${entry#*:}"
-            echo "== building athena/${name}"
-            docker build -t "athena/${name}:ci" --build-arg JAR_FILE="${jar}" .
-          done
-
-      # 镜像能起来才算过：容器内跑 k8s profile，探到健康检查 200
-      - name: Smoke test gateway image
-        run: |
-          set -e
-          docker run -d --name gateway-ci -p 8091:8091 \
-            -e SPRING_PROFILES_ACTIVE=k8s \
-            -e EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/ \
-            athena/gateway:ci
-          code=000
-          for _ in $(seq 1 60); do
-            code=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8091/actuator/health || true)
-            [ "${code}" = "200" ] && break
-            sleep 2
-          done
-          docker logs gateway-ci | tail -20
-          docker rm -f gateway-ci
-          test "${code}" = "200"
