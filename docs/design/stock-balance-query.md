@@ -96,3 +96,47 @@ GET /stock/balance?commodityCode=P001
 - 不加缓存、不加指标、不加告警、不写审计表；
 - 不返回账本明细（要看流水走对账或直接查库）；
 - 不在这个端点上做扣减预占/冻结（预占是另一件事，需要表结构与状态机，不塞进读口）。
+
+## 10. 开发记录
+
+### 10.1 落地的类
+
+- `dto/StockBalanceView`：record，六个字段与第 3 节 JSON 一一对应，没加 `@JsonInclude`——
+  `ledgerBalance`、`lastLedgerId`、`lastChangedAt` 缺值时显式给 `null`，比「字段消失」好排查。
+- `StockService.balance(String)` + `StockServiceImpl.balance`：校验 → 查现货 → 查账本最新一笔 → 组视图。
+- `StockController#balance`：`GET /stock/balance`，`commodityCode` 声明 `required = false`，
+  缺参交给 service 抛 400，保证错误体始终是 `Result`（与扣减端点同一处理方式）。
+- `StockBalanceHttpTest`：3 条真实 MySQL + 真实 Tomcat 的 IT。
+
+### 10.2 与设计的偏差
+
+1. **账本「最新一笔」没进 Mapper**：用 `QueryWrapper.eq("commodity_code").orderByDesc("id").last("LIMIT 1")`，
+   没给 `StockLedgerMapper` 加自定义方法。理由：只有这一处用，加接口方法会让 Mapper 多一个
+   「业务味」的方法；`id` 是自增主键，`ORDER BY id DESC LIMIT 1` 走主键回扫，量级完全够。
+2. **404 直接 `new ApiException(...)`，不走 `reject(...)`**：`reject` 会记
+   `StockDeductRejectionMetrics`，而「客服查一个不存在的商品」不是扣减被拒，混进去会让拒因看板
+   失真（第 5 节说「不加指标」，这里连既有指标也不蹭）。
+3. **`consistent` 用 `Integer.intValue()` 比较**：`ledgerBalance` 是 `Integer`，
+   直接 `== count` 会拆箱比较值没错，但和 `null` 判断混在一起容易看错；显式拆箱更直白。
+
+### 10.3 变异验证（真跑，不是嘴上说）
+
+- **变异 A**：`boolean consistent = true;` → `StockBalanceHttpTest` 3 条里
+  `noLedgerStillAnswers` 红（24.10 s，BUILD FAILURE）。
+- **变异 B**：`count == null` 时改成 `count = 0` 继续走 → `unknownCommodityIsNotFound` 与
+  `noLedgerStillAnswers` 两条红（22.55 s，BUILD FAILURE）。
+- 两个变异都单独用 `-Dtest='StockBalanceHttpTest'` 跑，改完立刻还原（`/tmp/an36_impl.good`）。
+
+### 10.4 验收数字
+
+- `mvn -o -pl :athena-stock-service test`：**113 条全绿**（110 → 113，正好 3 条），
+  `StockBalanceHttpTest` 3 条 11.35 s。
+- 模块级 checkstyle 0 violation、spotless 55 个文件 clean——新增文件没破坏既有格式基线。
+- 跑完清容器：只删 `label=org.testcontainers=true` 且 `status=exited` 的，再 `docker volume prune -f`。
+
+### 10.5 踩坑
+
+- IT 里 `HttpClient` GET 的 URL 参数要 `URLEncoder.encode`：商品编码将来可能带空格/中文，
+  直接拼串在真实 Tomcat 上会 400，测试里先按 URL 语义写对。
+- 断言 `lastLedgerId` 时用 `data.getLong(...).longValue()` 与 `MAX(id)` 比：fastjson2 的
+  `getLong` 返回 `Long`，record 的 `id` 是 `long`，两边都拆箱再比，避免 `Long` 用 `==` 比引用。

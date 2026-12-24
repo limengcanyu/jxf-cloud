@@ -1,5 +1,6 @@
 package com.spring.cloud.stock.service.service;
 
+import com.spring.cloud.stock.service.dto.StockBalanceView;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.entity.Stock;
@@ -25,5 +26,17 @@ public interface StockService extends IService<Stock> {
      * @throws com.spring.cloud.common.exception.ApiException 400 参数非法 / 404 商品不存在 / 409 库存不足
      */
     StockDeductResult deduct(StockDeductRequest request);
+
+    /**
+     * 单商品库存读数：现货数与账本最新 {@code balance_after} 一起给，附是否一致。
+     *
+     * <p>只读、不加锁：{@code count} 与 {@code ledgerBalance} 是两条查询，并发扣减夹在中间时
+     * 会返回 {@code consistent=false}，那是真实瞬时状态而不是故障（见
+     * {@code docs/design/stock-balance-query.md} 第 5 节）。</p>
+     *
+     * @param commodityCode 商品编码，必填，最长 64 个字符
+     * @throws com.spring.cloud.common.exception.ApiException 400 参数非法 / 404 商品不存在
+     */
+    StockBalanceView balance(String commodityCode);
 
 }

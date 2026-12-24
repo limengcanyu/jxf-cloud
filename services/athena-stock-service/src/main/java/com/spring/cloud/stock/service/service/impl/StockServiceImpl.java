@@ -1,6 +1,7 @@
 package com.spring.cloud.stock.service.service.impl;
 
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.stock.service.dto.StockBalanceView;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
 import com.spring.cloud.stock.service.dto.StockDeductResult;
 import com.spring.cloud.stock.service.entity.Stock;
@@ -128,6 +129,39 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
         recordLedger(code, deductNo, count, balanceAfter);
         appliedMetrics.record(StockDeductAppliedMetrics.APPLIED);
         return new StockDeductResult(deductNo, code, count, balanceAfter, true);
+    }
+
+    @Override
+    public StockBalanceView balance(String commodityCode) {
+        // 读口复用扣减的入参口径，但不计拒绝原因：客服查一个不存在的商品不是扣减被拒
+        if (!StringUtils.hasText(commodityCode)) {
+            throw new ApiException(HttpStatus.BAD_REQUEST, "commodityCode 不能为空");
+        }
+        String code = commodityCode.trim();
+        if (code.length() > MAX_COMMODITY_CODE_LENGTH) {
+            throw new ApiException(HttpStatus.BAD_REQUEST,
+                    "commodityCode 最长 " + MAX_COMMODITY_CODE_LENGTH + " 个字符");
+        }
+        Integer count = stockMapper.selectCountByCommodityCode(code);
+        if (count == null) {
+            throw new ApiException(HttpStatus.NOT_FOUND, "商品不存在: " + code);
+        }
+
+        // 与对账第一条同口径：取账本最新一笔的快照，不是 SUM(delta)。账链断了求和会把它抹平
+        StockLedger latest = stockLedgerMapper.selectOne(new QueryWrapper<StockLedger>()
+                .eq("commodity_code", code)
+                .orderByDesc("id")
+                .last("LIMIT 1"));
+        Integer ledgerBalance = latest == null ? null : latest.getBalanceAfter();
+        boolean consistent = ledgerBalance != null && ledgerBalance.intValue() == count.intValue();
+        if (!consistent) {
+            // 只记一笔 WARN：没有账本（开账前存量）与瞬时不一致都落在这里，判定权在对账任务
+            log.warn("库存读数与账本不是同一数：commodityCode={}, count={}, ledgerBalance={}",
+                    code, count, ledgerBalance);
+        }
+        return new StockBalanceView(code, count, ledgerBalance, consistent,
+                latest == null ? null : latest.getId(),
+                latest == null ? null : latest.getCreatedAt());
     }
 
     /**

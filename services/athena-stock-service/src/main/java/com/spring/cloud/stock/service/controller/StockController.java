@@ -7,9 +7,11 @@ import com.spring.cloud.stock.service.service.DeductQueryService;
 import com.spring.cloud.stock.service.service.StockService;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -46,6 +48,21 @@ public class StockController {
         log.debug("StockController deduct ......");
         return Result.builder().code(Result.SUCCESS_CODE).message("ok")
                 .data(stockService.deduct(request)).build();
+    }
+
+    /**
+     * 单商品还有多少：现货数与账本最新余额一起给，附 {@code consistent}（只读）。
+     *
+     * <p>没有账本记录时 {@code ledgerBalance=null}、{@code consistent=false}，仍是 200；
+     * 商品不存在是 404，不拿 {@code count=0} 冒充。见 {@code docs/design/stock-balance-query.md}。</p>
+     *
+     * @param commodityCode 商品编码，缺省交给 service 校验，保证错误体始终是 {@code Result}
+     */
+    @GetMapping(path = "/balance")
+    public Result balance(@RequestParam(name = "commodityCode", required = false) String commodityCode) {
+        log.debug("StockController balance ......");
+        return Result.builder().code(Result.SUCCESS_CODE).message("ok")
+                .data(stockService.balance(commodityCode)).build();
     }
 
     /**
