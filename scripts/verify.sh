@@ -13,7 +13,9 @@
 #
 #   ./scripts/verify.sh --preflight-only             # 只看同机有没有别的构建在跑，不进构建
 #   ./scripts/verify.sh --strict-quiet               # 有别的构建在跑就直接退出 1（默认只提示）
-#   ./scripts/verify.sh --selftest                   # 只跑并发体检这一段的自测
+#   ./scripts/verify.sh --rerun-failed               # 从最近一份日志认出失败模块，复跑它们（-pl :a,:b -am）
+#   ./scripts/verify.sh --rerun-failed /tmp/x.log    # 从指定日志认
+#   ./scripts/verify.sh --selftest                   # 只跑脚本内自测（并发体检 / 抖动识别 / 变慢提示 / 失败模块）
 #
 # 环境变量：
 #   MVN=/path/to/mvn   指定 maven（默认从 PATH 或 IntelliJ 内置 maven 中探测）
@@ -28,6 +30,8 @@ K8S_ONLY=0
 STRICT_QUIET=0
 PREFLIGHT_ONLY=0
 RUN_SELFTEST=0
+RERUN_FAILED=""
+RERUN_ERRORS=0
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 LOG="${TMP_BASE}/athena-verify-$(date +%Y%m%d-%H%M%S).log"
@@ -46,6 +50,10 @@ while [ $# -gt 0 ]; do
     --strict-quiet) STRICT_QUIET=1; shift ;;
     --preflight-only) PREFLIGHT_ONLY=1; shift ;;
     --selftest) RUN_SELFTEST=1; shift ;;
+    --rerun-failed)
+      shift
+      if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then RERUN_FAILED="$1"; shift; else RERUN_FAILED="auto"; fi
+      ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
@@ -297,11 +305,65 @@ duration_selftest() {
   return 0
 }
 
+# stdin: 本脚本写出来的构建日志。认「[INFO] athena-* …… FAILURE|SKIPPED [」，去重后一行一个模块名。
+# 只认 athena 前缀与模块状态行：别人的 Maven 日志、BUILD FAILURE 那行、用例堆栈都不算。
+failed_modules() {
+  awk '
+    /^\[INFO\] / {
+      mod = $2
+      if (mod !~ /^athena-/) next
+      if ($0 ~ /FAILURE \[/) { if (!(mod in f)) { f[mod] = 1; fl[++nf] = mod }; next }
+      if ($0 ~ /(^|[ \t])SKIPPED([ \t]|$)/) { if (!(mod in k)) { k[mod] = 1; kl[++nk] = mod } }
+    }
+    END {
+      # 有 FAILURE 就只复跑 FAILURE：挂了之后的模块全是 SKIPPED，跟着跑等于又跑一遍全量
+      if (nf) { for (i = 1; i <= nf; i++) print fl[i] }
+      else { for (i = 1; i <= nk; i++) print kl[i] }
+    }'
+}
+
+latest_verify_log() {
+  ls -t "${TMP_BASE}"/athena-verify-*.log 2>/dev/null | head -1
+}
+
+rerun_selftest_fail() {
+  echo "[rerun] selftest FAILED $1"
+  RERUN_ERRORS=$((RERUN_ERRORS + 1))
+}
+
+rerun_selftest() {
+  local out
+  out="$(printf '[INFO] athena-order-service ............................... FAILURE [04:06 min]\n[INFO] athena-stock-service ............................... SUCCESS [ 5.9 s]\n[INFO] athena-point-service ............................... SKIPPED\n' | failed_modules)"
+  [ "$(printf '%s' "$out" | tr '\n' ' ')" = "athena-order-service" ] \
+    || rerun_selftest_fail "有 FAILURE 时只认 FAILURE，下游 SKIPPED 不跟着复跑（实际: $(printf '%s' "$out" | tr '\n' ' ')）"
+
+  out="$(printf '[INFO] athena-order-service ..... FAILURE [04:06 min]\n[INFO] athena-order-service ..... FAILURE [04:06 min]\n' | failed_modules)"
+  [ "$(printf '%s\n' "$out" | grep -c .)" -eq 1 ] || rerun_selftest_fail "同一个模块出现两次应去重成一条"
+
+  out="$(printf '[INFO] athena-order-service ..... SUCCESS [ 5.9 s]\n[INFO] BUILD SUCCESS\n[INFO] Total time:  24.578 s\n' | failed_modules)"
+  [ -z "$out" ] || rerun_selftest_fail "全绿日志不该认出发模块"
+
+  out="$(printf '[INFO] yichen-mall ................. FAILURE [ 3.1 s]\n[INFO] BUILD FAILURE\n[ERROR] Failed to execute goal\n' | failed_modules)"
+  [ -z "$out" ] || rerun_selftest_fail "别的仓库模块与 BUILD FAILURE 行不该被认成失败模块"
+
+  out="$(printf '[INFO] athena-order-service ............................... SKIPPED\n[INFO] athena-stock-service ............................... SKIPPED\n' | failed_modules)"
+  [ "$(printf '%s' "$out" | tr '\n' ' ')" = "athena-order-service athena-stock-service" ] \
+    || rerun_selftest_fail "一条 FAILURE 都没有时（编译就挂），退化成认 SKIPPED 且保持顺序（实际: $(printf '%s' "$out" | tr '\n' ' ')）"
+
+  if [ "$RERUN_ERRORS" -ne 0 ]; then
+    echo "[rerun] selftest 失败 ${RERUN_ERRORS} 条"
+    return 1
+  fi
+  echo "[rerun] selftest 5 条 OK（只认 FAILURE / 去重 / 全绿不输出 / 别的仓库不误认 / 没有 FAILURE 时退化成 SKIPPED）"
+  return 0
+}
+
 if [ "$RUN_SELFTEST" -eq 1 ]; then
   preflight_selftest || exit 1
   failure_triage_selftest || exit 1
   duration_selftest || exit 1
-  echo "[selftest] 19 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较）"
+  rerun_selftest || exit 1
+  echo "[selftest] 24 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较 + 5 条失败模块）"
   exit 0
 fi
 
@@ -331,6 +393,23 @@ detect_maven() {
 }
 
 detect_maven || exit 2
+
+if [ -n "$RERUN_FAILED" ]; then
+  RERUN_LOG="$RERUN_FAILED"
+  if [ "$RERUN_FAILED" = "auto" ]; then
+    RERUN_LOG="$(latest_verify_log)"
+    [ -n "$RERUN_LOG" ] || { echo "--rerun-failed: ${TMP_BASE} 下没有 athena-verify-*.log，请直接给一份日志路径" >&2; exit 2; }
+  fi
+  [ -f "$RERUN_LOG" ] || { echo "--rerun-failed: 日志不存在 $RERUN_LOG" >&2; exit 2; }
+  found="$(failed_modules <"$RERUN_LOG")"
+  [ -n "$found" ] || { echo "--rerun-failed: 这份日志里没有失败模块（${RERUN_LOG}）" >&2; exit 2; }
+  MODULES="$(printf '%s\n' "$found" | paste -sd, -)"
+  count="$(printf '%s\n' "$found" | grep -c .)"
+  echo "--rerun-failed: 从 $RERUN_LOG 认出 ${count} 个模块：${MODULES}"
+  if [ "$count" -gt 8 ]; then
+    echo "--rerun-failed: 一次挂了 ${count} 个模块，先看是不是环境问题（./scripts/verify.sh --preflight-only）"
+  fi
+fi
 
 SELECT_ARGS=""
 if [ -n "$MODULES" ]; then
