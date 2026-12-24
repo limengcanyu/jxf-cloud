@@ -52,7 +52,7 @@ public class StockLedgerArchiveEndpoint {
     public TriggerResult trigger() {
         StockLedgerArchiveScheduler.RunResult result = scheduler.runOnce();
         return new TriggerResult(result.skipped(), result.success(), result.deleted(), metrics.rows(),
-                result.durationMillis());
+                result.durationMillis(), scheduler.lastProtected());
     }
 
     /**
@@ -76,7 +76,10 @@ public class StockLedgerArchiveEndpoint {
 
     /**
      * 触发结果：{@code skipped=true} 表示已有一轮在跑、本次没有执行。
+     *
+     * @param protectedRows 本轮因「对账点名过」而放过的行数（保护集合大小）
      */
-    public record TriggerResult(boolean skipped, boolean success, int deleted, long rows, long durationMillis) {
+    public record TriggerResult(boolean skipped, boolean success, int deleted, long rows, long durationMillis,
+                               int protectedRows) {
     }
 }

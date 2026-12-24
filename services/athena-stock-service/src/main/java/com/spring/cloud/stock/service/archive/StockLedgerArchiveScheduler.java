@@ -136,6 +136,13 @@ public class StockLedgerArchiveScheduler implements SmartLifecycle {
     }
 
     /**
+     * 最近一轮因「对账点名过」而放过的行数。
+     */
+    public int lastProtected() {
+        return archiver.lastProtected();
+    }
+
+    /**
      * 预计下一次运行的时间戳（毫秒），0 表示还没跑过。
      */
     public long nextRunEpochMilli() {

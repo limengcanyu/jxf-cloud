@@ -1,5 +1,6 @@
 package com.spring.cloud.stock.service.archive;
 
+import com.spring.cloud.stock.service.reconcile.StockReconcileRounds;
 import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -26,9 +27,10 @@ public class StockLedgerArchiveConfiguration {
     @Bean
     public StockLedgerArchiver stockLedgerArchiver(JdbcTemplate jdbcTemplate,
                                                    StockLedgerArchiveProperties properties,
-                                                   StockLedgerArchiveMetrics metrics) {
+                                                   StockLedgerArchiveMetrics metrics,
+                                                   StockReconcileRounds rounds) {
         return new StockLedgerArchiver(jdbcTemplate, properties.getBatchSize(), properties.getMaxBatches(),
-                metrics);
+                metrics, rounds);
     }
 
     @Bean

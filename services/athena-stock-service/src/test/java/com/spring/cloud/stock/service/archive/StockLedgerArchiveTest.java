@@ -2,6 +2,7 @@ package com.spring.cloud.stock.service.archive;
 
 import com.spring.cloud.stock.service.reconcile.StockReconcileRepository;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport;
+import com.spring.cloud.stock.service.reconcile.StockReconcileRounds;
 import com.spring.cloud.stock.service.reconcile.StockReconciler;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,6 +23,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.ZonedDateTime;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -302,6 +304,55 @@ class StockLedgerArchiveTest {
         assertNotNull(snapshot.nextRunAt(), "失败的一轮也要排下一轮");
     }
 
+    @Test
+    @DisplayName("对账点名过的账链断点：窗口外也留着，别的非末笔行照删")
+    void keepsRowNamedByReconciler() {
+        ledger("product-1", "IN", 100, 100, "opening-p1", 400);
+        ledger("product-1", "OUT", -10, 95, "deduct-x", 300);
+        ledger("product-1", "OUT", -10, 80, "deduct-y", 200);
+        StockReconcileRounds rounds = new StockReconcileRounds();
+        rounds.record(reportWithBrokenLink(idOfRef("deduct-x")), 5);
+        StockLedgerArchiver archiver = new StockLedgerArchiver(jdbcTemplate, 100, 10, metrics, rounds);
+
+        assertEquals(1, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+
+        assertEquals(1, countOfRef("deduct-x"), "对账刚指认的那一行必须还在，否则第二天查不下去");
+        assertEquals(0, countOfRef("opening-p1"), "没被点名的非末笔行照删");
+        assertEquals(1, countOfRef("deduct-y"), "末笔一如既往地留着");
+        assertEquals(1, archiver.lastProtected());
+    }
+
+    @Test
+    @DisplayName("最近一轮是失败轮：保护集合取的是最近一个成功轮，不能被清空")
+    void failureRoundDoesNotClearProtection() {
+        ledger("product-1", "IN", 100, 100, "opening-p1", 400);
+        ledger("product-1", "OUT", -10, 95, "deduct-x", 300);
+        ledger("product-1", "OUT", -10, 80, "deduct-y", 200);
+        StockReconcileRounds rounds = new StockReconcileRounds();
+        rounds.record(reportWithBrokenLink(idOfRef("deduct-x")), 5);
+        rounds.recordFailure("Table 'seata_stock.stock_ledger' doesn't exist", 3);
+        StockLedgerArchiver archiver = new StockLedgerArchiver(jdbcTemplate, 100, 10, metrics, rounds);
+
+        assertEquals(1, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+
+        assertEquals(1, countOfRef("deduct-x"), "失败轮没有结论，不该把上一轮的证据放走");
+        assertEquals(1, archiver.lastProtected());
+    }
+
+    @Test
+    @DisplayName("从来没跑过对账：一行都不多留，与改造前完全一样")
+    void noRoundsMeansNoProtection() {
+        ledger("product-1", "IN", 100, 100, "opening-p1", 400);
+        ledger("product-1", "OUT", -10, 90, "deduct-a", 300);
+        ledger("product-1", "OUT", -10, 80, "deduct-b", 200);
+
+        StockLedgerArchiver archiver = archiver(100, 10);
+
+        assertEquals(2, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(0, archiver.lastProtected(), "没有结论就没有保护，不假装知道哪些行重要");
+        assertEquals(1, countOf("product-1"));
+    }
+
     private StockLedgerArchiveEndpoint endpointOf(StockLedgerArchiver archiver, Duration retention) {
         StockLedgerArchiveScheduler scheduler = new StockLedgerArchiveScheduler(archiver, metrics, retention,
                 Duration.ofHours(6));
@@ -310,6 +361,17 @@ class StockLedgerArchiveTest {
 
     private StockLedgerArchiver archiver(int batchSize, int maxBatches) {
         return new StockLedgerArchiver(jdbcTemplate, batchSize, maxBatches, metrics);
+    }
+
+    private long idOfRef(String refNo) {
+        Long id = jdbcTemplate.queryForObject("SELECT id FROM stock_ledger WHERE ref_no = ?", Long.class, refNo);
+        return id == null ? -1L : id;
+    }
+
+    private static StockReconcileReport reportWithBrokenLink(long id) {
+        return new StockReconcileReport(ZonedDateTime.now(), 20, List.of(),
+                List.of(new StockReconcileReport.BrokenLink("product-1", id, -10, 95, 105, -20)),
+                List.of(), List.of(), 1);
     }
 
     private void ledger(String commodity, String kind, int delta, int balanceAfter, String refNo, int daysAgo) {
