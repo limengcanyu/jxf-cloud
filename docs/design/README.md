@@ -26,6 +26,7 @@
 | 一圈扫了多少、走了几轮 | `services/athena-order-service` | `GET /order/reconciler` 读数里多 `sweptOrders`/`roundsSinceWrap`/`wraps` | `athena.order.reconcile`（复用） | 进程内存（同游标） | 每轮累加扫过的笔数与轮数，回卷归零；空表回卷不算一圈 | 不查 `COUNT(*)` 报百分比，不加指标与告警 |
 | 上一圈是几点跑完的 | `services/athena-order-service` | `GET /order/reconciler` 读数里多 `lastLapAt` | `athena.order.reconcile`（复用） | 进程内存（同游标） | 完整跑完一圈时用最后一轮的 `checkedAt` 写下时刻；空表回卷、失败轮不写 | 不记上一圈的笔数/轮数/不一致数，不加告警与指标 |
 | 对账别只盯最新那几百笔 | `services/athena-order-service` | `GET /order/reconciler` 读数里多一个 `sweepFromId` | `athena.order.reconcile`（复用） | 进程内存（游标，重启即空） | 定时轮次带 `maxId` 游标往旧推，`scanned < limit` 或空页就回卷到最新；失败轮与跳过轮不动游标 | 不改端点现查语义，不加指标与告警 |
+| 跑批前看看机器上还有谁 | `scripts/verify.sh` | `[preflight]` 一行提示 | 无（不碰运行中的系统） | 无 | 起跑前扫一遍 `ps`，报出同机别的 mvn/surefire 构建（排除自己的祖先链）；只提示不阻塞，`--strict-quiet` 才失败 | 不等待、不加锁、不 kill 别人的构建，不检测内存/CPU |
 | 有账没货 | `services/athena-stock-service` | `GET /stock/reconciler` 报告的第五类 `orphanLedger` | `athena.stock.reconcile`（复用） | 无（只读查询） | 账本有、`stock_tbl` 里没有的商品，按商品聚合成一行（行数 + 最新 id），计入 `total` | 不自动清账/补商品行，不逐笔列明细，不加指标与端点 |
 | 归档绕开对账指认的行 | `services/athena-stock-service` | 无 | 无 | 无（读一次对账缓存） | 归档每轮开始读最近一个成功轮的 `brokenLinks[].id`，SQL 里 `NOT IN` 让一让；失败轮不清空保护 | 端点写操作回 `protected`，不加 Counter |
 | 库存对账失败留痕 | `services/athena-stock-service` | `athena.stock.reconcile.failed` + `AthenaStockReconcileFailed` | 无表 | 一个 Counter（无标签） | 只有调度失败轮记一次：跳过与现查失败都不记 | 不清零 `last.mismatch`，两条告警的读法写进手册 |
