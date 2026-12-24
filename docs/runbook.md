@@ -186,11 +186,11 @@
 
 ### AthenaStockReconcileMismatch（库存账本与余额不一致） <a id="alert-athenastockreconcilemismatch"></a>
 
-- **含义**：对账发现四类问题之一，持续 10 分钟。这是**账不平**，不是任务故障。四类分别是：
+- **含义**：对账发现五类问题之一，持续 10 分钟。这是**账不平**，不是任务故障。五类分别是：
   账实不符（余额与账本末笔快照对不上）、账链断裂（本笔快照 ≠ 上一笔快照 + 本笔变动）、
-  扣减有记录但没账、有库存但从未记账。
+  扣减有记录但没账、有库存但从未记账、**有账没货**（账本有、`stock_tbl` 里没有这个商品）。
 - **第一眼看**：`curl -s 'http://127.0.0.1:8031/stock/reconciler'`——**不带参数读的是最近一轮调度记录**
-  （`source=CACHED` + `ageMinutes` + `round`），那才是告警当时看到的东西；`data.report` 里四栏各带
+  （`source=CACHED` + `ageMinutes` + `round`），那才是告警当时看到的东西；`data.report` 里五栏各带
   `commodityCode` / 账本 `id` / `deductNo` 与 `diff`；再看 stock-service 日志里同名的 ERROR 行。
   账链断裂给的是**出问题那一行**的 `id`，直接 `SELECT * FROM stock_ledger WHERE id = ?`。
   要「现在到底平不平」加 `live=true`（现查）；缓存里是失败轮时返回 200 但 `success=false` +
@@ -202,6 +202,9 @@
   - 账实不符：查这一笔之后的余额是谁改的（`stock_ledger` 末笔之后有没有手工 `UPDATE stock_tbl`）；
     确认余额错就补一条 `ADJUST` 账（带真实差额），不要只 `UPDATE` 余额，否则账实永远差一截。
   - 账链断裂：看那一行的 `balance_after` 是不是被直接改过；错的是快照就改回来，错的是变动就补 `ADJUST`。
+  - 有账没货：`orphanLedger` 一件商品一行（`ledgerRows` 是账本行数、`lastId` 是最后一笔）。先查商品是不是
+    真该删：该删就把这件商品的账本一起清掉（归档只管窗口外的，手工删的得手工清），是误删就把商品行与余额补回去，
+    **别只补商品行**——余额得跟账本末笔快照对齐，否则下一轮账实又对不上；
   - 扣减无账：`deductNo` 在 `stock_deduct` 里有行但账本没有——只可能是扣减走了别的路径或事务边界写错；
     查代码，不要手工补账（补了也对不上，因为不知道当时的余额）。
   - 从未记账：新商品建了库存没走开账。跑 `docs/sql/stock.sql` 末尾的开账语句即可（幂等）。

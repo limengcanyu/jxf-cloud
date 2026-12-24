@@ -92,7 +92,7 @@ WHERE s.count > 0
 
 这条语句的含义要写清楚——**它不追溯历史**。开账之前发生过的扣减没有账，账本从开账这一刻开始记；对账的「扣减无账」检查也以每个商品的开账时间为下界（见 5.3），不会把开账前的扣减报成漏账。
 
-## 5. 对账四条检查
+## 5. 对账五条检查
 
 对齐积分对账的做法：一条 SQL 拿全，只报告不修复。
 
@@ -164,6 +164,20 @@ LIMIT ?
 
 新商品加了库存却没走开账语句、或者有人建了商品忘了记账。和 5.1 分开报，因为处置不一样：5.1 是「账错了」，这一条是「根本没账」。
 
+### 5.5 有账没货
+
+```sql
+SELECT l.commodity_code AS commodity_code, COUNT(*) AS ledger_rows, MAX(l.id) AS last_id
+FROM stock_ledger l
+WHERE NOT EXISTS (SELECT 1 FROM stock_tbl s WHERE s.commodity_code = l.commodity_code)
+GROUP BY l.commodity_code
+LIMIT ?
+```
+
+上面四条都看不到这种行：5.1 从 `stock_tbl` 出发（`JOIN` 不上），5.2 只看账本内部（它自己连续），5.3 从 `stock_deduct` 出发，5.4 也从 `stock_tbl` 出发。账本里记着、商品行没了，正是这一条要抓的（详见 [有账没货](stock-orphan-ledger.md)）。
+
+按商品聚合成一行：一件被删的商品可能留着几万笔账，逐笔列只会把同一个商品重复报满上限；给行数与最新 `id` 就够定位。
+
 ## 6. 端点与指标
 
 `GET /stock/reconciler`（只读，走 `Result`）：
@@ -179,12 +193,13 @@ LIMIT ?
     "brokenLinks": [],
     "deductsWithoutLedger": [{"deductNo": "d-1", "commodityCode": "product-1", "count": 2}],
     "missingLedger": [],
-    "total": 2
+    "orphanLedger": [{"commodityCode": "product-9", "ledgerRows": 3, "lastId": 81234}],
+    "total": 3
   }
 }
 ```
 
-四条明细都给（不是只给条数），因为运维拿到 `commodityCode` 或 `id` 才能往下查；`max-mismatch` 截断，超出的下一轮还能查出来。
+五条明细都给（不是只给条数），因为运维拿到 `commodityCode` 或 `id` 才能往下查；`max-mismatch` 截断，超出的下一轮还能查出来。
 
 | 指标 | 类型 | 说明 |
 | --- | --- | --- |
@@ -221,7 +236,7 @@ LIMIT ?
 验收标准：
 
 1. 正常库跑对账零误报——对账自己制造噪音等于没有。
-2. 四类问题都能定位到 `commodityCode` / `deduct_no` / `id`，并给出差额。
+2. 五类问题都能定位到 `commodityCode` / `deduct_no` / `id`，并给出差额（「有账没货」给的是行数与最新 `id`）。
 3. 扣减路径多一次 insert，压测下不改变「不超卖」的结论（`chk_stock_count` 仍然是最后一道）。
 4. 全仓回归通过，`verify.sh --k8s-only` 全 OK。
 

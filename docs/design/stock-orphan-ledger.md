@@ -121,3 +121,29 @@ LIMIT ?
 - 不加新指标、新告警、新端点；
 - 不动「从未记账」「扣减无账」「账实不符」「账链断裂」四条的语义与上限；
 - 不追溯「商品行是什么时候被删的」（没有删除审计，追不出来）。
+
+## 10. 开发记录
+
+落地：`StockReconcileRepository` 加 `findOrphanLedger(int limit)`，SQL 与第 3 节一字不差；
+`findBalanceMismatches` 那句「记在设计文档第 9 节」改成指到本文件（第 9 节现在是「不做的事」，
+原来那句引用早就指偏了）。`StockReconcileReport` 加 `List<OrphanLedger> orphanLedger` 与
+`OrphanLedger(commodityCode, ledgerRows, lastId)`，`total` 的 javadoc 改成五类。`StockReconciler` 多跑
+一条查询、逐项 `log.error`、合计与汇总日志都多一栏。端点与视图一行没动——它回的就是整份报告。
+
+与设计的一处偏差：**第 8 节说要「再加 1 例单测守住聚合与截断」，实际写成了 IT**。聚合发生在 SQL 里
+（`GROUP BY l.commodity_code` + `COUNT(*)`），用 mock 的 `StockReconcileRepository`「聚合」出来的结果
+只是测试自己编的列表，测不出真 SQL 拆不拆行。所以三例全落在 `StockReconcilerIntegrationTest` 上：
+「有账没货报一条并计入 total」（三笔账聚成一行、`lastId` 是最新那笔）、「商品行在就不报」、
+以及被合进第一例的聚合断言。stock 模块 108 → 110 条全绿（不是设计里估的 111：少的就是那例单测）。
+
+三条变异实测有效：
+
+1. `NOT EXISTS` 写成 `EXISTS` → 方向反了，IT 里 6 条红（`healthyDatabaseReportsNothing` 也红了，
+   因为它把正常商品的账全报成有账没货）；
+2. `GROUP BY l.commodity_code` 改成 `GROUP BY l.id` → `expected: <1> but was: <3>`，聚合拆成了逐笔；
+3. `total` 仍按四类相加 → `这一条也要算进合计，否则告警看不见它 ==> expected: <1> but was: <0>`。
+
+坑一条：三种变异都只跑 `StockReconcilerIntegrationTest` 就够（单类 45 秒左右），全模块要六分钟往上；
+但变异后**必须单跑一次确认还原**，否则第二次变异会叠在脏代码上（第一版忘了还原 `GROUP BY`，
+第二个变异的数据直接跑在「逐笔」的 SQL 上，红的位置对不上）。
+
