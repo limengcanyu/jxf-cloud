@@ -1,5 +1,7 @@
 package com.spring.cloud.order.service.reconcile;
 
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import lombok.extern.slf4j.Slf4j;
 
@@ -23,11 +25,38 @@ public class OrderReconcileSweep {
 
     private final AtomicReference<Integer> cursor = new AtomicReference<>();
 
+    private final AtomicLong sweptSinceWrap = new AtomicLong();
+
+    private final AtomicInteger roundsSinceWrap = new AtomicInteger();
+
+    private final AtomicLong wraps = new AtomicLong();
+
     /**
      * 下一轮从哪个 id 往下扫；{@code null} 表示从最新开始。
      */
     public Integer fromId() {
         return cursor.get();
+    }
+
+    /**
+     * 这一圈已经扫过多少笔。
+     */
+    public long sweptSinceWrap() {
+        return sweptSinceWrap.get();
+    }
+
+    /**
+     * 这一圈已经跑了几轮。
+     */
+    public int roundsSinceWrap() {
+        return roundsSinceWrap.get();
+    }
+
+    /**
+     * 累计完整跑完过几圈（空表回卷不算）。
+     */
+    public long wraps() {
+        return wraps.get();
     }
 
     /**
@@ -38,24 +67,42 @@ public class OrderReconcileSweep {
      */
     void advance(OrderReconcileReport report, int pageSize) {
         if (report.scanned() == 0 || report.fromId() == null) {
-            log.info("订单履约对账：表里没有更多订单，下一轮回到最新");
-            cursor.set(null);
+            wrap(false);
             return;
         }
+        roundsSinceWrap.incrementAndGet();
+        sweptSinceWrap.addAndGet(report.scanned());
         if (report.scanned() < pageSize) {
-            log.info("订单履约对账：这一页只扫到 {} 笔（不足 {} 笔），到表头了，下一轮回到最新",
-                    report.scanned(), pageSize);
-            cursor.set(null);
+            wrap(true);
             return;
         }
         int next = report.fromId() - 1;
         if (next <= 0) {
-            log.info("订单履约对账：已经扫到最小的 id，下一轮回到最新");
-            cursor.set(null);
+            wrap(true);
             return;
         }
         cursor.set(next);
         log.info("订单履约对账：本轮扫 id {}~{} 共 {} 笔，下一轮从 {} 往下扫", report.fromId(), report.toId(),
                 report.scanned(), next);
+    }
+
+    /**
+     * 回卷到最新。
+     *
+     * @param complete 是否算「完整跑完一圈」：不满一页、扫到最小 id 算一圈；一行都没扫到不算——否则空表的
+     *                 集群每小时刷一个「跑完一圈」，{@code wraps} 直接失去含义
+     */
+    private void wrap(boolean complete) {
+        long rounds = roundsSinceWrap.get();
+        long swept = sweptSinceWrap.get();
+        roundsSinceWrap.set(0);
+        sweptSinceWrap.set(0);
+        cursor.set(null);
+        if (complete) {
+            long finished = wraps.incrementAndGet();
+            log.info("订单履约对账：一圈扫完，共 {} 轮、{} 笔，回到最新（累计 {} 圈）", rounds, swept, finished);
+        } else {
+            log.info("订单履约对账：表里没有更多订单，下一轮回到最新");
+        }
     }
 }

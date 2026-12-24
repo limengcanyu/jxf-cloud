@@ -72,11 +72,18 @@ public class OrderReconcilerController {
         }
         Optional<OrderReconcileRound> latest = rounds.latest();
         if (latest.isPresent()) {
-            return ok(OrderReconcileView.cached(latest.get(), ZonedDateTime.now(),
-                    sweep == null ? null : sweep.fromId()));
+            return ok(cachedView(latest.get()));
         }
         log.info("还没有跑过调度轮次，退回现查");
         return ok(liveQuery(limit, maxId));
+    }
+
+    private OrderReconcileView cachedView(OrderReconcileRound round) {
+        if (sweep == null) {
+            return OrderReconcileView.cached(round, ZonedDateTime.now(), null, null, null, null);
+        }
+        return OrderReconcileView.cached(round, ZonedDateTime.now(), sweep.fromId(), sweep.sweptSinceWrap(),
+                sweep.roundsSinceWrap(), sweep.wraps());
     }
 
     private OrderReconcileView liveQuery(Integer limit, Integer maxId) {

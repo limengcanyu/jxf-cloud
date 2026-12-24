@@ -69,6 +69,67 @@ class OrderReconcileSweepTest {
     }
 
     @Test
+    @DisplayName("累加：两轮各 500 笔，这一圈就是 1000 笔、2 轮、还没跑完")
+    void accumulatesProgress() {
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+
+        sweep.advance(report(1000, 1500, 500), 500);
+        assertEquals(500, sweep.sweptSinceWrap());
+        assertEquals(1, sweep.roundsSinceWrap());
+        assertEquals(0, sweep.wraps());
+
+        sweep.advance(report(500, 999, 500), 500);
+        assertEquals(1000, sweep.sweptSinceWrap());
+        assertEquals(2, sweep.roundsSinceWrap());
+        assertEquals(0, sweep.wraps());
+    }
+
+    @Test
+    @DisplayName("回卷归零：跑完一圈，前两个读数清零、wraps 加一")
+    void wrapResetsProgress() {
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+        sweep.advance(report(1000, 1500, 500), 500);
+        sweep.advance(report(500, 999, 500), 500);
+
+        sweep.advance(report(1, 120, 120), 500);
+
+        assertEquals(0, sweep.sweptSinceWrap());
+        assertEquals(0, sweep.roundsSinceWrap());
+        assertEquals(1, sweep.wraps());
+    }
+
+    @Test
+    @DisplayName("空表回卷不算一圈：否则空集群每小时刷一个「跑完一圈」")
+    void emptyPageIsNotALap() {
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+
+        sweep.advance(new OrderReconcileReport(ZonedDateTime.now(), null, null, 0, 20, 0, 0, List.of(),
+                List.of(), List.of()), 500);
+
+        assertEquals(0, sweep.sweptSinceWrap());
+        assertEquals(0, sweep.roundsSinceWrap());
+        assertEquals(0, sweep.wraps());
+    }
+
+    @Test
+    @DisplayName("失败轮不动读数：没扫过就是没扫过")
+    void failureRoundKeepsProgress() {
+        OrderReconciler reconciler = mock(OrderReconciler.class);
+        OrderReconcileSweep sweep = new OrderReconcileSweep();
+        OrderReconcileScheduler scheduler = new OrderReconcileScheduler(reconciler, new OrderReconcileRounds(),
+                sweep, Duration.ofHours(24), 500);
+        when(reconciler.reconcileOnce(500, null)).thenReturn(report(1000, 1500, 500));
+        when(reconciler.reconcileOnce(500, 999)).thenThrow(new IllegalStateException("库存服务 503"));
+
+        scheduler.runOnce();
+        scheduler.runOnce();
+
+        assertEquals(500, sweep.sweptSinceWrap());
+        assertEquals(1, sweep.roundsSinceWrap());
+        assertEquals(0, sweep.wraps());
+    }
+
+    @Test
     @DisplayName("调度器把游标当 maxId 传下去，成功一轮后自动推进")
     void schedulerPassesCursorToReconciler() {
         OrderReconciler reconciler = mock(OrderReconciler.class);

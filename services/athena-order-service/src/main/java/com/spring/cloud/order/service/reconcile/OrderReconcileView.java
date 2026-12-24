@@ -18,10 +18,14 @@ import java.time.ZonedDateTime;
  * @param durationMillis 这一轮的耗时；现查是这一次的耗时
  * @param report         报告；失败轮为 {@code null}
  * @param sweepFromId    下一轮从哪个 id 往下扫（扫表游标）；{@code null} 表示从最新开始，现查永远是 {@code null}
+ * @param sweptOrders    这一圈已经扫过多少笔；现查为 {@code null}
+ * @param roundsSinceWrap 这一圈已经跑了几轮；现查为 {@code null}
+ * @param wraps          累计完整跑完过几圈；现查为 {@code null}
  */
 public record OrderReconcileView(String source, Integer ageMinutes, Integer round, boolean success,
                                  String failureMessage, ZonedDateTime checkedAt, long durationMillis,
-                                 OrderReconcileReport report, Integer sweepFromId) {
+                                 OrderReconcileReport report, Integer sweepFromId, Long sweptOrders,
+                                 Integer roundsSinceWrap, Long wraps) {
 
     /**
      * 读的是调度留下的那一轮。
@@ -40,7 +44,7 @@ public record OrderReconcileView(String source, Integer ageMinutes, Integer roun
      * @param now   当前时间，用来算「多久以前」
      */
     public static OrderReconcileView cached(OrderReconcileRound round, ZonedDateTime now) {
-        return cached(round, now, null);
+        return cached(round, now, null, null, null, null);
     }
 
     /**
@@ -50,11 +54,12 @@ public record OrderReconcileView(String source, Integer ageMinutes, Integer roun
      * @param now         当前时间，用来算「多久以前」
      * @param sweepFromId 下一轮从哪个 id 往下扫
      */
-    public static OrderReconcileView cached(OrderReconcileRound round, ZonedDateTime now, Integer sweepFromId) {
+    public static OrderReconcileView cached(OrderReconcileRound round, ZonedDateTime now, Integer sweepFromId,
+                                            Long sweptOrders, Integer roundsSinceWrap, Long wraps) {
         long minutes = Duration.between(round.startedAt(), now).toMinutes();
         return new OrderReconcileView(SOURCE_CACHED, (int) Math.max(0, minutes), round.round(),
                 round.success(), round.failureMessage(), round.startedAt(), round.durationMillis(),
-                round.report(), sweepFromId);
+                round.report(), sweepFromId, sweptOrders, roundsSinceWrap, wraps);
     }
 
     /**
@@ -65,6 +70,6 @@ public record OrderReconcileView(String source, Integer ageMinutes, Integer roun
      */
     public static OrderReconcileView live(OrderReconcileReport report, long durationMillis) {
         return new OrderReconcileView(SOURCE_LIVE, 0, null, true, null, report.checkedAt(), durationMillis,
-                report, null);
+                report, null, null, null, null);
     }
 }

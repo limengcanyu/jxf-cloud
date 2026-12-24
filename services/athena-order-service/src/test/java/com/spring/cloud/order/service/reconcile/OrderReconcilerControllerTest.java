@@ -68,10 +68,16 @@ class OrderReconcilerControllerTest {
 
         OrderReconcileView cached = (OrderReconcileView) controller.reconciler(null, null, null).getData();
         assertEquals(999, cached.sweepFromId(), "扫满一页后游标推到这一页最老那笔的上一号");
+        assertEquals(500, cached.sweptOrders(), "这一圈已经扫了 500 笔");
+        assertEquals(1, cached.roundsSinceWrap(), "这一圈跑了 1 轮");
+        assertEquals(0, cached.wraps(), "还没跑完一圈");
 
         when(reconciler.reconcileOnce(null, null)).thenReturn(report(0));
         OrderReconcileView live = (OrderReconcileView) controller.reconciler(null, null, true).getData();
         assertNull(live.sweepFromId(), "现查不是一圈，不带调度状态");
+        assertNull(live.sweptOrders());
+        assertNull(live.roundsSinceWrap());
+        assertNull(live.wraps());
     }
 
     @Test
