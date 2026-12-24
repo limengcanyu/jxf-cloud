@@ -52,6 +52,25 @@ CREATE TABLE IF NOT EXISTS stock_ledger
 ) ENGINE = InnoDB
   DEFAULT CHARSET = utf8mb4 COMMENT ='库存账本';
 
+-- 人工调整凭据：盘点发现账实不符时，账本只记「差了多少」，记不下「谁改的、为什么」。
+-- 与 point_adjust 同族：adjust_no 是幂等键，before/after 一起留，事后不用回放账链才能看懂这一笔。
+CREATE TABLE IF NOT EXISTS stock_adjust
+(
+    id             BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+    adjust_no      VARCHAR(64)  NOT NULL COMMENT '调用方幂等键（盘点单号）',
+    commodity_code VARCHAR(255) NOT NULL,
+    target_count   INT          NOT NULL COMMENT '盘点出来的实际数，调整后就是库存',
+    delta          INT          NOT NULL COMMENT '本次变动，与目标的差，非 0',
+    balance_before INT          NOT NULL,
+    reason         VARCHAR(200) NOT NULL COMMENT '为什么调',
+    operator       VARCHAR(64)  NOT NULL COMMENT '谁调的',
+    created_at     DATETIME(3)  NOT NULL,
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_adjust_no (adjust_no),
+    KEY idx_commodity_created (commodity_code, created_at)
+) ENGINE = InnoDB
+  DEFAULT CHARSET = utf8mb4 COMMENT ='库存人工调整凭据';
+
 -- 开账：给还没有账的商品补一条 IN 期初，balance_after 取当下余额。
 -- NOT EXISTS 让它幂等；它不追溯历史——开账之前发生过的扣减没有余额快照，补不出来，
 -- 对账的「扣减无账」也以每个商品的开账时间为下界，不把开账前的扣减报成漏账。
