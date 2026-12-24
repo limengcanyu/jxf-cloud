@@ -13,6 +13,9 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
+    # 失败摘要要 POST 成提交评论，默认只读的令牌发不出去
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
@@ -38,6 +41,8 @@ jobs:
       # 评论是匿名的，出问题的人（和帮忙看的人）都不用先拿到仓库权限。
       - name: Publish failure summary
         if: failure()
+        # 摘要发不出去不能改变「构建失败」这个结论，也不能让这一步再挂一次
+        continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -65,12 +70,17 @@ jobs:
             done
             echo '```'
           } > "$out"
-          python3 -c 'import json,os;print(json.dumps({"body":open("/tmp/failure.md").read()}))' > /tmp/failure.json
-          curl -sS -X POST \
+          python3 -c 'import json;print(json.dumps({"body": open("/tmp/failure.md", encoding="utf-8").read()}))' > /tmp/failure.json
+          code=$(curl -sS -o /tmp/failure.resp -w '%{http_code}' -X POST \
             -H "Authorization: Bearer ${GH_TOKEN}" \
             -H 'Accept: application/vnd.github+json' \
             "https://api.github.com/repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/comments" \
-            --data @/tmp/failure.json > /dev/null || echo '发评论失败（不影响失败本身）'
+            --data @/tmp/failure.json) || code=000
+          echo "评论接口返回 ${code}"
+          case "$code" in
+            2*) : ;;
+            *) echo '发评论失败（不影响失败结论），响应如下：'; head -c 400 /tmp/failure.resp 2>/dev/null || true ;;
+          esac
 
       # 三个代表性模块打镜像：platform 里的网关、普通业务服务、依赖最重的告警服务。
       # 只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
