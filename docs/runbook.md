@@ -237,7 +237,9 @@
   `null` 表示下一轮从最新开始；它是非空且 `nextRunAt` 又很靠后时，说明这一圈还要走很久——
   老单的不一致只能等它扫到，别拿 `live` 去补这一段。`sweptOrders` / `roundsSinceWrap` 是**这一圈**已经
   扫了多少笔、跑了几轮（回卷后归零），`wraps` 是累计跑完过几圈；拿 `sweptOrders ÷ roundsSinceWrap` 就是
-  每轮速度，乘一下还剩几轮就有个数。
+  每轮速度，乘一下还剩几轮就有个数。`lastLapAt` 是**最近一次完整跑完一圈**的时刻，判断「这份结论够不够新」看它：
+  它比 `checkedAt` 早几小时是正常的（`checkedAt` 只是这一轮），比 `checkedAt` 还新、或者 `wraps=0` 却有值，
+  那才是异常。
 - **要看现在**：加 `live=true`，`curl -s 'http://127.0.0.1:8020/order/reconciler?live=true'`。
   它与缓存那一轮不一致是正常的（中间有人补过扣、或者又下了几百笔单把老的挤出扫描窗口）——
   **解释告警以缓存那一轮为准**，`live` 只回答「现在还有没有」。

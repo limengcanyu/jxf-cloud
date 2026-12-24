@@ -105,3 +105,30 @@ GET /order/reconciler            # source=CACHED
 - 不提供「这一圈开始时刻」，不算「这一圈跑了多久」；
 - 不落表、不做多副本聚合、不加告警与指标；
 - 不改页大小、不改执行间隔、不动 `sweepFromId` 与 `sweptOrders` / `roundsSinceWrap` / `wraps` 的语义。
+
+## 10. 开发记录
+
+落地：`OrderReconcileSweep` 加 `AtomicReference<ZonedDateTime> lastLapAt`，`lastLapAt()` 公开；`wrap` 的签名
+从 `wrap(boolean)` 变成 `wrap(boolean complete, ZonedDateTime finishedAt)`，`advance` 三处调用都把
+`report.checkedAt()` 传下去，只有 `complete=true` 那条路才写。`OrderReconcileView` 加 `lastLapAt`，
+`cached(...)` 由六参变七参、`live(...)` 与三参旧构造恒 `null`；控制器的 `cachedView(round)` 多带一个
+`sweep.lastLapAt()`。
+
+与设计的偏差：**没有**。三处原来传 `wrap(true)` 的分支（不满一页、扫到 id=1）确实共用同一个时刻来源，
+这条在实现时没有分叉的余地——`advance` 手上只有 `report`。
+
+测试：`OrderReconcileSweepTest` 11 → 14 例（回卷写时刻、空表不写、失败轮不抹），`OrderReconcilerControllerTest`
+第 7 例加两条断言（缓存里为 `null`，因为那一圈还没跑完；现查也是 `null`）。order 模块 92 → 95 条全绿。
+
+三条变异实测有效：
+
+1. `wrap(false)` 也写 `lastLapAt` → `lapTimeUntouchedOnEmptyPage` 红；
+2. 写成 `ZonedDateTime.now()` 而不是 `report.checkedAt()` → `lapTimeRecordsWhenWrapped` 红
+   （`expected: <2026-12-24T02:00+08:00> but was: <2026-12-24T10:05+08:00[Asia/Shanghai]>`），
+   连带 `lapTimeKeepsOnFailure` 也红；
+3. 失败分支也写一次时刻 → `lapTimeKeepsOnFailure` 红（`这一轮没跑成，不等于上一圈没跑完`）。
+
+坑一条：`lapTimeKeepsOnFailure` 第一版把「成功一轮」与「失败一轮」写成两个 `when(reconciler.reconcileOnce(500, null))`，
+后一条把前一条的桩覆盖掉，第一轮就直接抛异常——改成在同一条桩上 `.thenReturn(...).thenThrow(...)`，
+让两次调用按顺序取到不同结果。这跟第二十五件那个「假数据与断言值错开」是同一类问题：**桩要按调用次数排，不能按参数区分**。
+
