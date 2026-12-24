@@ -55,7 +55,11 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 
 判据是「单模块复跑绿」——`verify.sh` 起跑前会先扫一遍 `ps`，发现有别的 `mvn` / `surefirebooter`
 就打着「`[preflight] WARN 同机还有 N 个构建在跑`」把 pid 与已跑时长列出来（只提示不阻塞，
-`--strict-quiet` 才失败），所以现在不用等你跑到一半才发现。处理顺序：清 `label=org.testcontainers=true` 的容器与卷 →
+`--strict-quiet` 才失败），所以现在不用等你跑到一半才发现。跑挂了更省事：摘要末尾会按上面这些症状
+（`Connection refused`、`Unable to connect to Redis`、`Communications link failure`、容器起不来、
+`Connection reset` / `header parser received no bytes`、`初始化…表失败`）打一段
+`-- 这像是同机抖动，不一定是代码 --`，看到它就先单跑那个类再怀疑代码；它只提示，不改退出码。
+处理顺序：清 `label=org.testcontainers=true` 的容器与卷 →
 拆批串行 → 被挂的类单独复跑。**清理前先看容器名和创建时间**：别人的
 `testcontainers-ryuk-*`、`postgres:18-alpine` 挂在同一个 label 下，删掉会连带打断
 它们的构建。
