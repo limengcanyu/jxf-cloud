@@ -45,6 +45,13 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 - `PointLotQueryIntegrationTest`：`Could not create/start container`，接着是
   6 分钟的 `Communications link failure`。这个类在 `<clinit>` 里起容器，容器起不来
   整类 5 条一起废，报错跟代码无关。
+- `IdempotentIntegrationTest`：Redis 容器日志显示「started」，但连
+  `127.0.0.1:<映射端口>` 是 `Connection refused`，四条全红（`expected: 200 but was: 503`，
+  切面 fail-closed）。容器起来了、端口没转发出来，是 Docker VM 被挤的样子；
+  单跑该类 4 条 20 秒全绿。
+- `PointAdjustHttpTest`：整类 `ExceptionInInitializerError` / `NoClassDefFoundError`，
+  根因是 `<clinit>` 里的 `initSchema` 抛「初始化积分/去重表失败」（建表连不上库）。
+  同样是单跑即绿（9 条），不要顺着 `initSchema` 去改 SQL。
 
 判据是「单模块复跑绿」。处理顺序：清 `label=org.testcontainers=true` 的容器与卷 →
 拆批串行 → 被挂的类单独复跑。**清理前先看容器名和创建时间**：别人的
@@ -54,6 +61,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 ### 回归验证脚本
 
 `scripts/verify.sh` 把「全量构建 + 全部用例 + 面板校验 + 规则校验 + 清单校验」合成一条命令，失败时只打印失败的模块与用例，不刷整份日志。
+
+**当前基线（2026-12-24，第 29 件之后）**：37 个 reactor 模块、14 个带用例，`BUILD SUCCESS` 898 秒、**925 条全绿**——common-core 1 / common-web 6 / common-security 2 / mybatis-plus 1 / idempotent 23 / ratelimit 20 / circuitbreaker 10 / reliable-message 79 / reliable-message-kafka 45 / gateway 81 / user 11 / order 95 / stock 110 / point 158 / alert 269，扩展里的 redis 4、circuitbreaker-sentinel 10。同一轮里 `[monitoring]` 面板 2 个、代码指标 95 个，`[runbook]` 告警 45 / 端点 7 / curl 42，`[docs]` 8 处数字全对。
 
 ```bash
 ./scripts/verify.sh                            # 全量 clean install，成功后打印各模块用例数
