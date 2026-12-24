@@ -11,6 +11,10 @@
 #   ./scripts/verify.sh --no-k8s                     # 跳过清单校验
 #   ./scripts/verify.sh -l /tmp/verify.log           # 指定日志路径
 #
+#   ./scripts/verify.sh --preflight-only             # 只看同机有没有别的构建在跑，不进构建
+#   ./scripts/verify.sh --strict-quiet               # 有别的构建在跑就直接退出 1（默认只提示）
+#   ./scripts/verify.sh --selftest                   # 只跑并发体检这一段的自测
+#
 # 环境变量：
 #   MVN=/path/to/mvn   指定 maven（默认从 PATH 或 IntelliJ 内置 maven 中探测）
 
@@ -21,6 +25,9 @@ PROFILES="examples,extensions"
 MODULES=""
 RUN_K8S=1
 K8S_ONLY=0
+STRICT_QUIET=0
+PREFLIGHT_ONLY=0
+RUN_SELFTEST=0
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 LOG="${TMP_BASE}/athena-verify-$(date +%Y%m%d-%H%M%S).log"
@@ -35,10 +42,123 @@ while [ $# -gt 0 ]; do
     -l|--log) LOG="${2:-}"; shift 2 || shift ;;
     --no-k8s) RUN_K8S=0; shift ;;
     --k8s-only) K8S_ONLY=1; shift ;;
+    --strict-quiet) STRICT_QUIET=1; shift ;;
+    --preflight-only) PREFLIGHT_ONLY=1; shift ;;
+    --selftest) RUN_SELFTEST=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# ---- 同机并发构建体检（见 docs/design/verify-preflight.md） ----
+# 2026-12-24 全仓回归连挂两次，两次都不是代码：Redis 容器 started 但映射端口 refused、
+# 点服务的 <clinit> 建表连不上库。ps 一看，同一个 Mac 上还有别的仓库在跑 mvn。
+# 机器能看出来的事，不该等人想起来。
+
+self_pids() {
+  local pid="$$" parent out="" hops=0
+  while [ -n "$pid" ] && [ "$hops" -lt 16 ]; do
+    out="${out} ${pid}"
+    parent="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d "[:space:]")"
+    [ -z "$parent" ] && break
+    [ "$parent" = "$pid" ] && break
+    pid="$parent"
+    hops=$((hops + 1))
+  done
+  echo "$out"
+}
+
+# stdin: ps -eo pid=,ppid=,etime=,args= 的文本；参数：要排除的 pid（自己与祖先链）。
+# 认三种：surefire 的 booter、Maven 的 launcher 主类、mvn/mvnw 命令（含 docker ... mvn ... 这种）。
+parallel_builds() {
+  awk -v skip="$*" '
+    BEGIN { n = split(skip, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") self[a[i]] = 1 }
+    {
+      pid = $1
+      if (pid == "" || (pid in self)) next
+      etime = $3
+      args = $0
+      sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+[^ \t]+[ \t]+/, "", args)
+      cmd = args
+      sub(/ .*/, "", cmd)
+      sub(/.*\//, "", cmd)
+      # 「grep mvn」「vim verify.sh」这类只是命令行里提到 mvn，不是构建
+      # 「grep mvn」「vim verify.sh」只是命令行里提到 mvn；bash -c "mvn ..." 这层包装也不算，
+      # 它真正的 mvn / java 子进程会被报出来，那才是占内存的那个。
+      if (cmd ~ /^(e?grep|rg|sed|awk|cat|less|more|tail|head|vim|nvim|nano|git|ps|bash|sh|zsh|dash|fish|env|sudo)$/) next
+      if (args ~ /surefirebooter/ || args ~ /classworlds\.launcher\.Launcher/ || args ~ /(^|[ \/])mvnw?([ \t]|$)/) {
+        print pid "\t" etime "\t" args
+      }
+    }'
+}
+
+preflight_parallel_builds() {
+  local snapshot found count
+  snapshot="$(ps -eo pid=,ppid=,etime=,args= 2>/dev/null)"
+  found="$(printf '%s\n' "$snapshot" | parallel_builds $(self_pids))"
+  if [ -z "$found" ]; then
+    echo "[preflight] 同机没有别的构建在跑"
+    return 0
+  fi
+  count="$(printf '%s\n' "$found" | grep -c .)"
+  echo "[preflight] WARN 同机还有 ${count} 个构建在跑，Docker 内存与端口会被挤（Testcontainers 红得莫名其妙）："
+  printf '%s\n' "$found" | while IFS="$(printf '\t')" read -r pid etime args; do
+    printf '   pid %-7s 已跑 %-9s %s\n' "$pid" "$etime" "$(printf '%s' "$args" | cut -c1-90)"
+  done
+  if [ "$STRICT_QUIET" -eq 1 ]; then
+    echo "[preflight] --strict-quiet：有并发构建，放弃本次跑批"
+    return 1
+  fi
+  echo "[preflight] 只提示不阻塞；硬要跑也行，红了先看是不是它们（判据：单跑该类即绿）"
+  return 0
+}
+
+SELFTEST_ERRORS=0
+preflight_selftest_fail() {
+  echo "[preflight] selftest FAILED $1"
+  SELFTEST_ERRORS=$((SELFTEST_ERRORS + 1))
+}
+
+preflight_selftest() {
+  local out
+  out="$(printf '\n' | parallel_builds 999999)"
+  [ -z "$out" ] || preflight_selftest_fail "空快照不该报出任何东西"
+
+  out="$(printf '27068  1  00:31  /opt/maven/bin/mvn -B -f /tmp/ws/pom.xml test\n' | parallel_builds 999999)"
+  printf '%s' "$out" | grep -q '^27068' || preflight_selftest_fail "别的仓库的 mvn 应被报出"
+
+  out="$(printf '27159  1  00:19  docker run --rm maven:3.9-eclipse-temurin-17 mvn -B test\n' | parallel_builds 999999)"
+  printf '%s' "$out" | grep -q '^27159' || preflight_selftest_fail "容器里跑的 mvn 应被报出"
+
+  out="$(printf '27227  1  00:11  java -jar target/surefire/surefirebooter-20261224_3.jar\n' | parallel_builds 999999)"
+  printf '%s' "$out" | grep -q '^27227' || preflight_selftest_fail "surefire 子进程应被报出"
+
+  out="$(printf '4242  1  00:31  /opt/maven/bin/mvn -B -f . test\n' | parallel_builds 4242 1)"
+  [ -z "$out" ] || preflight_selftest_fail "自己的 pid 应被排除"
+
+  out="$(printf '5252  1  00:31  /usr/bin/grep mvn docs/design/verify-preflight.md\n' | parallel_builds 999999)"
+  [ -z "$out" ] || preflight_selftest_fail "命令行里只是提到 mvn 的不该报（grep/编辑器）"
+
+  out="$(printf '83483  1  01:23  /bin/bash --noprofile --norc -c exec 9>log mvn -o -pl :athena-common-core test\n' | parallel_builds 999999)"
+  [ -z "$out" ] || preflight_selftest_fail "bash -c \"mvn ...\" 这层包装不该报（它自己的 mvn 子进程会被报）"
+
+  if [ "$SELFTEST_ERRORS" -ne 0 ]; then
+    echo "[preflight] selftest 失败 ${SELFTEST_ERRORS} 条"
+    return 1
+  fi
+  echo "[preflight] selftest 7 条 OK（空快照 / 别的仓库 mvn / 容器里 mvn / surefire 子进程 / 排除自己 / 只是提到 mvn / bash -c 包装层）"
+  return 0
+}
+
+if [ "$RUN_SELFTEST" -eq 1 ]; then
+  preflight_selftest || exit 1
+  exit 0
+fi
+
+if [ "$PREFLIGHT_ONLY" -eq 1 ]; then
+  preflight_parallel_builds || exit 1
+  exit 0
+fi
 
 detect_maven() {
   if [ -n "${MVN:-}" ]; then
@@ -638,6 +758,9 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   echo "   maven : ${MVN}"
   echo "   目标  : ${SELECT_ARGS:-全量} clean install -P${PROFILES}"
   echo "   日志  : ${LOG}"
+  echo
+
+  preflight_parallel_builds || exit 1
   echo
 
   : > "$LOG" || { echo "无法写入日志文件: $LOG" >&2; exit 2; }
