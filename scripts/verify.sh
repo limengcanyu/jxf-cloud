@@ -92,8 +92,10 @@ parallel_builds() {
     }'
 }
 
+PREFLIGHT_CONCURRENT=0
 preflight_parallel_builds() {
   local snapshot found count
+  PREFLIGHT_CONCURRENT=0
   snapshot="$(ps -eo pid=,ppid=,etime=,args= 2>/dev/null)"
   found="$(printf '%s\n' "$snapshot" | parallel_builds $(self_pids))"
   if [ -z "$found" ]; then
@@ -101,6 +103,7 @@ preflight_parallel_builds() {
     return 0
   fi
   count="$(printf '%s\n' "$found" | grep -c .)"
+  PREFLIGHT_CONCURRENT="$count"
   echo "[preflight] WARN 同机还有 ${count} 个构建在跑，Docker 内存与端口会被挤（Testcontainers 红得莫名其妙）："
   printf '%s\n' "$found" | while IFS="$(printf '\t')" read -r pid etime args; do
     printf '   pid %-7s 已跑 %-9s %s\n' "$pid" "$etime" "$(printf '%s' "$args" | cut -c1-90)"
@@ -235,10 +238,11 @@ duration_verdict() {
   return 0
 }
 
-# 追加一行并裁到 10 条。写不进去只 warn，不能让验证本身失败。
+# 追加一行「秒数 时间戳 并发数」并裁到 10 条。写不进去只 warn，不能让验证本身失败。
+# 第三列是起跑那一刻同机别的构建数（第 34 件）：只回答「那天撞上并发没」，不代表全程。
 record_duration() {
-  local current="$1" file="$2"
-  if ! printf '%s %s\n' "$current" "$(date +%Y-%m-%dT%H:%M:%S)" >>"$file" 2>/dev/null; then
+  local current="$1" file="$2" concurrent="${3:-0}"
+  if ! printf '%s %s %s\n' "$current" "$(date +%Y-%m-%dT%H:%M:%S)" "$concurrent" >>"$file" 2>/dev/null; then
     echo "[slow] WARN 记不进 $file（只读？），这次不参与下次比较"
     return 0
   fi
@@ -268,6 +272,17 @@ duration_selftest() {
   out="$(duration_verdict 3000 "$dir/empty")"
   [ -z "$out" ] || duration_selftest_fail "空历史不该报"
 
+  printf '880 2026-12-24T10:00:00 0\n900 2026-12-24T11:15:23 1\n910 2026-12-24T12:00:00 2\n' >"$dir/h3c"
+  out="$(duration_verdict 1523 "$dir/h3c")"
+  printf '%s\n' "$out" | grep -q '1.7 倍（中位数 900s）' \
+    || duration_selftest_fail "历史多一列并发数，中位数仍只看第一列"
+
+  record_duration 900 "$dir/rec" 2
+  out="$(cat "$dir/rec" 2>/dev/null)"
+  if ! printf '%s\n' "$out" | grep -qE '^900 [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8} 2$'; then
+    duration_selftest_fail "写入格式应是「秒数 时间戳 并发数」三列（实际: ${out:-空}）"
+  fi
+
   printf '880 a\n900 b\n1000 c\n1100 d\n' >"$dir/h4"
   out="$(duration_verdict 1500 "$dir/h4")"
   printf '%s\n' "$out" | grep -q '1.6 倍（中位数 950s）' \
@@ -278,7 +293,7 @@ duration_selftest() {
     echo "[slow] selftest 失败 ${DURATION_ERRORS} 条"
     return 1
   fi
-  echo "[slow] selftest 5 条 OK（1.7 倍要报 / 1.06 倍不报 / 样本不足不比 / 空历史不报 / 偶数条取均值）"
+  echo "[slow] selftest 7 条 OK（1.7 倍要报 / 1.06 倍不报 / 样本不足不比 / 空历史不报 / 三列历史仍算对 / 写入格式三列 / 偶数条取均值）"
   return 0
 }
 
@@ -286,7 +301,7 @@ if [ "$RUN_SELFTEST" -eq 1 ]; then
   preflight_selftest || exit 1
   failure_triage_selftest || exit 1
   duration_selftest || exit 1
-  echo "[selftest] 17 条 OK（7 条并发体检 + 5 条抖动识别 + 5 条耗时比较）"
+  echo "[selftest] 19 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较）"
   exit 0
 fi
 
@@ -936,7 +951,7 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   # 只记全量：-m 单模块的 6 分钟和全量的 15 分钟不可比。
   if [ -z "$SELECT_ARGS" ]; then
     duration_verdict "$DURATION" "$DURATION_FILE"
-    record_duration "$DURATION" "$DURATION_FILE"
+    record_duration "$DURATION" "$DURATION_FILE" "$PREFLIGHT_CONCURRENT"
   fi
 fi
 
