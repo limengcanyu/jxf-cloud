@@ -12,10 +12,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import javax.sql.DataSource;
 import java.lang.reflect.Proxy;
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -31,8 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>时间全部用相对现在的偏移造，避免写死日期后在半年后失效。</p>
  */
 class OutboxPatrolTest {
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private static final Duration PENDING_STALE = Duration.ofMinutes(10);
 
@@ -255,7 +252,10 @@ class OutboxPatrolTest {
     }
 
     private void insert(String messageId, OutboxStatus status, int minutesAgo) {
-        LocalDateTime at = LocalDateTime.now(ZONE).minusMinutes(minutesAgo);
+        // 与生产写入同一条路径（JdbcOutboxStore.save 用 Timestamp.from(Instant)）。
+        // 写 LocalDateTime 字面量等于假定 JVM 时区是上海：TZ=UTC 的机器上读回来会多出 8 小时，
+        // 「3 天前的死信」被算成 64 小时。
+        Timestamp at = Timestamp.from(Instant.now().minus(Duration.ofMinutes(minutesAgo)));
         jdbcTemplate.update("INSERT INTO athena_outbox_message(message_id, topic, payload, status, owner, "
                         + "retry_count, next_retry_at, last_error, created_at, updated_at) "
                         + "VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?)",

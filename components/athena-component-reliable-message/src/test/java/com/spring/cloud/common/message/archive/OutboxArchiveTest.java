@@ -8,10 +8,9 @@ import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.List;
 import java.util.Map;
 
@@ -29,8 +28,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * <p>时间全部用相对现在的偏移造，避免写死日期后失效。</p>
  */
 class OutboxArchiveTest {
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private static final Duration RETENTION = Duration.ofDays(30);
 
@@ -255,7 +252,10 @@ class OutboxArchiveTest {
     }
 
     private void insert(String messageId, OutboxStatus status, Duration ago, String topic) {
-        LocalDateTime at = LocalDateTime.now(ZONE).minus(ago);
+        // 与生产写入同一条路径（JdbcOutboxStore.save 用 Timestamp.from(Instant)）：
+        // 这里若改用 LocalDateTime 字面量，就假定了 JVM 时区是上海，
+        // 在 TZ=UTC 的机器上「30 天前」会被算成「30 天前 +8 小时」，归档一条都删不掉。
+        Timestamp at = Timestamp.from(Instant.now().minus(ago));
         jdbcTemplate.update("INSERT INTO athena_outbox_message(message_id, topic, payload, status, owner, "
                         + "retry_count, next_retry_at, last_error, created_at, updated_at) "
                         + "VALUES (?, ?, ?, ?, NULL, 0, ?, NULL, ?, ?)",
