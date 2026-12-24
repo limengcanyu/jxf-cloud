@@ -77,7 +77,8 @@ Surefire 已开启，`mvn package` 会执行测试；仅跳过测试打包时使
 ./scripts/verify.sh --no-k8s                   # 只跑构建与测试
 ./scripts/verify.sh --preflight-only          # 只看同机有没有别的构建在跑，不进构建
 ./scripts/verify.sh --strict-quiet            # 有别的构建在跑直接退出 1（默认只提示）
-./scripts/verify.sh --selftest                # 只跑脚本内自测（17 条：并发体检 / 抖动识别 / 变慢提示）
+./scripts/verify.sh --rerun-failed             # 从最近一份日志认出 FAILURE 的模块，复跑它们（-pl :a,:b -am）
+./scripts/verify.sh --selftest                # 只跑脚本内自测（24 条：并发体检 / 抖动识别 / 变慢提示 / 失败模块）
 ```
 
 几个约定：

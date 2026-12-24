@@ -83,3 +83,33 @@
 - 不解析 surefire 报告 XML、不按类名拼 `-Dtest`；
 - 不合并多份日志的失败模块、不记忆「上次复跑结果」；
 - 不改退出码语义、不动 `-m` 的写法。
+
+## 10. 开发记录
+
+设计里写的四条自测变成五条，另外踩了三个坑，都记在这。
+
+**① 真实日志把「FAILURE|SKIPPED」这条口径推翻了。** 拿 13:31 那份日志一试，认出了 **18 个**模块：
+`athena-order-service` 一个 FAILURE，后面 17 个全是下游 `SKIPPED`——按设计原样拼 `-pl` 等于又跑一遍全量，
+还不如直接全量。改成「有 FAILURE 就只取 FAILURE；一条 FAILURE 都没有（编译就挂、或中途停）才退化成 SKIPPED」，
+同一份日志变成 1 个模块。自测因此多一条：没有 FAILURE 时的退化行为也得钉住。
+
+**② SKIPPED 那行没有耗时方括号。** 最初用 `(FAILURE|SKIPPED) \[` 一条正则，`SKIPPED` 后面什么都没有，
+所以一个都认不出来（自测第 1 条直接红）。拆成 `FAILURE \[` 与 `SKIPPED` 两个判断。
+
+**③ 全角括号会被 bash 当成变量名的一部分。** 报错信息那行写成 `（$RERUN_LOG）`，bash 把 `）` 也算进标识符，
+报的是 `RERUN_LOG\xef…: unbound variable`，看着像变量没赋值。改成 `${RERUN_LOG}`。这条对全脚本都成立：
+中文标点紧跟在变量后面时必须加花括号。
+
+**④ 函数定义得在自测入口之前。** 一开始把 `rerun_selftest` 塞在 `detect_maven` 前面（文件靠后），
+而 `--selftest` 的入口在它上面，于是 `rerun_selftest: command not found`。挪到入口之前就好了——
+这个脚本是「先定义、后执行」的直线结构，别指望 bash 像函数声明那样提前绑定。
+
+**⑤ 变异换了对象。** 设计说把 `athena[^ ]*` 改成 `athena.*` 验证贪婪匹配，实现用的是 awk 取 `$2` 字段，
+没有贪婪问题。改成删掉「优先 FAILURE」那条判据（`if (nf)` → `if (0)`），第 1、2 条同时红，同样证明
+「只认 FAILURE」这条规则是被测住的。
+
+验收记录：`bash -n` 通过；`--selftest` 退出 0 并报 24 条；13:31 那份真实失败日志解析出
+`athena-order-service` 一个模块；拿全绿日志（14:52 那份）跑 `--rerun-failed` 退出 2 并打印
+「这份日志里没有失败模块（路径）」；真复跑一次：`目标 : -pl :athena-order-service -am clean install`，
+**347 秒 BUILD SUCCESS，order 95 条全绿**，退出 0；因为 `-pl` 是局部跑，`.verify-durations` 没有多行
+（仍是 `1526 …` 与 `1274 … 2`），正好把「只记全量」这条也验了一遍。
