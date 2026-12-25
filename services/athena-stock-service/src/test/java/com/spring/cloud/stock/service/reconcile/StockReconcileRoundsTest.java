@@ -147,6 +147,6 @@ class StockReconcileRoundsTest {
 
     private static StockReconcileReport report(int total) {
         return new StockReconcileReport(ZonedDateTime.now(), 20, List.of(), List.of(), List.of(), List.of(),
-                List.of(), total);
+                List.of(), List.of(), List.of(), List.of(), total);
     }
 }

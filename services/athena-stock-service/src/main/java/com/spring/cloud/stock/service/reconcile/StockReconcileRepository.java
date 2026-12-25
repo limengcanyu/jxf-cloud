@@ -1,18 +1,23 @@
 package com.spring.cloud.stock.service.reconcile;
 
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.AdjustMismatch;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.AdjustWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BalanceMismatch;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanAdjustLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanLedger;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
 /**
- * 对账查询。五条都是整表聚合，一条 SQL 拿全，而不是「先查所有商品再逐个 SUM」的 N+1。
+ * 对账查询。八条都是整表聚合，一条 SQL 拿全，而不是「先查所有商品再逐个 SUM」的 N+1。
  *
- * <p>SQL 与 {@code docs/design/stock-ledger.md} 第 5 节逐条对应，改一处要同步改文档。</p>
+ * <p>SQL 与 {@code docs/design/stock-ledger.md} 第 5 节逐条对应，改一处要同步改文档；
+ * 后三条（调整凭据 ↔ 账本）另见 {@code docs/design/stock-adjust-ledger-recon.md} 第 4 节。</p>
  */
 @Repository
 public class StockReconcileRepository {
@@ -131,6 +136,89 @@ public class StockReconcileRepository {
                 ORDER BY s.commodity_code
                 LIMIT ?""",
                 (rs, rowNum) -> new MissingLedger(rs.getString("commodity_code"), rs.getInt("balance")),
+                limit);
+    }
+
+    /**
+     * 调整凭据有、账本里没有 {@code adjust-<adjustNo>} 那一笔。
+     *
+     * <p>下界取账本自身最早一行的 {@code created_at}，不读归档配置：归档只删旧行、不改时间，
+     * 删完这个下界自然往后走，两处口径不会漂（见 {@code stock-adjust-ledger-recon.md} 第 3 节）。</p>
+     *
+     * <p>账本被清空时 {@code ledger_from} 是 {@code NULL}，{@code a.created_at >= NULL} 求值为
+     * {@code NULL}、一行都不返回——**这是刻意的**，别「贴心」地补上 {@code IS NULL OR}：
+     * 账本一行都没有时报「所有凭据都没账」，只会把真正的问题（账本被清过）埋掉。</p>
+     */
+    public List<AdjustWithoutLedger> findAdjustsWithoutLedger(int limit) {
+        return jdbcTemplate.query("""
+                SELECT a.adjust_no AS adjust_no, a.commodity_code AS commodity_code,
+                       a.delta AS delta, a.created_at AS created_at
+                FROM stock_adjust a
+                JOIN (SELECT MIN(created_at) AS ledger_from FROM stock_ledger) w
+                WHERE a.created_at >= w.ledger_from
+                  AND NOT EXISTS (SELECT 1 FROM stock_ledger l
+                                  WHERE l.kind = 'ADJUST'
+                                    AND l.ref_no = CONCAT('adjust-', a.adjust_no))
+                ORDER BY a.id
+                LIMIT ?""",
+                (rs, rowNum) -> new AdjustWithoutLedger(rs.getString("adjust_no"),
+                        rs.getString("commodity_code"), rs.getInt("delta"),
+                        rs.getObject("created_at", LocalDateTime.class)),
+                limit);
+    }
+
+    /**
+     * 账本有 {@code ADJUST} 行、凭据表里找不到它。
+     *
+     * <p>不设下界：凭据窗口（365d）比账本（180d）长，账本行还在时凭据必然还在。把
+     * {@code adjust-archive.retention} 调到比账本窗口短会让这条开始误报，那是配置错误。</p>
+     *
+     * <p>{@code ref_no} 不带 {@code adjust-} 前缀的 {@code ADJUST} 行也会被报出来——{@code ADJUST}
+     * 只可能来自人工调整，前缀不符意味着那一行来路不明。</p>
+     */
+    public List<OrphanAdjustLedger> findOrphanAdjustLedger(int limit) {
+        return jdbcTemplate.query("""
+                SELECT l.ref_no AS ref_no, l.commodity_code AS commodity_code,
+                       l.id AS id, l.created_at AS created_at
+                FROM stock_ledger l
+                WHERE l.kind = 'ADJUST'
+                  AND NOT EXISTS (SELECT 1 FROM stock_adjust a
+                                  WHERE CONCAT('adjust-', a.adjust_no) = l.ref_no)
+                ORDER BY l.id
+                LIMIT ?""",
+                (rs, rowNum) -> new OrphanAdjustLedger(rs.getString("ref_no"), rs.getString("commodity_code"),
+                        rs.getLong("id"), rs.getObject("created_at", LocalDateTime.class)),
+                limit);
+    }
+
+    /**
+     * 凭据与账本配对上了，但商品 / delta / balance_after 有一项不一样。
+     *
+     * <p>三项全比。不比 {@code balance_before}（账本没这一列）、不比 {@code created_at}
+     * （同一事务写入，毫秒精度与列默认值都可能差一档，比它只是噪音）。</p>
+     */
+    public List<AdjustMismatch> findAdjustMismatches(int limit) {
+        return jdbcTemplate.query("""
+                SELECT a.adjust_no AS adjust_no,
+                       a.commodity_code AS adjust_commodity,
+                       l.commodity_code AS ledger_commodity,
+                       a.delta AS adjust_delta,
+                       l.delta AS ledger_delta,
+                       a.balance_after AS adjust_balance,
+                       l.balance_after AS ledger_balance
+                FROM stock_adjust a
+                JOIN stock_ledger l
+                  ON l.kind = 'ADJUST'
+                 AND l.ref_no = CONCAT('adjust-', a.adjust_no)
+                WHERE a.commodity_code <> l.commodity_code
+                   OR a.delta <> l.delta
+                   OR a.balance_after <> l.balance_after
+                ORDER BY a.id
+                LIMIT ?""",
+                (rs, rowNum) -> new AdjustMismatch(rs.getString("adjust_no"),
+                        rs.getString("adjust_commodity"), rs.getString("ledger_commodity"),
+                        rs.getInt("adjust_delta"), rs.getInt("ledger_delta"),
+                        rs.getInt("adjust_balance"), rs.getInt("ledger_balance")),
                 limit);
     }
 }

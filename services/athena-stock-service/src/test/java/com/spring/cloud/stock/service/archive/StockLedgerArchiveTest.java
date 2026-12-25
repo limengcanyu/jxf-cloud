@@ -371,7 +371,7 @@ class StockLedgerArchiveTest {
     private static StockReconcileReport reportWithBrokenLink(long id) {
         return new StockReconcileReport(ZonedDateTime.now(), 20, List.of(),
                 List.of(new StockReconcileReport.BrokenLink("product-1", id, -10, 95, 105, -20)),
-                List.of(), List.of(), List.of(), 1);
+                List.of(), List.of(), List.of(), List.of(), List.of(), List.of(), 1);
     }
 
     private void ledger(String commodity, String kind, int delta, int balanceAfter, String refNo, int daysAgo) {

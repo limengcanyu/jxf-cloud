@@ -3,6 +3,8 @@ package com.spring.cloud.stock.service.reconcile;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.DisplayName;
@@ -168,6 +170,39 @@ class StockReconcilerTest {
             release.countDown();
             holder.join(Duration.ofSeconds(5).toMillis());
         }
+    }
+
+    @Test
+    @DisplayName("调整三块都算进 total：条数与指标都不只数前五类")
+    void countsAdjustFindingsInTotal() {
+        StockReconcileRepository repository = mock(StockReconcileRepository.class);
+        LocalDateTime at = LocalDateTime.now();
+        when(repository.findAdjustsWithoutLedger(anyInt())).thenReturn(List.of(
+                new StockReconcileReport.AdjustWithoutLedger("A-1", "product-1", 20, at)));
+        when(repository.findOrphanAdjustLedger(anyInt())).thenReturn(List.of(
+                new StockReconcileReport.OrphanAdjustLedger("adjust-A-2", "product-1", 7L, at)));
+        when(repository.findAdjustMismatches(anyInt())).thenReturn(List.of(
+                new StockReconcileReport.AdjustMismatch("A-3", "product-1", "product-2", 20, 25, 120, 125)));
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+
+        StockReconcileReport report = new StockReconciler(repository, registry, 20).reconcileOnce();
+
+        assertEquals(3, report.total(), "少加一块，这张对账表就会报「平」");
+        assertEquals(1, report.adjustsWithoutLedger().size());
+        assertEquals(1, report.orphanAdjustLedger().size());
+        assertEquals(1, report.adjustMismatches().size());
+        assertEquals(3.0, counter(registry, StockReconciler.MISMATCH_METRIC), 1e-9);
+        assertEquals(3.0, gauge(registry, StockReconciler.LAST_MISMATCH_METRIC), 1e-9);
+    }
+
+    private static double counter(SimpleMeterRegistry registry, String name) {
+        var counter = registry.find(name).counter();
+        return counter == null ? 0.0 : counter.count();
+    }
+
+    private static double gauge(SimpleMeterRegistry registry, String name) {
+        var gauge = registry.find(name).gauge();
+        return gauge == null ? -1.0 : gauge.value();
     }
 
     private static double failed(SimpleMeterRegistry registry) {

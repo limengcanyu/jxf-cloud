@@ -2,12 +2,17 @@ package com.spring.cloud.stock.service;
 
 import com.alibaba.fastjson2.JSON;
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.stock.service.dto.StockAdjustRequest;
 import com.spring.cloud.stock.service.dto.StockDeductRequest;
+import com.spring.cloud.stock.service.entity.StockLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.AdjustMismatch;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.AdjustWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BalanceMismatch;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.BrokenLink;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.DeductWithoutLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.MissingLedger;
+import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanAdjustLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport.OrphanLedger;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRepository;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRounds;
@@ -46,6 +51,7 @@ import org.testcontainers.utility.DockerImageName;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -114,6 +120,7 @@ class StockReconcilerIntegrationTest {
     void clean() {
         jdbcTemplate.update("DELETE FROM stock_ledger");
         jdbcTemplate.update("DELETE FROM stock_deduct");
+        jdbcTemplate.update("DELETE FROM stock_adjust");
         jdbcTemplate.update("DELETE FROM stock_tbl");
         rounds.clear();
     }
@@ -134,6 +141,115 @@ class StockReconcilerIntegrationTest {
         assertTrue(report.deductsWithoutLedger().isEmpty());
         assertTrue(report.missingLedger().isEmpty());
         assertEquals(20, report.maxMismatch(), "默认上限 20");
+    }
+
+    @Test
+    @DisplayName("真实调整写入后零误报：凭据与账本都在，三条新检查全 0")
+    void adjustWrittenByServiceReportsNothing() {
+        seed(PRODUCT, 100);
+        openLedger(PRODUCT);
+
+        stockService.adjust(new StockAdjustRequest("A-1", PRODUCT, 120, "盘点差异", "tester"));
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertEquals(0, report.total(), "一次正常调整不该被自己的对账报出来");
+        assertTrue(report.adjustsWithoutLedger().isEmpty());
+        assertTrue(report.orphanAdjustLedger().isEmpty());
+        assertTrue(report.adjustMismatches().isEmpty());
+    }
+
+    @Test
+    @DisplayName("凭据有、账本没有：报出来并带上盘点单号与差额")
+    void findsAdjustWithoutLedger() {
+        seed(PRODUCT, 100);
+        openLedger(PRODUCT);
+        adjustEvidence("A-1", PRODUCT, 120, 20, 100, 120, 0);
+        adjustLedger("A-1", PRODUCT, 20, 120, 0);
+        jdbcTemplate.update("DELETE FROM stock_ledger WHERE kind = 'ADJUST'");
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertEquals(1, report.adjustsWithoutLedger().size());
+        AdjustWithoutLedger missing = report.adjustsWithoutLedger().get(0);
+        assertEquals("A-1", missing.adjustNo());
+        assertEquals(PRODUCT, missing.commodityCode());
+        assertEquals(20, missing.delta());
+        assertNotNull(missing.createdAt(), "要能看出是哪天调的");
+    }
+
+    @Test
+    @DisplayName("账本覆盖不到的凭据不报、覆盖得到的照报：归档造成的缺失不是缺陷")
+    void ignoresAdjustsOlderThanLedgerCoverage() {
+        seed(PRODUCT, 100);
+        openLedger(PRODUCT);
+        // 账本最早一行挪到 190 天前：它代表「账本覆盖从这里开始」
+        jdbcTemplate.update("UPDATE stock_ledger SET created_at = NOW(3) - INTERVAL 190 DAY");
+        // 200 天前的凭据：它的账本行早该被归档删掉，不报
+        adjustEvidence("A-OLD", PRODUCT, 80, -20, 100, 80, 200);
+        // 100 天前的凭据没有账本行：在覆盖范围里，必须报
+        adjustEvidence("A-IN", PRODUCT, 90, -10, 100, 90, 100);
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertEquals(1, report.adjustsWithoutLedger().size(), "只该报覆盖范围内的那一条");
+        assertEquals("A-IN", report.adjustsWithoutLedger().get(0).adjustNo());
+    }
+
+    @Test
+    @DisplayName("账本为空时一条都不报：账本被清过该看别的检查，不是「所有凭据都没账」")
+    void reportsNothingWhenLedgerIsEmpty() {
+        adjustEvidence("A-1", PRODUCT, 120, 20, 100, 120, 0);
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertTrue(report.adjustsWithoutLedger().isEmpty(), "MIN(created_at) 是 NULL 时不该退化成「全都缺」");
+    }
+
+    @Test
+    @DisplayName("账本有 ADJUST 行、凭据找不到：带出 refNo 与账本 id，前缀不符的也报")
+    void findsOrphanAdjustLedger() {
+        adjustLedger("A-9", PRODUCT, 20, 120, 0);
+        jdbcTemplate.update("INSERT INTO stock_ledger(commodity_code, kind, delta, balance_after, ref_no, "
+                + "created_at) VALUES (?, 'ADJUST', 5, 105, 'manual-9', NOW(3))", PRODUCT);
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertEquals(2, report.orphanAdjustLedger().size(), "前缀不符也是来路不明，一起报");
+        OrphanAdjustLedger byPrefix = report.orphanAdjustLedger().stream()
+                .filter(o -> "adjust-A-9".equals(o.refNo())).findFirst().orElseThrow();
+        assertTrue(byPrefix.ledgerId() > 0, "要能直接点进那一行");
+        assertNotNull(byPrefix.createdAt());
+        assertTrue(report.orphanAdjustLedger().stream().anyMatch(o -> "manual-9".equals(o.refNo())));
+    }
+
+    @Test
+    @DisplayName("配对上了但字段不一样：商品、delta、余额三种各报一条，两侧数字都带出来")
+    void findsAdjustMismatches() {
+        seed("product-9", 120);
+        openLedger("product-9");
+        // 商品不一致：账本记到了另一个商品上
+        adjustEvidence("A-1", "product-9", 120, 20, 100, 120, 0);
+        adjustLedger("A-1", "product-8", 20, 120, 0);
+        // delta 不一致：账本这边多 5
+        adjustEvidence("A-2", "product-9", 120, 20, 100, 120, 0);
+        adjustLedger("A-2", "product-9", 25, 120, 0);
+        // 余额不一致：账本这边多 10
+        adjustEvidence("A-3", "product-9", 120, 20, 100, 120, 0);
+        adjustLedger("A-3", "product-9", 20, 130, 0);
+
+        StockReconcileReport report = reconciler.reconcileOnce();
+
+        assertEquals(3, report.adjustMismatches().size());
+        AdjustMismatch commodity = adjustMismatch(report, "A-1");
+        assertEquals("product-9", commodity.adjustCommodity());
+        assertEquals("product-8", commodity.ledgerCommodity());
+        AdjustMismatch delta = adjustMismatch(report, "A-2");
+        assertEquals(20, delta.adjustDelta());
+        assertEquals(25, delta.ledgerDelta());
+        AdjustMismatch balance = adjustMismatch(report, "A-3");
+        assertEquals(120, balance.adjustBalance());
+        assertEquals(130, balance.ledgerBalance());
     }
 
     @Test
@@ -336,7 +452,7 @@ class StockReconcilerIntegrationTest {
         stockService.deduct(new StockDeductRequest("R-8", PRODUCT, 30));
         jdbcTemplate.update("UPDATE stock_tbl SET count = 95 WHERE commodity_code = ?", PRODUCT);
         rounds.record(new StockReconcileReport(ZonedDateTime.now(), 20, List.of(), List.of(), List.of(),
-                List.of(), List.of(), 0), 836);
+                List.of(), List.of(), List.of(), List.of(), List.of(), 0), 836);
 
         HttpRequest request = HttpRequest.newBuilder(
                 URI.create("http://localhost:" + port + "/stock/reconciler")).GET().build();
@@ -383,6 +499,34 @@ class StockReconcilerIntegrationTest {
         jdbcTemplate.update("INSERT INTO stock_ledger(commodity_code, kind, delta, balance_after, ref_no, "
                         + "created_at) VALUES (?, ?, ?, ?, ?, NOW(3))", commodityCode, delta < 0 ? "OUT" : "IN",
                 delta, balanceAfter, refNo);
+    }
+
+    /**
+     * 直接写一条调整凭据。服务层不提供删/改，造残缺状态只能直连库。
+     */
+    private void adjustEvidence(String adjustNo, String commodityCode, int targetCount, int delta,
+                                int balanceBefore, int balanceAfter, int daysAgo) {
+        jdbcTemplate.update("INSERT INTO stock_adjust(adjust_no, commodity_code, target_count, delta, "
+                        + "balance_before, balance_after, reason, operator, created_at) "
+                        + "VALUES (?, ?, ?, ?, ?, ?, '盘点差异', 'tester', NOW(3) - INTERVAL ? DAY)",
+                adjustNo, commodityCode, targetCount, delta, balanceBefore, balanceAfter, daysAgo);
+    }
+
+    /**
+     * 直接写一笔调整账，{@code ref_no} 按生产口径拼 {@code adjust-<adjustNo>}。
+     */
+    private void adjustLedger(String adjustNo, String commodityCode, int delta, int balanceAfter,
+                              int daysAgo) {
+        jdbcTemplate.update("INSERT INTO stock_ledger(commodity_code, kind, delta, balance_after, ref_no, "
+                        + "created_at) VALUES (?, 'ADJUST', ?, ?, ?, NOW(3) - INTERVAL ? DAY)",
+                commodityCode, delta, balanceAfter, StockLedger.ADJUST_PREFIX + adjustNo, daysAgo);
+    }
+
+    private static AdjustMismatch adjustMismatch(StockReconcileReport report, String adjustNo) {
+        return report.adjustMismatches().stream()
+                .filter(mismatch -> adjustNo.equals(mismatch.adjustNo()))
+                .findFirst()
+                .orElseThrow();
     }
 
     private void seed(String commodityCode, int count) {
