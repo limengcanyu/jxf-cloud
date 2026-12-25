@@ -26,6 +26,12 @@ jobs:
           java-version: '25'
           cache: maven
 
+      # 有测试的模块必须进默认 reactor。只靠 -P 才跑得到的用例，本地 `mvn verify` 看不到，
+      # 于是改坏了也不报——本地绿、CI 红。第 50 件之前的 redis 4 条与 sentinel 10 条就是这条缝。
+      # 这一步只读 pom，不编译，几毫秒。
+      - name: Check reactor coverage
+        run: python3 scripts/check_reactor_coverage.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test

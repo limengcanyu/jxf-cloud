@@ -773,6 +773,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_release_reads.py" --root "$ROOT_DIR" --selftest || return 1
+  # 默认 reactor 覆盖：有 src/test/java 的模块必须进默认 modules，否则本地 `mvn verify` 跑不到它的用例。
+  # 第 50 件之前 redis 4 条与 sentinel 10 条只在 CI 带 -Pextensions 时才跑，本地少这 14 条——本地绿、CI 红。
+  # 那条不变量只靠「有人记得」是守不住的，所以在这里守。
+  if ! python3 "$ROOT_DIR/scripts/check_reactor_coverage.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_reactor_coverage.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_alertmanager() {
