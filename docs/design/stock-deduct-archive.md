@@ -24,9 +24,13 @@
 
 ## 3. 实现
 
-- `StockDeductArchiver`：`archiveOnce(Instant cutoff)` 循环执行
+- `StockDeductArchiver`：`archiveOnce(LocalDateTime cutoff)` 循环执行
   `DELETE FROM stock_deduct WHERE created_at < ? LIMIT ?`，删不满一批就提前结束（窗口外已清完），返回总删除数。
-- `StockDeductArchiveScheduler`：`SmartLifecycle` + 单线程 `scheduleWithFixedDelay`，与积分过期、对账任务同一套写法——不依赖 `@EnableScheduling`，单轮异常只记日志，不让一次数据库抖动把任务打死。
+
+  cutoff 的类型是 `LocalDateTime` 而不是 `Instant`：库里的 `created_at` 是无时区的 `DATETIME`，
+  存的是业务时区（`Asia/Shanghai`）墙钟。传 `Instant` 交给 Connector/J 折算，会按 **JVM 默认时区**
+  再算一次，同一份代码在 UTC 的 CI 上窗口比本机宽 8 小时（见[库存时间口径](stock-time-zone.md)）。
+- `StockDeductArchiveScheduler`：`SmartLifecycle` + 单线程 `scheduleWithFixedDelay`，与积分过期、对账任务同一套写法——不依赖 `@EnableScheduling`，单轮异常只记日志，不让一次数据库抖动把任务打死。cutoff 由 `StockTimes.now().minus(retention)` 算出。
 - 归档本身就是**按时间的幂等操作**：重复跑同一个 cutoff 只会影响更少的行，不需要额外状态表。
 - 表名只允许 `[A-Za-z0-9_]+`，拼接 SQL 前校验——和 `JdbcMessageDeduplicator` 的写法保持一致。
 

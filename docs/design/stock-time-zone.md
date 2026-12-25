@@ -138,3 +138,27 @@ E3 是最值得做的一条：它证明「类型即口径」不是洁癖——�
 2. UTC 时区：同一条命令 `-DargLine=-Duser.timezone=UTC` 全绿，且与第 1 条逐条一致；
 3. 全仓 `mvn -o verify` 全绿；`spotless:check`、`python3 scripts/check_doc_numbers.py --root .` 通过；
 4. CI（本身就是 UTC）绿——它是第三条独立证据，不是重复。
+
+## 10. 实测结果（2026-12-25）
+
+### 10.1 两种时区逐条一致
+
+| 时区 | `athena-stock-service` | 说明 |
+| --- | --- | --- |
+| Asia/Shanghai | 163 条，`Failures: 0, Errors: 0` | 159 + `StockTimesTest` 3 + 毫秒边界 1 |
+| UTC（`-DargLine=-Duser.timezone=UTC`） | 163 条，`Failures: 0, Errors: 0` | 与上海**逐条相同** |
+
+不只是总数相同：两个日志按「测试类 + 条数」逐行 `diff`，21 个类的条数完全一致（`diff` 无输出）。改动前同样的命令在 UTC 下也是 38 条全绿，所以这条对比的价值不在「绿」，在「两边长得一模一样」。
+
+### 10.2 三条反向变异全部被杀
+
+| 变异 | 改法 | 实际结果 |
+| --- | --- | --- |
+| E1 | `StockTimes.toLocal` 的 `ZONE` → `ZoneOffset.UTC` | 上海下红 2 条：`toLocalPinsShanghai`（`expected: <2026-12-25T10:42> but was: <2026-12-25T02:42>`）、`nowFollowsBusinessZone`（`实际差 PT8H0.013434S`——`now()` 与 `toLocal()` 用了两个时区，这条用例顺手把它抓了出来） |
+| E2 | `StockTimes.now()` → `LocalDateTime.now()` | **UTC 下红 1 条**（`PT7H59M59.977366S`），同一改动在**上海下 3 条全绿**——正好证明「这类缺陷只能靠时区回归抓」 |
+| E3 | `StockLedgerArchiver` 把参数重新包成 `Timestamp.from(cutoff.atZone(ZONE).toInstant())` | UTC 下毫秒边界用例红：`只有真的早于 cutoff 的两行该删 ==> expected: <2> but was: <0>`（cutoff 字面量被折早 8 小时，一行都没删） |
+
+E2 的对照组是这次最值得留的证据：它说明「本地跑绿」在这个问题上没有证明力，测试计划里那条 UTC 回归不是走形式。
+
+E3 也照预期打中了：`atZone(上海).toInstant()` 看起来完全正确——它确实把 `LocalDateTime` 正确地转成了瞬时——但 `Timestamp` 一进 JDBC 就又被按 JVM 时区折了第二次。**只在参数类型上留一个 `Instant`/`Timestamp` 的口子，就一定会有人这样写。**
+
