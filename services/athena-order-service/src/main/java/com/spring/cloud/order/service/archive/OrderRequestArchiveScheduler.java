@@ -1,10 +1,10 @@
 package com.spring.cloud.order.service.archive;
 
+import com.spring.cloud.order.OrderTimes;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.context.SmartLifecycle;
 
 import java.time.Duration;
-import java.time.Instant;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
@@ -114,7 +114,7 @@ public class OrderRequestArchiveScheduler implements SmartLifecycle {
         }
         long start = System.nanoTime();
         try {
-            int deleted = archiver.archiveOnce(Instant.now().minus(retention));
+            int deleted = archiver.archiveOnce(OrderTimes.now().minus(retention));
             lastDeleted.set(deleted);
             return RunResult.of(true, deleted, elapsedMillis(start));
         } catch (Exception e) {

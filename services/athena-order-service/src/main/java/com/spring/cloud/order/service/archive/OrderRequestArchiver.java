@@ -3,8 +3,7 @@ package com.spring.cloud.order.service.archive;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.sql.Timestamp;
-import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.regex.Pattern;
 
 /**
@@ -65,13 +64,20 @@ public class OrderRequestArchiver {
      * 删掉 {@code order_id IS NOT NULL AND created_at < cutoff} 的行，返回本次删除总数。
      *
      * <p>删不满一批说明窗口外已经清完，提前结束，不必跑满 {@code maxBatches} 轮。</p>
+     *
+     * <p><b>参数是 {@link LocalDateTime} 而不是 {@code Instant}：类型即口径。</b>
+     * {@code order_request.created_at} 由 {@code OrderServiceImpl} 用
+     * {@code OrderTimes.now()} 写北京墙钟；这里若收 {@code Instant} 再 {@code Timestamp.from}
+     * 绑参，Connector/J 会按 JVM 时区把 cutoff 再折一次，UTC 部署下比行数据早 8 小时、
+     * 窗口外的行多留 8 小时（{@code docs/design/time-zone-audit.md} 的 D1）。
+     * 改成 {@code LocalDateTime} 之后，调用方拿不到也不需要 {@code Instant}，
+     * 而 {@code java.sql.Timestamp} 这个类型在这个方法签名里根本进不来。</p>
      */
-    public int archiveOnce(Instant cutoff) {
+    public int archiveOnce(LocalDateTime cutoff) {
         int total = 0;
         for (int round = 0; round < maxBatches; round++) {
             int deleted = jdbcTemplate.update("DELETE FROM " + table
-                            + " WHERE order_id IS NOT NULL AND created_at < ? LIMIT " + batchSize,
-                    Timestamp.from(cutoff));
+                            + " WHERE order_id IS NOT NULL AND created_at < ? LIMIT " + batchSize, cutoff);
             total += deleted;
             if (deleted < batchSize) {
                 break;

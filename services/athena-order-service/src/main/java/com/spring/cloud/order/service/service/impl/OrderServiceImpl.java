@@ -5,6 +5,7 @@ import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.baomidou.mybatisplus.spring.service.impl.ServiceImpl;
 import com.spring.cloud.common.dto.Result;
 import com.spring.cloud.common.exception.ApiException;
+import com.spring.cloud.order.OrderTimes;
 import com.spring.cloud.order.service.dto.PlaceOrderRequest;
 import com.spring.cloud.order.service.dto.PlaceOrderView;
 import com.spring.cloud.order.service.entity.Order;
@@ -26,8 +27,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.Objects;
 
 /**
@@ -50,8 +49,6 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
      * 单价，元。金额 = 单价 × 数量。
      */
     private static final BigDecimal UNIT_PRICE = new BigDecimal(5);
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     /**
      * 这笔单走库存扣减。
@@ -148,7 +145,7 @@ public class OrderServiceImpl extends ServiceImpl<OrderMapper, Order> implements
         try {
             orderRequestMapper.insert(new OrderRequest()
                     .setRequestNo(requestNo)
-                    .setCreatedAt(LocalDateTime.now(ZONE)));
+                    .setCreatedAt(OrderTimes.now()));
             return true;
         } catch (DuplicateKeyException e) {
             return false;

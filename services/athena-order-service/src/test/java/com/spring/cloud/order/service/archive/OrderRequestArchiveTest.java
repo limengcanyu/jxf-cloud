@@ -1,5 +1,6 @@
 package com.spring.cloud.order.service.archive;
 
+import com.spring.cloud.order.OrderTimes;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -17,9 +18,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -42,8 +41,6 @@ class OrderRequestArchiveTest {
             .withDatabaseName("seata_order")
             .withUsername("test")
             .withPassword("test");
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     static {
         MYSQL.start();
@@ -75,7 +72,7 @@ class OrderRequestArchiveTest {
         insert("recent", 10, 1);
         insert("boundary", 0, 1);
 
-        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        LocalDateTime cutoff = OrderTimes.now().minus(Duration.ofDays(30));
         assertEquals(1, archiver(100, 10).archiveOnce(cutoff));
 
         assertEquals(2, count());
@@ -85,12 +82,30 @@ class OrderRequestArchiveTest {
     }
 
     @Test
+    @DisplayName("截止时刻按秒精确，且不随 JVM 时区变：正好落在 cutoff 的那一秒必须留住")
+    void cutoffIsExactToTheSecondRegardlessOfJvmZone() {
+        // order_request.created_at 是 DATETIME（0 位小数），精度只到秒，所以边界按秒造；
+        // cutoff 钉死在整秒上，不取 now——否则换到 UTC 时候选行跟着一起偏，用例永远绿
+        LocalDateTime cutoff = LocalDateTime.of(2026, 6, 1, 0, 0, 0);
+        insertAt("before", cutoff.minusSeconds(1), 1001);
+        insertAt("boundary", cutoff, 1002);
+        insertAt("after", cutoff.plusSeconds(1), 1003);
+
+        int deleted = archiver(100, 10).archiveOnce(cutoff);
+
+        assertEquals(1, deleted, "只有早一秒那条该删");
+        assertEquals(2, count(), "正好落在 cutoff 上的也留：条件是严格小于");
+        assertEquals(1, countOf("boundary"));
+        assertEquals(1, countOf("after"));
+    }
+
+    @Test
     @DisplayName("order_id 为空的老行不删：占了号却没下成单，属于要人工看的数据")
     void keepsUnfilledRows() {
         insert("stuck", 40, null);
         insert("done", 40, 7);
 
-        assertEquals(1, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(30))));
+        assertEquals(1, archiver(100, 10).archiveOnce(OrderTimes.now().minus(Duration.ofDays(30))));
 
         assertEquals(1, countOf("stuck"), "order_id 为空说明受理没走完，归档不能替它做决定");
         assertEquals(0, countOf("done"));
@@ -104,7 +119,7 @@ class OrderRequestArchiveTest {
         }
 
         OrderRequestArchiver archiver = archiver(2, 3);
-        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        LocalDateTime cutoff = OrderTimes.now().minus(Duration.ofDays(30));
 
         assertEquals(6, archiver.archiveOnce(cutoff), "maxBatches=3、batch=2，单轮上限就是 6");
         assertEquals(1, count());
@@ -118,7 +133,7 @@ class OrderRequestArchiveTest {
         insert("recent-1", 5, 1);
         insert("recent-2", 20, 2);
 
-        assertEquals(0, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(30))));
+        assertEquals(0, archiver(100, 10).archiveOnce(OrderTimes.now().minus(Duration.ofDays(30))));
         assertEquals(2, count());
     }
 
@@ -130,7 +145,7 @@ class OrderRequestArchiveTest {
         }
 
         OrderRequestArchiver archiver = archiver(100, 10);
-        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        LocalDateTime cutoff = OrderTimes.now().minus(Duration.ofDays(30));
         archiver.archiveOnce(cutoff);
         archiver.archiveOnce(cutoff);
 
@@ -146,7 +161,7 @@ class OrderRequestArchiveTest {
         insert("recent-1", 5, 4);
         insert("recent-2", 6, 5);
 
-        archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(30)));
+        archiver(100, 10).archiveOnce(OrderTimes.now().minus(Duration.ofDays(30)));
 
         assertEquals(2L, metrics.rows(), "行数只增不减通常说明调用方每次都用新号");
     }
@@ -307,8 +322,12 @@ class OrderRequestArchiveTest {
     }
 
     private void insert(String requestNo, int daysAgo, Integer orderId) {
+        insertAt(requestNo, OrderTimes.now().minusDays(daysAgo), orderId);
+    }
+
+    private void insertAt(String requestNo, LocalDateTime createdAt, Integer orderId) {
         jdbcTemplate.update("INSERT INTO order_request(request_no, order_id, created_at) VALUES (?, ?, ?)",
-                requestNo, orderId, LocalDateTime.now(ZONE).minusDays(daysAgo));
+                requestNo, orderId, createdAt);
     }
 
     private int count() {
