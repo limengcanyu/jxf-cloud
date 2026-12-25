@@ -35,7 +35,7 @@
 
 ```
 每 interval：
-  cutoff = now - retention
+  cutoff = OrderTimes.now() - retention        # LocalDateTime，北京墙钟
   for round in 1..maxBatches:
       n = DELETE FROM order_request WHERE order_id IS NOT NULL AND created_at < cutoff LIMIT batchSize
       total += n
@@ -43,6 +43,10 @@
   metrics.deleted += total
   metrics.rows = COUNT(*)              # 每轮采样一次
 ```
+
+`cutoff` 是 `LocalDateTime` 而不是 `Instant`：`created_at` 由 `OrderServiceImpl` 用 `OrderTimes.now()` 写北京墙钟，两边必须同源。以前 `archiveOnce` 收 `Instant` 再 `Timestamp.from` 绑参，Connector/J 会按 JVM 时区把 cutoff 再折一次——UTC 部署下 cutoff 比行数据早 8 小时，30 天窗口实际变成 30 天 8 小时（窗口外的行多留 8 小时）。类型收成 `LocalDateTime` 之后这条路径上根本拿不到 `Instant`，详见[其余服务的时间口径排查](time-zone-audit.md) 的 D1。
+
+顺带记一个精度事实：`order_request.created_at` 是 `DATETIME`（**0 位小数**），精度只到秒，不像 `stock_ledger` / `alert_event` 的 `DATETIME(3)`。所以归档的边界用例按秒造（`cutoff-1s` / 正好 `cutoff` / `cutoff+1s`），不按毫秒。
 
 删不满一批就提前结束：说明窗口外已经清空，继续跑只是空转 19 次 `DELETE`。
 

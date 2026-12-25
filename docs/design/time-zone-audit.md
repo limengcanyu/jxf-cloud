@@ -112,3 +112,22 @@ D2/D3（丢数据）先做，D1 随后。两者都在各自服务内闭环，不
 - 这两条用例在**改动前也是绿的**（改动前的用例只造 `now()` 附近的行，cutoff 一起偏）。所以「改完两边都绿」不构成任何证明，必须靠变异把旧写法装回去、看 UTC 那一条会不会红。
 - `AlertEventRetentionService` 的 `preview` 与 `purgeOnce` 共用同一个边界口径，但 `preview` 只数不删、断言落在 `purgeOnce` 上。变异 B 试过只改 `purgeOnce`：能抓到。反过来说，如果只改 `preview` 而漏掉 `purgeOnce`，这批用例抓不到——所以两处必须一起改，且不靠用例保证，靠「同一个 `boundary` 只算一次」的写法。
 
+## 12. D1 的实测（2026-12-25）
+
+改法与库存侧同型：新增 `OrderTimes`（`ZONE` / `now()` / `toLocal()`，与 `SpringCloudOrderServiceApplication` 同级），`OrderRequestArchiver.archiveOnce` 的参数从 `Instant` 收成 `LocalDateTime`、参数直接绑进 `?`（不再 `Timestamp.from`），`OrderRequestArchiveScheduler` 改 `OrderTimes.now().minus(retention)`，`OrderServiceImpl` 那份私有 `ZONE` 常量删掉、写入口径改用 `OrderTimes.now()`，测试里的 `ZONE` 与调用点一起跟随。
+
+新增 4 条：`OrderTimesTest` 3 条（与 `StockTimesTest` 同构），`OrderRequestArchiveTest` 补 1 条 `cutoffIsExactToTheSecondRegardlessOfJvmZone`。
+
+**这条用例按秒造，不按毫秒**：`order_request.created_at` 是 `DATETIME`（0 位小数），精度只到秒；`stock_ledger` / `alert_event` 是 `DATETIME(3)`，才有毫秒可比。cutoff 钉死在 `2026-06-01T00:00:00`（不取 `now`），造 `cutoff-1s` / 正好 `cutoff` / `cutoff+1s` 三行。
+
+有效性实测（变异只红在 UTC，方向是「少删」）：
+
+| 变异 | 上海 | UTC |
+| --- | --- | --- |
+| C：绑参改回 `Timestamp.from(cutoff.atZone(北京).toInstant())`（看起来完全正确的转换） | 14 条全绿 | 红 1 条：`只有早一秒那条该删 ==> expected: <1> but was: <0>` |
+
+`<0>` 与 alert 那边的 `<3>` 正好相反：order 是 cutoff 被折早 8 小时、一行都删不掉（窗口外的行多留），alert 是 cutoff 被折晚 8 小时、三行全删（丢数据）。同一份「折错时区」的代码，落在哪个体系里，症状是相反的。
+
+全模块回归：**上海 115 条、UTC 115 条**（原 111 + 4），16 个类逐行 diff 无差异。
+
+
