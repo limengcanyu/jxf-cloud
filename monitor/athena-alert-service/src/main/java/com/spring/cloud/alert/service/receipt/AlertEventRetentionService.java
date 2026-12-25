@@ -3,16 +3,23 @@ package com.spring.cloud.alert.service.receipt;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 
+import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
 
 /**
  * 告警事件留存：删掉「已恢复且早于窗口」的 {@code alert_event}，再清掉随之变成孤儿的 {@code alert_ack}。
  *
  * <p><b>{@code FIRING} 一行都不删</b>：它不是历史，是「现在还在响」的事实，
  * {@code /alert/pending}、没人确认的告警、恢复通知的去重判断都靠它。</p>
+ *
+ * <p><b>边界必须用 {@link Timestamp#from(Instant)}，不能折成北京墙钟</b>：
+ * {@code alert_event.received_at}、{@code alert_ack.ack_at} 都由 {@code AlertReceiptRepository}
+ * 用 {@code Timestamp.from(instant)} 写入、{@code getTimestamp(...).toInstant()} 读回，
+ * 整张表是「瞬时折进字面量」的口径。以前这里折成
+ * {@code LocalDateTime.ofInstant(cutoff, ZONE)} 再比，JVM 时区一旦是 UTC，
+ * 存进去的是 UTC 墙钟、比的是北京墙钟，cutoff 晚 8 小时 → <b>多删 8 小时的事件与确认</b>。
+ * 详见 {@code docs/design/time-zone-audit.md} 的 D3。</p>
  */
 @Slf4j
 public class AlertEventRetentionService {
@@ -25,8 +32,6 @@ public class AlertEventRetentionService {
      * 窗口下限：告警事件是复盘与追责的依据，比一个月还短的窗口基本可以断定是配错。
      */
     static final int MIN_DAYS = 30;
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final JdbcTemplate jdbcTemplate;
 
@@ -61,7 +66,7 @@ public class AlertEventRetentionService {
      */
     public Snapshot preview(Instant now) {
         Instant cutoff = now.minus(Duration.ofDays(days));
-        LocalDateTime boundary = LocalDateTime.ofInstant(cutoff, ZONE);
+        Timestamp boundary = Timestamp.from(cutoff);
         return new Snapshot(days, cutoff,
                 count("SELECT COUNT(*) FROM " + EVENT_TABLE
                         + " WHERE status = 'RESOLVED' AND received_at < ?", boundary),
@@ -75,7 +80,7 @@ public class AlertEventRetentionService {
      * 删一轮：先删事件（分批），再删孤儿确认（一条 DELETE，每 fingerprint 一行、量小）。
      */
     public PurgeResult purgeOnce(Instant cutoff) {
-        LocalDateTime boundary = LocalDateTime.ofInstant(cutoff, ZONE);
+        Timestamp boundary = Timestamp.from(cutoff);
         int deletedEvents = 0;
         int batches = 0;
         for (int round = 0; round < maxBatches; round++) {
@@ -101,7 +106,7 @@ public class AlertEventRetentionService {
         return new PurgeResult(deletedEvents, deletedAcks, cutoff, batches);
     }
 
-    private long count(String sql, LocalDateTime boundary) {
+    private long count(String sql, Timestamp boundary) {
         Long value = boundary == null
                 ? jdbcTemplate.queryForObject(sql, Long.class)
                 : jdbcTemplate.queryForObject(sql, Long.class, boundary);

@@ -21,6 +21,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
@@ -137,6 +139,29 @@ class AlertEventRetentionIntegrationTest {
                 "SELECT COUNT(*) FROM alert_ack WHERE fingerprint = 'fp-o3'", Integer.class));
         assertEquals(0, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM alert_ack WHERE fingerprint = 'fp-o1'", Integer.class));
+    }
+
+    @Test
+    @DisplayName("留存边界精确到毫秒，且不随 JVM 时区变：事件与孤儿确认共用一个边界")
+    void cutoffIsExactToMillisRegardlessOfJvmZone() {
+        // cutoff 钉死，不取 now：换到 UTC 时 cutoff 若跟着偏，这条用例就失去意义
+        Instant cutoff = LocalDateTime.of(2026, 6, 1, 0, 0, 0, 500_000_000)
+                .atZone(ZoneId.of("Asia/Shanghai")).toInstant();
+        event("fp-t1", "RESOLVED", cutoff.minusMillis(1));
+        event("fp-t2", "RESOLVED", cutoff);
+        event("fp-t3", "RESOLVED", cutoff.plusMillis(1));
+        ack("fp-t4", cutoff.minusMillis(1));
+        ack("fp-t5", cutoff);
+
+        AlertEventRetentionService.PurgeResult result = service.purgeOnce(cutoff);
+
+        assertEquals(1, result.deletedEvents(), "只有早 1 毫秒那条该删");
+        assertEquals(1, result.deletedAcks(), "孤儿确认同理，落在 cutoff 上的留");
+        assertEquals(2, events(), "正好落在 cutoff 上的也留：条件是严格小于");
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM alert_event WHERE fingerprint = 'fp-t2'", Integer.class));
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM alert_ack WHERE fingerprint = 'fp-t5'", Integer.class));
     }
 
     @Test

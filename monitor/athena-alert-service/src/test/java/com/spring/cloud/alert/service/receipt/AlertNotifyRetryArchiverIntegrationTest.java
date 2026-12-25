@@ -21,6 +21,8 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.Arrays;
 import java.util.stream.Collectors;
 
@@ -111,6 +113,24 @@ class AlertNotifyRetryArchiverIntegrationTest {
         assertEquals(1, jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM alert_notify_retry WHERE fingerprint = 'fp-a5' AND status = 'PENDING'",
                 Integer.class), "PENDING 用了「现在」当截止也不许删");
+    }
+
+    @Test
+    @DisplayName("截止时刻精确到毫秒，且不随 JVM 时区变：边界那一毫秒必须留住")
+    void cutoffIsExactToMillisRegardlessOfJvmZone() {
+        // cutoff 钉死在一个具体时刻，不取 now——否则换到 UTC 时 cutoff 跟着一起偏，用例就永远绿
+        Instant cutoff = LocalDateTime.of(2026, 6, 1, 0, 0, 0, 500_000_000)
+                .atZone(ZoneId.of("Asia/Shanghai")).toInstant();
+        insert("fp-m1", "DEAD", cutoff.minusMillis(1));
+        insert("fp-m2", "DEAD", cutoff);
+        insert("fp-m3", "DEAD", cutoff.plusMillis(1));
+
+        int deleted = archiver.purgeOnce(cutoff);
+
+        assertEquals(1, deleted, "只有早 1 毫秒那条该删");
+        assertEquals(2, rows(), "正好落在 cutoff 上的也留：条件是严格小于");
+        assertEquals(0, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM alert_notify_retry WHERE fingerprint = 'fp-m1'", Integer.class));
     }
 
     @Test
