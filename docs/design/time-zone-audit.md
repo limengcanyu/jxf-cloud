@@ -89,3 +89,26 @@ D1 是「W 表里混进 I」，D2/D3 是「I 表里混进 W」。所以：
 ## 10. 落地顺序
 
 D2/D3（丢数据）先做，D1 随后。两者都在各自服务内闭环，不共享代码：order 抽 `OrderTimes`，alert 删掉多余的 `ZONE` 折算式，都不做跨服务的公共时间工具类——两个体系并存是既成事实，硬抽一个公共类反而要求所有服务用同一种口径，那是另一件（更大、且没有收益的）事。
+
+## 11. D2 / D3 的实测（2026-12-25）
+
+改法：`AlertNotifyRetryArchiver.purgeOnce` 与 `AlertEventRetentionService.preview / purgeOnce` 里的 `LocalDateTime boundary = LocalDateTime.ofInstant(cutoff, ZONE)` 换成 `Timestamp boundary = Timestamp.from(cutoff)`，两个类的 `ZONE` 常量连同 `LocalDateTime` / `ZoneId` 的 import 一起删掉；`count(String, LocalDateTime)` 的签名跟着改成 `Timestamp`。`AlertEventRetentionController` 里那个 `ZONE` 是**展示**用的（把 cutoff 折成北京墙钟给人看），不是 SQL 参数，保留。
+
+新增两条用例，写法与第 47 件的 `cutoffIsExactToMillisRegardlessOfJvmZone` 一致：cutoff 钉死在 `2026-06-01T00:00:00.500+08:00`（**不取 `now`**，否则换到 UTC 时 cutoff 跟着偏、用例永远绿），造 `cutoff-1ms` / 正好 `cutoff` / `cutoff+1ms` 三行，断言只有第一行被删——`<` 是严格小于，落在边界上的必须留。
+
+有效性实测（两条变异，均只红一条、且只红在 UTC）：
+
+| 变异 | 上海 | UTC |
+| --- | --- | --- |
+| A：`purgeOnce` 的 boundary 折回 `LocalDateTime.ofInstant(cutoff, 北京)` | 7 条全绿 | 红 1 条：`只有早 1 毫秒那条该删 ==> expected: <1> but was: <3>` |
+| B：`purgeOnce` 的 boundary 折回墙钟（`preview` 保持 `Timestamp`） | 8 条全绿 | 红 1 条：同上 `expected: <1> but was: <3>` |
+
+`<3>` 就是「多删 8 小时」的直接读数：UTC 下 cutoff 折成北京墙钟后比存进去的 UTC 墙钟晚 8 小时，三行全部落进窗口内。
+
+全模块回归：**上海 271 条、UTC 271 条**（原 269 + 新增 2），按「测试类 + 条数」逐行 diff **19 个类无差异**。
+
+两条坑：
+
+- 这两条用例在**改动前也是绿的**（改动前的用例只造 `now()` 附近的行，cutoff 一起偏）。所以「改完两边都绿」不构成任何证明，必须靠变异把旧写法装回去、看 UTC 那一条会不会红。
+- `AlertEventRetentionService` 的 `preview` 与 `purgeOnce` 共用同一个边界口径，但 `preview` 只数不删、断言落在 `purgeOnce` 上。变异 B 试过只改 `purgeOnce`：能抓到。反过来说，如果只改 `preview` 而漏掉 `purgeOnce`，这批用例抓不到——所以两处必须一起改，且不靠用例保证，靠「同一个 `boundary` 只算一次」的写法。
+
