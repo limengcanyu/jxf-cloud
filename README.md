@@ -35,10 +35,11 @@ components/                  组件模块：一个中间件一个 jar，引入�
   athena-component-circuitbreaker 熔断降级（resilience4j）：默认策略 + 统一 Result 降级
   athena-component-reliable-message 可靠消息：本地消息表 + 定时投递 + 消费去重，不绑定具体 MQ
   athena-component-reliable-message-kafka 可靠消息 × Kafka 桥接：发送阻塞等 ack，消费按消息头去重
-extensions/                  按需组件：目前没有服务依赖，默认不构建
-  athena-component-redis / -kafka / -rabbitmq / -rocketmq
-  athena-component-mongodb / -elasticsearch
-  athena-component-circuitbreaker-sentinel 熔断降级（Sentinel）：静态规则注册，与上者互斥
+extensions/                  按需组件：没有服务依赖；带测试的两个已进默认构建
+  athena-component-redis     缓存封装（默认构建，有测试）
+  athena-component-circuitbreaker-sentinel 熔断降级（Sentinel）：静态规则注册，与上者互斥（默认构建，有测试）
+  athena-component-kafka / -rabbitmq / -rocketmq  仅编译，需 -Pextensions
+  athena-component-mongodb / -elasticsearch       仅编译，需 -Pextensions
 platform/                    平台组件：对外只暴露一个入口
   athena-gateway             网关：路由 + 鉴权 + 用户/IP 维度限流
   athena-eureka-server       注册中心
@@ -112,8 +113,9 @@ spring:
 
 构建 profile：
 
-- 默认构建只包含公共、组件、平台、服务、监控五层，共 19 个模块（含聚合 pom 与 BOM）。
-- `-Pexamples` 带上示例工程，`-Pextensions` 带上 `extensions/` 里的按需组件；CI 用 `-Pexamples,extensions`，避免这些模块长期不编译而腐化。
+- 默认构建包含公共、组件、平台、服务、监控五层，共 26 个模块（含聚合 pom 与 BOM），跑 1000 条用例。
+- `extensions/` 里**带测试**的两个组件（redis、circuitbreaker-sentinel，共 14 条）已并入默认构建——它们原本只在 CI 带 profile 时才跑，本地 `mvn verify` 少这 14 条，容易假绿（见 [设计文档](docs/design/build-reactor-coverage.md)）。
+- `-Pexamples` 带上示例工程，`-Pextensions` 带上 `extensions/` 里剩下的 5 个纯编译组件；CI 用 `-Pexamples,extensions`，避免这些模块长期不编译而腐化。
 
 ## 运行前置条件
 
