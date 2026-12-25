@@ -116,6 +116,7 @@ spring:
 - 默认构建包含公共、组件、平台、服务、监控五层，共 26 个模块（含聚合 pom 与 BOM），跑 1000 条用例。
 - `extensions/` 里**带测试**的两个组件（redis、circuitbreaker-sentinel，共 14 条）已并入默认构建——它们原本只在 CI 带 profile 时才跑，本地 `mvn verify` 少这 14 条，容易假绿（见 [设计文档](docs/design/build-reactor-coverage.md)）。
 - `-Pexamples` 带上示例工程，`-Pextensions` 带上 `extensions/` 里剩下的 5 个纯编译组件；CI 用 `-Pexamples,extensions`，避免这些模块长期不编译而腐化。
+- 这条规矩有门禁：`scripts/check_reactor_coverage.py` 会检查「有 `src/test/java` 的模块是否都在默认 reactor 里」，`scripts/verify.sh` 与 CI 都跑（见 [设计文档](docs/design/reactor-coverage-guard.md)）。
 
 ## 运行前置条件
 
