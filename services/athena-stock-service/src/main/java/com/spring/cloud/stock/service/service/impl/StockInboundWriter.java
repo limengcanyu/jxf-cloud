@@ -4,8 +4,7 @@ import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.entity.StockLedger;
 import com.spring.cloud.stock.service.mapper.StockLedgerMapper;
 import com.spring.cloud.stock.service.mapper.StockMapper;
-import java.time.LocalDateTime;
-import java.time.ZoneId;
+import com.spring.cloud.stock.service.StockTimes;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Component;
@@ -35,8 +34,6 @@ import org.springframework.transaction.annotation.Transactional;
 @Slf4j
 @Component
 public class StockInboundWriter {
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private final StockMapper stockMapper;
 
@@ -71,7 +68,7 @@ public class StockInboundWriter {
                 .setDelta(count)
                 .setBalanceAfter(balanceAfter)
                 .setRefNo(refNo)
-                .setCreatedAt(LocalDateTime.now(ZONE));
+                .setCreatedAt(StockTimes.now());
         stockLedgerMapper.insert(ledger);
         log.info("补货入库：commodityCode={}, refNo={}, count={}, balanceAfter={}",
                 commodityCode, refNo, count, balanceAfter);

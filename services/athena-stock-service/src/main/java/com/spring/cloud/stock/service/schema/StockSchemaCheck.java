@@ -2,7 +2,7 @@ package com.spring.cloud.stock.service.schema;
 
 import com.spring.cloud.common.exception.ApiException;
 import com.spring.cloud.stock.service.dto.StockSchemaView;
-import java.time.LocalDateTime;
+import com.spring.cloud.stock.service.StockTimes;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -131,7 +131,7 @@ public class StockSchemaCheck {
                     present ? null : expectation.alter()));
         }
         return new StockSchemaView(checked.stream().allMatch(StockSchemaView.Checked::present),
-                List.copyOf(checked), LocalDateTime.now());
+                List.copyOf(checked), StockTimes.now());
     }
 
     private static ApiException unavailable(String message) {

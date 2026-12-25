@@ -31,9 +31,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 
-import java.time.LocalDateTime;
+import com.spring.cloud.stock.service.StockTimes;
 import java.util.Optional;
-import java.time.ZoneId;
 import java.util.Objects;
 
 /**
@@ -91,8 +90,6 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
      * 库存上限（人工调整的目标值）。与扣减/入库的上限同一个数量级，防手滑多打一个零。
      */
     private static final int MAX_STOCK = 1_000_000;
-
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     @Autowired
     private StockMapper stockMapper;
@@ -326,7 +323,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
                 .setBalanceAfter(request.targetCount())
                 .setReason(request.reason())
                 .setOperator(request.operator())
-                .setCreatedAt(LocalDateTime.now(ZONE)));
+                .setCreatedAt(StockTimes.now()));
         stockMapper.setCount(request.commodityCode(), request.targetCount());
         stockLedgerMapper.insert(new StockLedger()
                 .setCommodityCode(request.commodityCode())
@@ -334,7 +331,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
                 .setDelta(delta)
                 .setBalanceAfter(request.targetCount())
                 .setRefNo(refNo)
-                .setCreatedAt(LocalDateTime.now(ZONE)));
+                .setCreatedAt(StockTimes.now()));
         log.info("人工调整：adjustNo={}, commodityCode={}, before={}, after={}, operator={}",
                 request.adjustNo(), request.commodityCode(), before, request.targetCount(), request.operator());
         return new StockAdjustResult(request.adjustNo(), request.commodityCode(), request.targetCount(), delta,
@@ -411,7 +408,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
                 .setDelta(-count)
                 .setBalanceAfter(balanceAfter)
                 .setRefNo(deductNo)
-                .setCreatedAt(LocalDateTime.now(ZONE)));
+                .setCreatedAt(StockTimes.now()));
     }
 
     /**
@@ -426,7 +423,7 @@ public class StockServiceImpl extends ServiceImpl<StockMapper, Stock> implements
                     .setDeductNo(deductNo)
                     .setCommodityCode(commodityCode)
                     .setCount(count)
-                    .setCreatedAt(LocalDateTime.now(ZONE)));
+                    .setCreatedAt(StockTimes.now()));
             return true;
         } catch (DuplicateKeyException e) {
             return false;

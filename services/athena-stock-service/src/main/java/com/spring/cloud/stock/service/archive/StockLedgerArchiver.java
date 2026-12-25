@@ -3,8 +3,7 @@ package com.spring.cloud.stock.service.archive;
 import com.spring.cloud.stock.service.reconcile.StockReconcileReport;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRound;
 import com.spring.cloud.stock.service.reconcile.StockReconcileRounds;
-import java.sql.Timestamp;
-import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -112,7 +111,7 @@ public class StockLedgerArchiver {
      *
      * <p>删不满一批说明窗口外该删的已经删完，提前结束，不必跑满 {@code maxBatches} 轮。</p>
      */
-    public int archiveOnce(Instant cutoff) {
+    public int archiveOnce(LocalDateTime cutoff) {
         Set<Long> protectedIds = protectedIds();
         lastProtected.set(protectedIds.size());
         String sql = DELETE_SQL.formatted(table, table, guard(protectedIds.size()), batchSize);
@@ -133,7 +132,7 @@ public class StockLedgerArchiver {
     }
 
     /**
-     * 本轮受保护的行数（最近一次 {@link #archiveOnce(Instant)} 读到的集合大小），端点与日志用。
+     * 本轮受保护的行数（最近一次 {@link #archiveOnce(LocalDateTime)} 读到的集合大小），端点与日志用。
      */
     public int lastProtected() {
         return lastProtected.get();
@@ -167,9 +166,9 @@ public class StockLedgerArchiver {
         return "AND id NOT IN (" + String.join(", ", Collections.nCopies(protectedSize, "?")) + ")";
     }
 
-    private static Object[] args(Instant cutoff, Collection<Long> protectedIds) {
+    private static Object[] args(LocalDateTime cutoff, Collection<Long> protectedIds) {
         Object[] args = new Object[protectedIds.size() + 1];
-        args[0] = Timestamp.from(cutoff);
+        args[0] = cutoff;
         int index = 1;
         for (Long id : protectedIds) {
             args[index++] = id;

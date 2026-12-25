@@ -3,8 +3,7 @@ package com.spring.cloud.stock.service.archive;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 
-import java.sql.Timestamp;
-import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.regex.Pattern;
 
 /**
@@ -61,11 +60,11 @@ public class StockDeductArchiver {
      *
      * <p>删不满一批说明窗口外已经清完，提前结束，不必跑满 {@code maxBatches} 轮。</p>
      */
-    public int archiveOnce(Instant cutoff) {
+    public int archiveOnce(LocalDateTime cutoff) {
         int total = 0;
         for (int round = 0; round < maxBatches; round++) {
             int deleted = jdbcTemplate.update("DELETE FROM " + table + " WHERE created_at < ? LIMIT " + batchSize,
-                    Timestamp.from(cutoff));
+                    cutoff);
             total += deleted;
             if (deleted < batchSize) {
                 break;

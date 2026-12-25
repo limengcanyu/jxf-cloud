@@ -21,7 +21,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
+import com.spring.cloud.stock.service.StockTimes;
 import java.time.LocalDateTime;
 import java.time.ZonedDateTime;
 import java.time.ZoneId;
@@ -50,7 +50,7 @@ class StockLedgerArchiveTest {
             .withUsername("test")
             .withPassword("test");
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId ZONE = StockTimes.ZONE;
 
     static {
         MYSQL.start();
@@ -85,7 +85,7 @@ class StockLedgerArchiveTest {
         ledger("product-2", "IN", 50, 50, "opening-product-2", 100);
         ledger("product-2", "OUT", -5, 45, "deduct-c", 90);
 
-        assertEquals(2, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(2, archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(180))));
 
         assertEquals(1, countOf("product-1"), "三行只剩末笔一行");
         assertEquals(1, countOfRef("deduct-b"), "末笔（balance_after=80）必须还在");
@@ -99,7 +99,7 @@ class StockLedgerArchiveTest {
     void keepsSoleRowOfQuietCommodity() {
         ledger("product-quiet", "IN", 30, 30, "opening-product-quiet", 500);
 
-        assertEquals(0, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(0, archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(180))));
 
         assertEquals(1, countOf("product-quiet"));
     }
@@ -115,7 +115,7 @@ class StockLedgerArchiveTest {
         deduct("deduct-a", "product-1", 10, 300);
         deduct("deduct-b", "product-1", 10, 200);
 
-        archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(180)));
+        archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(180)));
 
         StockReconciler reconciler = new StockReconciler(new StockReconcileRepository(jdbcTemplate),
                 new SimpleMeterRegistry(), 20);
@@ -140,7 +140,7 @@ class StockLedgerArchiveTest {
         }
 
         StockLedgerArchiver archiver = archiver(2, 2);
-        Instant cutoff = Instant.now().minus(Duration.ofDays(180));
+        LocalDateTime cutoff = StockTimes.now().minus(Duration.ofDays(180));
 
         assertEquals(4, archiver.archiveOnce(cutoff), "maxBatches=2、batch=2，单轮上限就是 4");
         assertEquals(2, countOf("product-1"));
@@ -155,7 +155,7 @@ class StockLedgerArchiveTest {
         ledger("product-1", "IN", 10, 10, "opening-product-1", 10);
         ledger("product-1", "OUT", -5, 5, "deduct-a", 5);
 
-        assertEquals(0, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(0, archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(180))));
         assertEquals(2, countOf("product-1"));
     }
 
@@ -166,7 +166,7 @@ class StockLedgerArchiveTest {
         ledger("product-1", "OUT", -10, 90, "deduct-a", 300);
         ledger("product-2", "IN", 20, 20, "opening-product-2", 400);
 
-        archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(180)));
+        archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(180)));
 
         assertEquals(1.0, metrics.deletedCounter().count(),
                 "product-1 的第一笔被删；product-2 只有一行，作为末笔必须留下");
@@ -314,7 +314,7 @@ class StockLedgerArchiveTest {
         rounds.record(reportWithBrokenLink(idOfRef("deduct-x")), 5);
         StockLedgerArchiver archiver = new StockLedgerArchiver(jdbcTemplate, 100, 10, metrics, rounds);
 
-        assertEquals(1, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(1, archiver.archiveOnce(StockTimes.now().minus(Duration.ofDays(180))));
 
         assertEquals(1, countOfRef("deduct-x"), "对账刚指认的那一行必须还在，否则第二天查不下去");
         assertEquals(0, countOfRef("opening-p1"), "没被点名的非末笔行照删");
@@ -333,7 +333,7 @@ class StockLedgerArchiveTest {
         rounds.recordFailure("Table 'seata_stock.stock_ledger' doesn't exist", 3);
         StockLedgerArchiver archiver = new StockLedgerArchiver(jdbcTemplate, 100, 10, metrics, rounds);
 
-        assertEquals(1, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(1, archiver.archiveOnce(StockTimes.now().minus(Duration.ofDays(180))));
 
         assertEquals(1, countOfRef("deduct-x"), "失败轮没有结论，不该把上一轮的证据放走");
         assertEquals(1, archiver.lastProtected());
@@ -348,7 +348,7 @@ class StockLedgerArchiveTest {
 
         StockLedgerArchiver archiver = archiver(100, 10);
 
-        assertEquals(2, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(180))));
+        assertEquals(2, archiver.archiveOnce(StockTimes.now().minus(Duration.ofDays(180))));
         assertEquals(0, archiver.lastProtected(), "没有结论就没有保护，不假装知道哪些行重要");
         assertEquals(1, countOf("product-1"));
     }
@@ -363,6 +363,26 @@ class StockLedgerArchiveTest {
         return new StockLedgerArchiver(jdbcTemplate, batchSize, maxBatches, metrics);
     }
 
+    @Test
+    @DisplayName("cutoff 精确到毫秒：早一毫秒删、正好等于留，两个方向都钉住")
+    void cutoffIsExactToMillisRegardlessOfJvmZone() {
+        // 固定时刻、不取 now：这条用例本身不能依赖 JVM 时区，否则换到 UTC 就变了
+        LocalDateTime cutoff = LocalDateTime.of(2026, 6, 1, 0, 0, 0, 500_000_000);
+        ledgerAt("product-1", "IN", 100, 100, "before-3s", cutoff.minusSeconds(3));
+        ledgerAt("product-1", "IN", 10, 110, "before-1ms", cutoff.minusNanos(1_000_000));
+        ledgerAt("product-1", "IN", 10, 120, "at-cutoff", cutoff);
+        ledgerAt("product-1", "IN", 10, 130, "after-3s", cutoff.plusSeconds(3));
+
+        int deleted = archiver(100, 10).archiveOnce(cutoff);
+
+        assertEquals(2, deleted, "只有真的早于 cutoff 的两行该删");
+        assertEquals(2, countOf("product-1"), "at-cutoff 留在窗口内、after-3s 是末笔");
+        assertEquals(1, countOfRef("at-cutoff"), "正好等于 cutoff 不算窗口外");
+        assertEquals(1, countOfRef("after-3s"));
+        assertEquals(0, countOfRef("before-3s"));
+        assertEquals(0, countOfRef("before-1ms"));
+    }
+
     private long idOfRef(String refNo) {
         Long id = jdbcTemplate.queryForObject("SELECT id FROM stock_ledger WHERE ref_no = ?", Long.class, refNo);
         return id == null ? -1L : id;
@@ -375,9 +395,14 @@ class StockLedgerArchiveTest {
     }
 
     private void ledger(String commodity, String kind, int delta, int balanceAfter, String refNo, int daysAgo) {
+        ledgerAt(commodity, kind, delta, balanceAfter, refNo, StockTimes.now().minusDays(daysAgo));
+    }
+
+    private void ledgerAt(String commodity, String kind, int delta, int balanceAfter, String refNo,
+            LocalDateTime createdAt) {
         jdbcTemplate.update("INSERT INTO stock_ledger(commodity_code, kind, delta, balance_after, ref_no, "
                         + "created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                commodity, kind, delta, balanceAfter, refNo, LocalDateTime.now(ZONE).minusDays(daysAgo));
+                commodity, kind, delta, balanceAfter, refNo, createdAt);
     }
 
     private void stock(String commodity, int count) {
@@ -387,7 +412,7 @@ class StockLedgerArchiveTest {
     private void deduct(String deductNo, String commodity, int count, int daysAgo) {
         jdbcTemplate.update("INSERT INTO stock_deduct(deduct_no, commodity_code, count, created_at) "
                         + "VALUES (?, ?, ?, ?)",
-                deductNo, commodity, count, LocalDateTime.now(ZONE).minusDays(daysAgo));
+                deductNo, commodity, count, StockTimes.now().minusDays(daysAgo));
     }
 
     private int countOf(String commodity) {

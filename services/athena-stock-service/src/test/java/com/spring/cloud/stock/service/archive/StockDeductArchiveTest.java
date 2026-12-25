@@ -17,7 +17,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
+import com.spring.cloud.stock.service.StockTimes;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
@@ -43,7 +43,7 @@ class StockDeductArchiveTest {
             .withUsername("test")
             .withPassword("test");
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId ZONE = StockTimes.ZONE;
 
     static {
         MYSQL.start();
@@ -72,7 +72,7 @@ class StockDeductArchiveTest {
         insert("recent", 10);
         insert("boundary", 0);
 
-        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        LocalDateTime cutoff = StockTimes.now().minus(Duration.ofDays(30));
         assertEquals(1, archiver(100, 10).archiveOnce(cutoff));
 
         assertEquals(2, count());
@@ -89,7 +89,7 @@ class StockDeductArchiveTest {
         }
 
         StockDeductArchiver archiver = archiver(2, 3);
-        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        LocalDateTime cutoff = StockTimes.now().minus(Duration.ofDays(30));
 
         assertEquals(6, archiver.archiveOnce(cutoff), "maxBatches=3、batch=2，单轮上限就是 6");
         assertEquals(1, count());
@@ -103,7 +103,7 @@ class StockDeductArchiveTest {
         insert("recent-1", 5);
         insert("recent-2", 20);
 
-        assertEquals(0, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(30))));
+        assertEquals(0, archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(30))));
         assertEquals(2, count());
     }
 
@@ -115,7 +115,7 @@ class StockDeductArchiveTest {
         }
 
         StockDeductArchiver archiver = archiver(100, 10);
-        Instant cutoff = Instant.now().minus(Duration.ofDays(30));
+        LocalDateTime cutoff = StockTimes.now().minus(Duration.ofDays(30));
         archiver.archiveOnce(cutoff);
         archiver.archiveOnce(cutoff);
 
@@ -131,7 +131,7 @@ class StockDeductArchiveTest {
         insert("recent-1", 5);
         insert("recent-2", 6);
 
-        archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(30)));
+        archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(30)));
 
         assertEquals(2L, metrics.rows(), "行数只增不减通常说明调用方每次都用新键");
     }
@@ -290,7 +290,7 @@ class StockDeductArchiveTest {
     private void insert(String deductNo, int daysAgo) {
         jdbcTemplate.update("INSERT INTO stock_deduct(deduct_no, commodity_code, count, created_at) "
                         + "VALUES (?, 'product-1', 1, ?)",
-                deductNo, LocalDateTime.now(ZONE).minusDays(daysAgo));
+                deductNo, StockTimes.now().minusDays(daysAgo));
     }
 
     private int count() {

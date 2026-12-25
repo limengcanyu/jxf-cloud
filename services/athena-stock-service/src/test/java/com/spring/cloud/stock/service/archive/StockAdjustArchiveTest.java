@@ -17,7 +17,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
-import java.time.Instant;
+import com.spring.cloud.stock.service.StockTimes;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.concurrent.CountDownLatch;
@@ -44,7 +44,7 @@ class StockAdjustArchiveTest {
             .withUsername("test")
             .withPassword("test");
 
-    private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
+    private static final ZoneId ZONE = StockTimes.ZONE;
 
     static {
         MYSQL.start();
@@ -73,7 +73,7 @@ class StockAdjustArchiveTest {
         insert("a-200", 200);
         insert("a-now", 0);
 
-        assertEquals(1, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(365))));
+        assertEquals(1, archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(365))));
 
         assertEquals(2, count());
         assertEquals(0, countOf("a-400"));
@@ -87,7 +87,7 @@ class StockAdjustArchiveTest {
         insert("a-1", 5);
         insert("a-2", 300);
 
-        assertEquals(0, archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(365))));
+        assertEquals(0, archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(365))));
         assertEquals(2, count());
     }
 
@@ -99,7 +99,7 @@ class StockAdjustArchiveTest {
         }
 
         StockAdjustArchiver archiver = archiver(1000, 2);
-        Instant cutoff = Instant.now().minus(Duration.ofDays(365));
+        LocalDateTime cutoff = StockTimes.now().minus(Duration.ofDays(365));
 
         assertEquals(2000, archiver.archiveOnce(cutoff), "maxBatches=2、batch=1000，单轮上限就是 2000");
         assertEquals(500, count());
@@ -117,7 +117,7 @@ class StockAdjustArchiveTest {
         StockAdjustArchiver archiver = new StockAdjustArchiver(counting, 1000, 20,
                 new StockAdjustArchiveMetrics(new SimpleMeterRegistry()));
 
-        assertEquals(300, archiver.archiveOnce(Instant.now().minus(Duration.ofDays(365))));
+        assertEquals(300, archiver.archiveOnce(StockTimes.now().minus(Duration.ofDays(365))));
         assertEquals(1, counting.deletes, "删不满一批就该收工，不必跑满 maxBatches");
     }
 
@@ -130,7 +130,7 @@ class StockAdjustArchiveTest {
         insert("recent-1", 300);
         insert("recent-2", 100);
 
-        archiver(100, 10).archiveOnce(Instant.now().minus(Duration.ofDays(365)));
+        archiver(100, 10).archiveOnce(StockTimes.now().minus(Duration.ofDays(365)));
 
         assertEquals(3.0, metrics.deletedCounter().count());
         assertEquals(2L, metrics.rows());
@@ -294,7 +294,7 @@ class StockAdjustArchiveTest {
         jdbcTemplate.update("INSERT INTO stock_adjust(adjust_no, commodity_code, target_count, delta,"
                         + " balance_before, balance_after, reason, operator, created_at)"
                         + " VALUES (?, 'product-1', 100, 1, 99, 100, '盘点', 'tester', ?)",
-                adjustNo, LocalDateTime.now(ZONE).minusDays(daysAgo));
+                adjustNo, StockTimes.now().minusDays(daysAgo));
     }
 
     private int count() {
