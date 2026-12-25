@@ -92,7 +92,7 @@ WHERE s.count > 0
 
 这条语句的含义要写清楚——**它不追溯历史**。开账之前发生过的扣减没有账，账本从开账这一刻开始记；对账的「扣减无账」检查也以每个商品的开账时间为下界（见 5.3），不会把开账前的扣减报成漏账。
 
-## 5. 对账五条检查
+## 5. 对账八条检查
 
 对齐积分对账的做法：一条 SQL 拿全，只报告不修复。
 
@@ -178,6 +178,61 @@ LIMIT ?
 
 按商品聚合成一行：一件被删的商品可能留着几万笔账，逐笔列只会把同一个商品重复报满上限；给行数与最新 `id` 就够定位。
 
+### 5.6 调整凭据有、账本没有
+
+```sql
+SELECT a.adjust_no AS adjust_no, a.commodity_code AS commodity_code,
+       a.delta AS delta, a.created_at AS created_at
+FROM stock_adjust a
+JOIN (SELECT MIN(created_at) AS ledger_from FROM stock_ledger) w
+WHERE a.created_at >= w.ledger_from
+  AND NOT EXISTS (SELECT 1 FROM stock_ledger l
+                  WHERE l.kind = 'ADJUST'
+                    AND l.ref_no = CONCAT('adjust-', a.adjust_no))
+LIMIT ?
+```
+
+调整和扣减的写法不一样，是因为两张表的归档窗口**故意不同**：账本留 180 天、调整凭据留 365 天。180~365 天之间的凭据，它的账本行已经被归档删掉，报出来就是误报。
+
+所以下界不能硬编码「180 天」，也不能去读归档配置——配置改了、对账口径跟着漂，两个数字迟早对不上。这里取**账本自身最早一行的 `created_at`**：账本覆盖到哪儿，就只对账到哪儿，归档怎么裁剪都自动自适应（详见 [调整凭据 ↔ 账本对账](stock-adjust-ledger-recon.md)）。
+
+一个刻意的边界：账本为空时 `MIN(created_at)` 是 `NULL`，`a.created_at >= NULL` 求值为 `NULL`，**一条都不报**。看起来像漏报，其实是正确地不报——账本被清过的场景该由别的检查去说，而「所有凭据都没账」这种结论会把真正的异常埋掉。实现里不要补 `OR w.ledger_from IS NULL`。
+
+### 5.7 账本有调整、凭据没有
+
+```sql
+SELECT l.ref_no AS ref_no, l.commodity_code AS commodity_code,
+       l.delta AS delta, l.created_at AS created_at
+FROM stock_ledger l
+WHERE l.kind = 'ADJUST'
+  AND NOT EXISTS (SELECT 1 FROM stock_adjust a
+                  WHERE CONCAT('adjust-', a.adjust_no) = l.ref_no)
+LIMIT ?
+```
+
+这一条**不设下界**：凭据窗口比账本长，账本行还在的时候凭据必然还在，报出来就是真丢了。`ref_no` 不带 `adjust-` 前缀的 `ADJUST` 行也一起报——那说明有人在调整链路之外往账本里塞了 `ADJUST` 行，来路本身就要查。
+
+### 5.8 调整凭据与账本配对字段不符
+
+```sql
+SELECT a.adjust_no AS adjust_no,
+       a.commodity_code AS adjust_commodity, l.commodity_code AS ledger_commodity,
+       a.delta AS adjust_delta, l.delta AS ledger_delta,
+       a.balance_after AS adjust_balance, l.balance_after AS ledger_balance
+FROM stock_adjust a
+JOIN stock_ledger l
+  ON l.kind = 'ADJUST'
+ AND l.ref_no = CONCAT('adjust-', a.adjust_no)
+WHERE a.commodity_code <> l.commodity_code
+   OR a.delta <> l.delta
+   OR a.balance_after <> l.balance_after
+LIMIT ?
+```
+
+前面两条管「有没有」，这一条管「对不对」：同一笔调整两边都在，但商品、变动量、调整后余额有一项对不上，仍然是账不平。
+
+只比这三项。`balance_before` 账本没有这一列，比不了；`created_at` 在两边是两次 `now()` 调用，差一档毫秒是噪音不是缺陷。
+
 ## 6. 端点与指标
 
 `GET /stock/reconciler`（只读，走 `Result`）：
@@ -194,12 +249,15 @@ LIMIT ?
     "deductsWithoutLedger": [{"deductNo": "d-1", "commodityCode": "product-1", "count": 2}],
     "missingLedger": [],
     "orphanLedger": [{"commodityCode": "product-9", "ledgerRows": 3, "lastId": 81234}],
+    "adjustsWithoutLedger": [{"adjustNo": "A-1", "commodityCode": "product-1", "delta": 20, "createdAt": "2026-12-24T10:00:00"}],
+    "orphanAdjustLedger": [{"refNo": "adjust-A-2", "commodityCode": "product-1", "delta": 7, "createdAt": "2026-12-24T10:05:00"}],
+    "adjustMismatches": [{"adjustNo": "A-3", "adjustCommodity": "product-1", "ledgerCommodity": "product-2", "adjustDelta": 20, "ledgerDelta": 25, "adjustBalance": 120, "ledgerBalance": 125}],
     "total": 3
   }
 }
 ```
 
-五条明细都给（不是只给条数），因为运维拿到 `commodityCode` 或 `id` 才能往下查；`max-mismatch` 截断，超出的下一轮还能查出来。
+八条明细都给（不是只给条数），因为运维拿到 `commodityCode` 或 `id` 才能往下查；`max-mismatch` 截断，超出的下一轮还能查出来。
 
 | 指标 | 类型 | 说明 |
 | --- | --- | --- |

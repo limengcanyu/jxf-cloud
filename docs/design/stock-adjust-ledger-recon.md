@@ -154,6 +154,24 @@ LIMIT ?
 - C：4.3 的 `OR` 链删一项（不比 `balance_after`）→ 用例 5 的第三条红；
 - D：`total` 不加三块 → 截断与总数用例红。
 
+### 8.1 实测（2026-12-25，`mysql:8.4` Testcontainers）
+
+| 用例类 | 条数 | 结果 |
+| --- | --- | --- |
+| `StockReconcilerTest`（Mockito 仓储） | 9 | `Failures: 0, Errors: 0` |
+| `StockReconcilerIntegrationTest`（真库） | 17 | `Failures: 0, Errors: 0` |
+
+四条反向变异全部单点被杀，而且**每条都多杀了一条**，说明用例不是照着实现反写的：
+
+| 变异 | 改法 | 红的用例（实际输出） |
+| --- | --- | --- |
+| A | 4.1 `NOT EXISTS` → `EXISTS` | `adjustWrittenByServiceReportsNothing`（`expected: <0> but was: <1>`：正常调整被自己的对账报出来）、`findsAdjustWithoutLedger`（`1→0`）、`ignoresAdjustsOlderThanLedgerCoverage`（`1→0`） |
+| B | 4.1 下界 `a.created_at >= w.ledger_from` → `1 = 1` | `ignoresAdjustsOlderThanLedgerCoverage`（`1→2`：窗口外的老凭据被报成漏账）、`reportsNothingWhenLedgerIsEmpty`（账本空时退化成「所有凭据都没账」，正是 §4.1 刻意禁止的那种报法） |
+| C | 4.3 `OR` 链删掉 `a.balance_after <> l.balance_after` | `findsAdjustMismatches`（`3→2`：余额不符那条漏报） |
+| D | `total` 不加三块 | `countsAdjustFindingsInTotal`（`3→0`：三类都有问题，报告却说「平」） |
+
+B 多杀一条尤其值得记：它证明「账本空 → 一条都不报」这个看起来像漏报的边界，是被一条独立的用例钉住的，而不是碰巧顺带。
+
 ## 9. 验收
 
 - `mvn -o -pl :athena-stock-service test`：现基线 152 条 → 预计 162 条左右，全绿；

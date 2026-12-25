@@ -186,12 +186,13 @@
 
 ### AthenaStockReconcileMismatch（库存账本与余额不一致） <a id="alert-athenastockreconcilemismatch"></a>
 
-- **含义**：对账发现五类问题之一，持续 10 分钟。这是**账不平**，不是任务故障。五类分别是：
+- **含义**：对账发现八类问题之一，持续 10 分钟。这是**账不平**，不是任务故障。八类分别是：
   账实不符（余额与账本末笔快照对不上）、账链断裂（本笔快照 ≠ 上一笔快照 + 本笔变动）、
-  扣减有记录但没账、有库存但从未记账、**有账没货**（账本有、`stock_tbl` 里没有这个商品）。
+  扣减有记录但没账、有库存但从未记账、**有账没货**（账本有、`stock_tbl` 里没有这个商品）、
+  调整凭据有但对不上账本（凭据无账 / 账无凭据 / 两边都在但商品、变动量、调整后余额有一项不符）。
 - **第一眼看**：`curl -s 'http://127.0.0.1:8031/stock/reconciler'`——**不带参数读的是最近一轮调度记录**
-  （`source=CACHED` + `ageMinutes` + `round`），那才是告警当时看到的东西；`data.report` 里五栏各带
-  `commodityCode` / 账本 `id` / `deductNo` 与 `diff`；再看 stock-service 日志里同名的 ERROR 行。
+  （`source=CACHED` + `ageMinutes` + `round`），那才是告警当时看到的东西；`data.report` 里八栏各带
+  `commodityCode` / 账本 `id` / `deductNo` / `adjustNo` 与差额；再看 stock-service 日志里同名的 ERROR 行。
   账链断裂给的是**出问题那一行**的 `id`，直接 `SELECT * FROM stock_ledger WHERE id = ?`。
   要「现在到底平不平」加 `live=true`（现查）；缓存里是失败轮时返回 200 但 `success=false` +
   `failureMessage`，那说明那一轮根本没查成，Gauge 上的数是上一轮留下的。
@@ -208,6 +209,15 @@
   - 扣减无账：`deductNo` 在 `stock_deduct` 里有行但账本没有——只可能是扣减走了别的路径或事务边界写错；
     查代码，不要手工补账（补了也对不上，因为不知道当时的余额）。
   - 从未记账：新商品建了库存没走开账。跑 `docs/sql/stock.sql` 末尾的开账语句即可（幂等）。
+  - 调整凭据无账（`adjustsWithoutLedger`）：`stock_adjust` 有凭据、账本里找不到 `ref_no = 'adjust-<adjustNo>'`
+    的 `ADJUST` 行。**先看 `createdAt` 是不是落在账本覆盖范围之外**——账本留 180 天、凭据留 365 天，
+    这条检查已经自动按账本最早一行设下界，能报出来的就是覆盖范围内真丢的账：查 `applyAdjust` 的事务
+    有没有在写账本前失败，或者有没有人手工删过账本行。补账要带 `balance_after`（凭据里有），补完跑一轮 `live=true` 复核。
+  - 调整账无凭据（`orphanAdjustLedger`）：账本里有 `ADJUST` 行、凭据表里没有，或者 `ref_no` 不是
+    `adjust-` 前缀。后者说明有人绕开调整接口直接往账本塞了行——先查是谁写的，别急着删。
+  - 调整配对字段不符（`adjustMismatches`）：两边都在但 `commodityCode`/`delta`/`balanceAfter` 有一项不一致，
+    报告里两边的值都给出来了。以凭据为准改账本（凭据是业务单据、账本是派生物），改完余额也要跟着核对，
+    下一轮 `live=true` 确认三项全对上。
 - **不要做**：不要自动重算余额、不要批量补账——这一版只报警，人工确认后才动账；
   也不要把开账之前的扣减当漏账处理，那些补不出来（没有余额快照）。
 - **注意**：失败轮不更新 `last.mismatch`，所以这里的数可能是**几小时前那次成功**的。先看
