@@ -16,12 +16,10 @@
     <description>按需启用的组件：当前没有任何服务依赖，默认不参与构建，使用 -Pextensions 启用</description>
 
     <modules>
-        <module>athena-component-redis</module>
         <module>athena-component-kafka</module>
         <module>athena-component-rabbitmq</module>
         <module>athena-component-rocketmq</module>
         <module>athena-component-mongodb</module>
         <module>athena-component-elasticsearch</module>
-        <module>athena-component-circuitbreaker-sentinel</module>
     </modules>
 </project>

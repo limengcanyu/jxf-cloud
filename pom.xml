@@ -34,6 +34,15 @@
         <module>components/athena-component-circuitbreaker</module>
         <module>components/athena-component-reliable-message</module>
         <module>components/athena-component-reliable-message-kafka</module>
+        <!--
+            扩展组件里仅有的两个带测试的模块，必须随默认构建执行：
+            留在 extensions/ 只靠 -Pextensions 的话，它们的用例从不运行，
+            坏了也没人知道（2026-12-25 实测 -Pextensions 下 1000 条全绿，
+            说明这 14 条本身是好的，缺的只是执行入口）。
+            其余五个扩展组件仍无测试，留在 extensions/ 里只做编译验证。
+        -->
+        <module>extensions/athena-component-redis</module>
+        <module>extensions/athena-component-circuitbreaker-sentinel</module>
         <!-- 其余组件见 extensions/，用 -Pextensions 构建 -->
         <!-- 平台组件 -->
         <module>platform/athena-gateway</module>
