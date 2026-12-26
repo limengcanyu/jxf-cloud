@@ -484,6 +484,15 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_ports.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 端口对账管的是「Pod 起不起得来」；这一段管「流量能不能进去」——Service 的 selector
+  # 选不到 Pod、targetPort 指到不存在的容器端口，两种都是 Pod Ready 却 503，只有真打
+  # 请求才暴露。Deployment 的 selector 与 template labels 不一致则是 apply 时就该被拒，
+  # 但没集群的机器上永远发现不了。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_wiring.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_wiring.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob
