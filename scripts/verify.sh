@@ -470,22 +470,21 @@ print_test_totals() {
 check_k8s() {
   local dir="$ROOT_DIR/deploy/kubernetes"
   [ -d "$dir" ] || return 0
-  if ! command -v kubectl >/dev/null 2>&1; then
-    echo "[k8s] 未安装 kubectl，跳过清单校验（仅 Java 侧已验证）"
-    return 0
-  fi
-  if kubectl cluster-info --request-timeout=3s >/dev/null 2>&1; then
-    echo "[k8s] 集群可达，执行 server 端 dry-run"
-    if kubectl apply --dry-run=server -f "$dir" >"$LOG.k8s" 2>&1; then
-      echo "[k8s] OK"
-      return 0
-    fi
-    echo "[k8s] FAILED"
-    tail -20 "$LOG.k8s"
+
+  # 与集群无关的校验无条件跑。原来这些被关在「集群不可达」的退化分支里，而且
+  # 「没装 kubectl」是直接 return 0——本地开发机大多没装 kubectl，于是清单校验
+  # 在日常验收里等于不存在，只在 CI 那种有集群的环境才可能生效。
+  #
+  # 端口对账：清单的 containerPort 必须等于对应模块 application.yml 的 server.port。
+  # 原来一点都没有——清单内部自洽（探针端口在 containerPort 里）挡不住「两边
+  # 一起改错」：把 containerPort 与三条探针同步改成 9091，校验全绿，服务还在
+  # 8091 上监听。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_ports.py" --root "$ROOT_DIR"; then
     return 1
   fi
+  python3 "$ROOT_DIR/scripts/check_k8s_ports.py" --root "$ROOT_DIR" --selftest || return 1
 
-  echo "[k8s] 集群不可达，退化为结构校验（只验字段与探针接线，不验 API Server schema）"
+  echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob
 import os
@@ -545,6 +544,27 @@ if errors:
     sys.exit(1)
 print("[k8s] OK")
 PY
+  # 这个脚本是 set -uo pipefail（没有 -e），heredoc 的退出码必须显式接住，
+  # 否则上面的 FAILED 会被后面的 dry-run 覆盖成 OK。
+  local rc=$?
+  [ "$rc" -eq 0 ] || return 1
+
+  # 集群可达时再做 API Server 端 dry-run：静态校验看不出 schema 与不可变字段的问题
+  if ! command -v kubectl >/dev/null 2>&1; then
+    echo "[k8s] 未安装 kubectl，跳过 server 端 dry-run（静态校验已通过）"
+    return 0
+  fi
+  if kubectl cluster-info --request-timeout=3s >/dev/null 2>&1; then
+    echo "[k8s] 集群可达，执行 server 端 dry-run"
+    if kubectl apply --dry-run=server -f "$dir" >"$LOG.k8s" 2>&1; then
+      echo "[k8s] OK"
+      return 0
+    fi
+    echo "[k8s] FAILED"
+    tail -20 "$LOG.k8s"
+    return 1
+  fi
+  echo "[k8s] 集群不可达，跳过 server 端 dry-run（静态校验已通过）"
 }
 
 check_packaging() {

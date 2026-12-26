@@ -32,6 +32,14 @@ jobs:
       - name: Check reactor coverage
         run: python3 scripts/check_reactor_coverage.py --root .
 
+      # 清单的 containerPort 必须等于对应模块 application.yml 的 server.port。
+      # 这两处各自都「合法」，探针也落在 containerPort 里，只有拿在一起比才看得出漂移：
+      # 改了 server.port 忘改清单，Pod 就在错的端口上被探活。
+      - name: Check k8s port mapping
+        run: |
+          python3 -m pip install --quiet pyyaml
+          python3 scripts/check_k8s_ports.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test
