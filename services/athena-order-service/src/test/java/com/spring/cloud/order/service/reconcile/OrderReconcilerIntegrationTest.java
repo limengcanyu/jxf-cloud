@@ -2,6 +2,7 @@ package com.spring.cloud.order.service.reconcile;
 
 import com.alibaba.fastjson2.JSONArray;
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.order.support.StockStubProbe;
 import com.sun.net.httpserver.HttpServer;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import org.junit.jupiter.api.AfterAll;
@@ -9,6 +10,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cloud.circuitbreaker.resilience4j.Resilience4JCircuitBreakerFactory;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -80,6 +82,9 @@ class OrderReconcilerIntegrationTest {
 
     private static final HttpServer STOCK = startStockStub();
 
+    /** 桩在响应头里报的名字，自检据此确认应答者是自己。 */
+    private static final String STUB_MARK = "order-reconciler";
+
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
             .withDatabaseName("seata_order")
             .withUsername("test")
@@ -116,8 +121,12 @@ class OrderReconcilerIntegrationTest {
         STOCK.stop(0);
     }
 
+    @Autowired
+    private Environment env;
+
     @BeforeEach
     void setUp() {
+        StockStubProbe.assertOurs(env.getProperty("stock.service.url"), STOCK, STUB_MARK, "/stock/deduct/query");
         execute("DELETE FROM order_tbl");
         execute("ALTER TABLE order_tbl AUTO_INCREMENT = 1");
         // 三个用例共享同一个熔断器实例：不重置的话「库存 500」那条会把熔断打开，后续用例全部短路
@@ -246,6 +255,7 @@ class OrderReconcilerIntegrationTest {
             throws IOException {
         byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
         exchange.getResponseHeaders().add("Content-Type", "application/json; charset=utf-8");
+                exchange.getResponseHeaders().add(StockStubProbe.MARK_HEADER, STUB_MARK);
         exchange.sendResponseHeaders(status, bytes.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(bytes);

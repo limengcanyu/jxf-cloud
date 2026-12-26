@@ -1,6 +1,7 @@
 package com.spring.cloud.order.service;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.order.support.StockStubProbe;
 import com.sun.net.httpserver.HttpServer;
 import org.apache.kafka.clients.admin.Admin;
 import org.apache.kafka.clients.admin.AdminClientConfig;
@@ -11,9 +12,12 @@ import org.apache.kafka.clients.consumer.ConsumerRecords;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.Environment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -73,6 +77,9 @@ class OrderCreatedKafkaIntegrationTest {
 
     private static final HttpServer STOCK = startStockStub();
 
+    /** 桩在响应头里报的名字，自检据此确认应答者是自己。 */
+    private static final String STUB_MARK = "order-created-kafka";
+
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
             .withDatabaseName("seata_order")
             .withUsername("test")
@@ -103,6 +110,15 @@ class OrderCreatedKafkaIntegrationTest {
         registry.add("spring.datasource.password", MYSQL::getPassword);
         registry.add("stock.service.url", () -> "http://localhost:" + STOCK.getAddress().getPort());
         registry.add("spring.kafka.bootstrap-servers", KAFKA::getBootstrapServers);
+    }
+
+    @Autowired
+    private Environment env;
+
+    /** 先把「配置里的库存地址」与本类的桩对上，再跑业务用例：打错桩只会得到 503，看不出为什么。 */
+    @BeforeEach
+    void selfCheckStub() {
+        StockStubProbe.assertOurs(env.getProperty("stock.service.url"), STOCK, STUB_MARK, "/stock/deduct");
     }
 
     /**
@@ -284,6 +300,7 @@ class OrderCreatedKafkaIntegrationTest {
                 byte[] bytes = "{\"code\":\"0\",\"message\":\"ok\",\"data\":true}"
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.getResponseHeaders().add(StockStubProbe.MARK_HEADER, STUB_MARK);
                 exchange.sendResponseHeaders(200, bytes.length);
                 try (OutputStream os = exchange.getResponseBody()) {
                     os.write(bytes);

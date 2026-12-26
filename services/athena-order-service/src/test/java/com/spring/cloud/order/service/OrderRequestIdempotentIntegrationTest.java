@@ -1,6 +1,7 @@
 package com.spring.cloud.order.service;
 
 import com.alibaba.fastjson2.JSONObject;
+import com.spring.cloud.order.support.StockStubProbe;
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -68,6 +69,9 @@ class OrderRequestIdempotentIntegrationTest {
 
     private static final AtomicBoolean STOCK_REJECTING = new AtomicBoolean(false);
 
+    /** 桩在响应头里报的名字，自检据此确认应答者是自己。 */
+    private static final String STUB_MARK = "order-request-idempotent";
+
     private static final List<String> STOCK_BODIES = new ArrayList<>();
 
     private static final HttpServer STOCK = startStockStub();
@@ -85,6 +89,9 @@ class OrderRequestIdempotentIntegrationTest {
     @LocalServerPort
     private int port;
 
+    @org.springframework.beans.factory.annotation.Autowired
+    private org.springframework.core.env.Environment env;
+
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
         registry.add("spring.datasource.url", MYSQL::getJdbcUrl);
@@ -99,14 +106,16 @@ class OrderRequestIdempotentIntegrationTest {
     }
 
     @BeforeEach
-    void clean() {
+    void clean() throws Exception {
+        STOCK_REJECTING.set(false);
+        StockStubProbe.assertOurs(env.getProperty("stock.service.url"), STOCK, STUB_MARK, "/stock/deduct");
         execute("DELETE FROM order_tbl");
         execute("DELETE FROM order_request");
+        // 自检本身会打一次桩，归零必须放在它之后
         STOCK_HITS.set(0);
         synchronized (STOCK_BODIES) {
             STOCK_BODIES.clear();
         }
-        STOCK_REJECTING.set(false);
     }
 
     @Test
@@ -348,6 +357,7 @@ class OrderRequestIdempotentIntegrationTest {
                         : "{\"code\":\"0\",\"message\":\"ok\",\"data\":{\"applied\":true,\"remaining\":10}}")
                         .getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.getResponseHeaders().add(StockStubProbe.MARK_HEADER, STUB_MARK);
                 exchange.sendResponseHeaders(rejecting ? 409 : 200, bytes.length);
                 try (OutputStream os = exchange.getResponseBody()) {
                     os.write(bytes);

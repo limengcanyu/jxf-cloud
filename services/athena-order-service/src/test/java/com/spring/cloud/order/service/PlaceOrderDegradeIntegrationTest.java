@@ -2,9 +2,11 @@ package com.spring.cloud.order.service;
 
 import com.alibaba.fastjson2.JSONObject;
 import com.spring.cloud.order.service.metrics.OrderRejectionMetrics;
+import com.spring.cloud.order.support.StockStubProbe;
 import com.sun.net.httpserver.HttpServer;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.micrometer.core.instrument.MeterRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.MethodOrderer;
@@ -12,6 +14,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.env.Environment;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.cloud.circuitbreaker.resilience4j.Resilience4JCircuitBreakerFactory;
@@ -77,6 +80,9 @@ class PlaceOrderDegradeIntegrationTest {
 
     private static final HttpServer STOCK = startStockStub();
 
+    /** 桩在响应头里报的名字，自检据此确认应答者是自己。 */
+    private static final String STUB_MARK = "order-place-degrade";
+
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
             .withDatabaseName("seata_order")
             .withUsername("test")
@@ -103,6 +109,16 @@ class PlaceOrderDegradeIntegrationTest {
         registry.add("spring.datasource.username", MYSQL::getUsername);
         registry.add("spring.datasource.password", MYSQL::getPassword);
         registry.add("stock.service.url", () -> stubUri);
+    }
+
+    @Autowired
+    private Environment env;
+
+    /** 先把「配置里的库存地址」与本类的桩对上，再跑业务用例：打错桩只会得到 503，看不出为什么。 */
+    @BeforeEach
+    void selfCheckStub() {
+        STOCK_FAILING.set(false);
+        StockStubProbe.assertOurs(env.getProperty("stock.service.url"), STOCK, STUB_MARK, "/stock/deduct");
     }
 
     /**
@@ -260,6 +276,7 @@ class PlaceOrderDegradeIntegrationTest {
                         ? "{\"code\":\"500\",\"message\":\"库存服务内部错误\"}"
                         : "{\"code\":\"0\",\"message\":\"ok\",\"data\":true}").getBytes(StandardCharsets.UTF_8);
                 exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.getResponseHeaders().add(StockStubProbe.MARK_HEADER, STUB_MARK);
                 exchange.sendResponseHeaders(status, bytes.length);
                 try (OutputStream os = exchange.getResponseBody()) {
                     os.write(bytes);
