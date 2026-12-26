@@ -83,6 +83,11 @@ jobs:
       - name: Check seata config
         run: python3 scripts/check_seata_config.py --root .
 
+      # examples/redisson 里那 49 个文件是 Redisson 官方示例的拷贝：版权头还写着
+      # Nikita Koksharov，包名改成了本项目前缀，没有 pom、从来没编译过（单独编有 44 条错）
+      - name: Check vendored code
+        run: python3 scripts/check_vendored_code.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test

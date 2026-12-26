@@ -549,6 +549,13 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_seata_config.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 仓库里不许有别人的源码：examples/redisson 那 49 个文件是 Redisson 官方示例的拷贝（版权头
+  # 还写着 Nikita Koksharov），包名改成了本项目前缀、没有 pom、也从来没编译过。
+  if ! python3 "$ROOT_DIR/scripts/check_vendored_code.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_vendored_code.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob
