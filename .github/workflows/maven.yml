@@ -42,20 +42,12 @@ jobs:
           status=${PIPESTATUS[0]}
           exit "$status"
 
-      # 三个代表性模块打镜像：platform 里的网关、普通业务服务、依赖最重的告警服务。
-      # 只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
+      # k8s 清单里声明的镜像全部构建一遍。清单是真相源：清单加一个服务，这里自动跟上，
+# 不用在两处各写一遍——硬编码的服务列表一定会漂移，而漂移的方向恰好是「清单里有、
+# CI 没验」。只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
+# 每个镜像还会验一次结构（/app/app.jar、/app/lib、运行用户 10001）：build 过不等于能跑。
       - name: Build runtime images
-        run: |
-          set -e
-          for entry in \
-            gateway:platform/athena-gateway/target/athena-gateway-1.0.0-SNAPSHOT-execute.jar \
-            user-service:services/athena-user-service/target/athena-user-service-1.0.0-SNAPSHOT-execute.jar \
-            alert-service:monitor/athena-alert-service/target/athena-alert-service-1.0.0-SNAPSHOT-execute.jar ; do
-            name="${entry%%:*}"
-            jar="${entry#*:}"
-            echo "== building athena/${name}"
-            docker build -t "athena/${name}:ci" --build-arg JAR_FILE="${jar}" .
-          done
+        run: ./scripts/build-images.sh --tag ci
 
       # 镜像能起来、能接流量才算过。
       # 探针口径与 k8s 一致：liveness / readiness 两个分组。聚合端点 /actuator/health 含
@@ -68,7 +60,7 @@ jobs:
           docker run -d --name gateway-ci -p 8091:8091 \
             -e SPRING_PROFILES_ACTIVE=k8s \
             -e EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/ \
-            athena/gateway:ci
+            athena/athena-gateway:ci
           code=000
           for _ in $(seq 1 60); do
             code=$(curl -s -o /tmp/readiness.json -w '%{http_code}' http://localhost:8091/actuator/health/readiness || true)
