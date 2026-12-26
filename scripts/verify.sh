@@ -534,7 +534,7 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_health_groups.py" --root "$ROOT_DIR" --selftest || return 1
 
-  # 配置值里的主机名：DB_HOST / NACOS_ADDR / 注册中心地址指向的 Service 必须在清单里，
+  # 配置值里的主机名：DB_HOST / SEATA_SERVER_ADDR / 注册中心地址指向的 Service 必须在清单里，
   # 或者登记在 deploy/kubernetes/external-services.txt。apply 不检查跨对象引用，写一个
   # 不存在的名字照样全绿，然后 Pod 永远连不上它。
   if ! python3 "$ROOT_DIR/scripts/check_k8s_endpoints.py" --root "$ROOT_DIR"; then
@@ -542,12 +542,12 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_endpoints.py" --root "$ROOT_DIR" --selftest || return 1
 
-  # 依赖 seata 的服务在 k8s 下必须显式给出 TC 地址：application.yml 里走的是 nacos 注册
-  # 中心，而清单里既没有 Nacos 也没有 seata-server，全局事务会从头到尾连不上、却什么都不报。
-  if ! python3 "$ROOT_DIR/scripts/check_seata_k8s.py" --root "$ROOT_DIR"; then
+  # seata 的配置只有一份事实：dev 与 k8s 两侧不许各写一套。nacos 那条路的客户端不在
+  # classpath 里，而 globalTransactionScanner 是启动期 bean，连不上 TC 服务就起不来。
+  if ! python3 "$ROOT_DIR/scripts/check_seata_config.py" --root "$ROOT_DIR"; then
     return 1
   fi
-  python3 "$ROOT_DIR/scripts/check_seata_k8s.py" --root "$ROOT_DIR" --selftest || return 1
+  python3 "$ROOT_DIR/scripts/check_seata_config.py" --root "$ROOT_DIR" --selftest || return 1
 
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'

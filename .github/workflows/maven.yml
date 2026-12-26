@@ -73,15 +73,15 @@ jobs:
       - name: Check health groups
         run: python3 scripts/check_health_groups.py --root .
 
-      # apply 不检查跨对象引用：DB_HOST / NACOS_ADDR 指向一个清单里没有的 Service，照样
+      # apply 不检查跨对象引用：DB_HOST / SEATA_SERVER_ADDR 指向一个清单里没有的 Service，照样
       # 全绿，然后 Pod 永远连不上它。清单外的名字要逐项登记在 external-services.txt
       - name: Check k8s endpoints
         run: python3 scripts/check_k8s_endpoints.py --root .
 
-      # 清单里没有 Nacos 也没有 seata-server，而 application.yml 写的是「通过 Nacos 发现
-      # seata-server」。k8s profile 必须把 TC 地址显式定死，否则全局事务连不上且不报错
-      - name: Check seata k8s wiring
-        run: python3 scripts/check_seata_k8s.py --root .
+      # seata 的配置只有一份事实：dev 与 k8s 不许各写一套。nacos 客户端不在 classpath 里，
+      # 而 globalTransactionScanner 是启动期 bean，连不上 TC 服务就起不来
+      - name: Check seata config
+        run: python3 scripts/check_seata_config.py --root .
 
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
