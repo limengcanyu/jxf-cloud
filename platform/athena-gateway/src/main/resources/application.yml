@@ -6,6 +6,10 @@ server:
 spring:
   application:
     name: spring-cloud-gateway
+  lifecycle:
+    # 与其余服务口径一致：必须 <= 清单的 terminationGracePeriodSeconds（40s）再留 10s 余量。
+    # 不写就是 Spring 默认 30s——10s 余量太薄，而且框架升级会静默改变这个窗口
+    timeout-per-shutdown-phase: 20s
   profiles:
     active: dev
   main:

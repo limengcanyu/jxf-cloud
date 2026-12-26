@@ -518,6 +518,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_images.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 停机窗口两侧对账：SIGTERM 之后 k8s 只等 terminationGracePeriodSeconds 就 SIGKILL，而
+  # Spring 只有在 server.shutdown: graceful 时才等在途请求；timeout-per-shutdown-phase 大于
+  # 这个窗口会被 SIGKILL 切断，靠默认值（Spring 30s / k8s 30s）则框架升级会静默改行为。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_shutdown.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_shutdown.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob
