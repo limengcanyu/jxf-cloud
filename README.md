@@ -267,6 +267,8 @@ docker compose up -d
 
 Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector` 选得到 Pod、`targetPort` 落在被选中 Pod 的容器端口里，以及 Deployment 的 `selector.matchLabels` 是 `template.labels` 的子集。端口错了是 Pod 起不来（很吵），这三条错了是 Pod 全绿但 503（很静），所以单独一条门禁（见 [Service 选不到 Pod](docs/design/k8s-service-wiring.md)）。
 
+引用与 Job 约束：`python3 scripts/check_k8s_refs.py` 验 `configMapKeyRef` / `secretKeyRef` / `envFrom` / volume 指向的名字与 key 都存在（apply 阶段 k8s 不校验这些），以及 Job 有 `activeDeadlineSeconds`——`backoffLimit` 只限重试次数，卡在锁或 DNS 上会一直挂着。回填 Job 的 600 秒上限就是这么来的（见 [引用悬空与 Job 的时长上限](docs/design/k8s-manifest-refs.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
