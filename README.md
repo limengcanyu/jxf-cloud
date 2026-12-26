@@ -279,6 +279,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 清单外的主机名：ConfigMap 里 `DB_HOST: athena-mysql`、`NACOS_ADDR: athena-nacos:8848` 这些名字，必须对应清单里的 Service，或登记在 `deploy/kubernetes/external-services.txt`。`kubectl apply` 不检查跨对象引用，写一个不存在的名字照样 apply 成功，然后 Pod 永远连不上它。`python3 scripts/check_k8s_endpoints.py` 双向比：配置值指向的名字要么在清单里、要么登记过，登记过的名字一旦清单里已有同名 Service 就报「登记悬空」。注意 `athena-nacos` 是 seata 的 registry（order/point/stock），不是可选的兼容地址（见 [清单里写的那些名字，一半不在清单里](docs/design/k8s-endpoints.md)）。
 
+分布式事务在 k8s 里默认关闭：清单不含 seata-server，而 seata 的 `globalTransactionScanner` 是启动期 bean，连不上 TC 会让 Pod CrashLoop（不是「起来后事务不可用」）。`application-k8s.yml` 用 `seata.enabled: ${SEATA_ENABLED:false}` 显式表态，要开启就在清单里同时给 `SEATA_ENABLED: "true"` 和真实的 `SEATA_SERVER_ADDR`。顺带一个坑：原来那条 `registry.type: nacos` 用的是 `${NACOS_ADDR}`，而 nacos 客户端根本没在 classpath 里（`NoClassDefFoundError: NacosFactory`），这条路在 dev 也从未通过（见 [连不上 TC 不是「事务降级」，是 Pod 起不来](docs/design/k8s-seata.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
