@@ -534,6 +534,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_health_groups.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 配置值里的主机名：DB_HOST / NACOS_ADDR / 注册中心地址指向的 Service 必须在清单里，
+  # 或者登记在 deploy/kubernetes/external-services.txt。apply 不检查跨对象引用，写一个
+  # 不存在的名字照样全绿，然后 Pod 永远连不上它。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_endpoints.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_endpoints.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob

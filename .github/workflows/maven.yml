@@ -73,6 +73,11 @@ jobs:
       - name: Check health groups
         run: python3 scripts/check_health_groups.py --root .
 
+      # apply 不检查跨对象引用：DB_HOST / NACOS_ADDR 指向一个清单里没有的 Service，照样
+      # 全绿，然后 Pod 永远连不上它。清单外的名字要逐项登记在 external-services.txt
+      - name: Check k8s endpoints
+        run: python3 scripts/check_k8s_endpoints.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test
