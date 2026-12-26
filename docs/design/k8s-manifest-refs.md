@@ -71,8 +71,8 @@ k8s **在 apply 阶段不校验这些**：ConfigMap 允许先建后改，也允�
 
 - 不校验镜像是否存在：`mysql:8.4` 是外部镜像，`athena/*` 那 9 个由 CI 的
   `Build runtime images` 负责（第 52 件）。两处各管一段，不重复。
-- 不校验 ConfigMap 的 `data` 里有没有没人用的 key：`athena-env` 里 `NACOS_ADDR` 这类是否
-  被消费，要读 Java 与 yml，静态判断脆弱（第 54 件探查时验证过，`JwtConst` 用
+- 不校验 ConfigMap 的 `data` 里有没有没人用的 key：`athena-env` 里某个 key 是否被消费，
+  要读 Java 与 yml，静态判断脆弱（第 54 件探查时验证过，`JwtConst` 用
   `resolve("JWT_PRIVATE_KEY", "jwt.private-key")` 这种写法，按 `${}` 找会误报）。
 - 不校验 Deployment 的 `env` 与 `envFrom` 是否冲突（同名变量谁赢）。k8s 里 `env` 优先，
   写法合法，强行禁止只会逼人绕开。

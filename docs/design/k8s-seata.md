@@ -62,17 +62,18 @@ INFO  NettyClientChannelManager : will connect to 127.0.0.1:18091
 
 ## 3. 解法：清单显式表态
 
-`application-k8s.yml`（order / point / stock 三份一致）：
+当时这一件把开关和寻址都写进了 `application-k8s.yml`；第 62 件收口后，开关、事务分组、
+`file` 注册都挪回 `application.yml`（三份逐字一致），`application-k8s.yml` 只覆盖地址：
 
 ```yaml
+# application-k8s.yml（order / point / stock 三份一致）
 seata:
-  enabled: ${SEATA_ENABLED:false}
-  registry:
-    type: file
   service:
     grouplist:
       default: ${SEATA_SERVER_ADDR:athena-seata:8091}
 ```
+
+为什么这么分工、dev 侧那段 nacos 怎么收的，见 [同一段 seata 配置，三份文件各写一遍](seata-config.md)。
 
 清单 `athena-env` 对应给出：
 
@@ -89,14 +90,16 @@ SEATA_SERVER_ADDR: athena-seata:8091
 
 ## 4. 判据
 
-`scripts/check_seata_k8s.py`（`--root` / `--selftest`）：
+`scripts/check_seata_config.py`（`--root` / `--selftest`；第 62 件从 `check_seata_k8s.py`
+改名并扩到 dev 与 k8s 两侧都管）：
 
 | # | 判据 | 为什么 |
 | --- | --- | --- |
-| 1 | 依赖 seata 的服务必须有 `application-k8s.yml`，且**显式**写 `seata.enabled` | 省略就是让 Spring 默认 true，然后连不上 TC CrashLoop |
+| 1 | 依赖 seata 的服务，`application.yml` 必须有 seata 段且**显式**写 `seata.enabled` | 省略就是让 Spring 默认 true，然后连不上 TC CrashLoop |
 | 2 | 清单 ConfigMap 必须有 `SEATA_ENABLED` | 开关要摆在部署面上，不能藏在 jar 里 |
 | 3 | `SEATA_ENABLED` 为 true 时清单必须同时有 `SEATA_SERVER_ADDR` | 只开开关不给地址 = 必然 CrashLoop |
-| 4 | `seata.enabled` 解析为 true 时校验 TC 寻址 | `registry.type` 必须 `file`；`vgroup-mapping` 的集群名必须在 `grouplist` 里有条目；地址剥掉 `${VAR:默认值}` 后必须是 `host:port` |
+| 4 | `seata.enabled` 解析为 true 时校验 TC 寻址 | `vgroup-mapping` 的集群名必须在 `grouplist` 里有条目；地址剥掉 `${VAR:默认值}` 后必须是 `host:port` |
+| 5 | seata 段里不许出现 `nacos`、写了 `registry.type` 就必须 `file`（**与开关无关**） | 结构错误，不是「要不要连 TC」的问题；第 62 件反向验证时发现，把它挂在开关上会让「改回 nacos」在默认配置下不被拦 |
 
 第 4 条里最容易漏的是集群名：`vgroup-mapping` 写 `default`、`grouplist` 写 `default2`，
 seata 会拿到一个空列表，然后**一句话都不报**（`getGroupListFromConfig` 找不到就返回空）。
@@ -117,7 +120,8 @@ seata 会拿到一个空列表，然后**一句话都不报**（`getGroupListFro
 | 改之后 | `k8s` | `true` + `127.0.0.1:18091`（无人听） | `use registry center type: file` → `will connect to 127.0.0.1:18091` → Connection refused → CrashLoop |
 
 反向验证九条在 `--selftest` 里：齐全 / 缺 k8s profile / 省略 enabled / 开开关却还是 nacos /
-缺 grouplist / 集群名对不上 / 地址没端口 / 清单缺开关 / 清单开关无地址。
+缺 grouplist / 集群名对不上 / 地址没端口 / 清单缺开关 / 清单开关无地址。（第 62 件扩到十一
+种，见 [seata-config.md](seata-config.md) 第 3 节。）
 
 三条真实仓库反向验证：① 删掉 order 的 seata 段 → 红（回落 nacos）；② stock 的
 `registry.type` 改回 `nacos` → 红；③ 清单把 `athena-seata` 写成 `athena-seata-tc`
@@ -125,9 +129,10 @@ seata 会拿到一个空列表，然后**一句话都不报**（`getGroupListFro
 
 ## 6. 明确不做
 
-- **不擅自改 dev 的 seata 配置**：`application.yml` 里的 nacos 分支缺客户端依赖，改成 file
-  注册同样成立，但那会改变「本机 dev 要不要真跑分布式事务」的语义（需要本机有 seata-server），
-  留给单独一件；
+- ~~不擅自改 dev 的 seata 配置~~：第 62 件已经收口——dev 侧那段 nacos 一起就
+  `NoClassDefFoundError`，收成与 k8s 同一套（`application.yml` 说明「是什么」，
+  `application-k8s.yml` 只说「地址不一样」），见
+  [同一段 seata 配置，三份文件各写一遍](seata-config.md)；
 - 不把 seata-server 加进清单：有状态、要 store、要 TC 集群配置，和这份「参考清单」的定位不符；
 - 不因为 `enabled=false` 就给 `@GlobalTransactional` 加告警：关掉是清单上写明的事实，不是意外；
 - 不校验镜像里的 seata 版本与 TC 版本是否匹配（静态判断不了）。

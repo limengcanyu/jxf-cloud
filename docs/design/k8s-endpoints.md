@@ -1,5 +1,10 @@
 # 清单里写的那些名字，一半不在清单里
 
+> 这篇记的是第 60 件当时的现场：ConfigMap 里那两项是 `DB_HOST` 和 `NACOS_ADDR`。之后第 61
+> 件把 seata 改成 `file` 注册直连，`NACOS_ADDR` 已换成 `SEATA_SERVER_ADDR: athena-seata:8091`；
+> 第 62 件又把 dev 侧的 nacos 分支一并收掉。例子保留原样是为了看当时的判断过程，现在要核对的
+> 名字请以 `deploy/kubernetes/10-config.yaml` 为准（见 [seata-config.md](seata-config.md)）。
+
 `deploy/kubernetes/10-config.yaml` 里有这么两项：
 
 ```yaml

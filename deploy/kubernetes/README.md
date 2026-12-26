@@ -32,7 +32,7 @@ docker build -t athena/athena-gateway:1.0.0-SNAPSHOT \
 | 依赖 | 用途 | 清单里的默认地址 |
 | --- | --- | --- |
 | MySQL | `seata_user` / `seata_order` / `seata_stock` / `seata_point` 四个 schema | `athena-mysql:3306` |
-| Seata Server | 分布式事务，order/stock/point 需要。k8s 下客户端走 file 注册直连，不查注册中心，所以**集群里不需要 Nacos** | `athena-seata:8091`（`service-port`，不是 Web 端口；可用 `SEATA_SERVER_ADDR` 覆盖） |
+| Seata Server | 分布式事务，order/stock/point 需要。客户端走 `file` 注册直连 TC，不查注册中心，所以**集群里不需要 Nacos**；dev 与本清单共用同一套配置，只有地址不同 | `athena-seata:8091`（`service-port`，不是 Web 端口；可用 `SEATA_SERVER_ADDR` 覆盖） |
 | Kafka | point / alert 消费 `order.created`，以及可选的消费 lag 采集 | 由 `spring.kafka.bootstrap-servers` 指定 |
 | Prometheus + Grafana | 指标看板与告警 | 见 `deploy/monitoring` |
 
