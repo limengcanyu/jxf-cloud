@@ -275,6 +275,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 停机窗口：`terminationGracePeriodSeconds: 40` 与各服务 `spring.lifecycle.timeout-per-shutdown-phase: 20s` 必须配套——SIGTERM 之后 k8s 只等 40s 就 SIGKILL，Spring 只有在 `server.shutdown: graceful` 时才等在途请求，停机窗比 grace 长就会被切断。`python3 scripts/check_k8s_shutdown.py` 校验三件事：`server.shutdown` 是 `graceful`、停机窗显式声明（不吃 Spring 默认 30s）、grace ≥ 停机窗 + 10s 余量（留给 endpoint 摘除传播）。它读的是 `application.yml` 加上它 import 的 `athena-common.yml`，所以改公共配置会让受影响的四个服务一起报（见 [停机那 40 秒里到底发生了什么](docs/design/k8s-shutdown.md)）。
 
+探针语义：`liveness` 决定「要不要重启」，只能看进程自身；`readiness` 决定「要不要摘流量」，有库的服务必须看 `db`。`python3 scripts/check_health_groups.py` 校验四件事：有 `spring.datasource` 的模块 readiness 含 `db`、liveness 不含数据存储/消息类指示器、清单探针路径与组名一致、探针依赖的 `health` 端点确实被 expose。它读的是 `application.yml` 加上它 import 的 `athena-common.yml`，所以改公共配置会让受影响的四个服务一起报（见 [liveness 与 readiness 看着对称，语义正好相反](docs/design/health-groups.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
