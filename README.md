@@ -265,6 +265,8 @@ docker compose up -d
 
 端口两侧对账：`python3 scripts/check_k8s_ports.py` 按清单里的 `image: athena/<name>` 找到对应模块，把 `containerPort` 与该模块 `application.yml` 的 `server.port` 比一遍——两处各写一次同一个事实，改了这边忘了那边时探针照样落在 `containerPort` 里、校验全绿，服务却不在那个端口上监听。它由 `scripts/verify.sh` 的 `check_k8s` 与 CI 的 `Check k8s port mapping` 调起，改 `server.port` 就得同步清单（见 [清单的端口与服务端口对不上](docs/design/k8s-port-mapping.md)）。
 
+Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector` 选得到 Pod、`targetPort` 落在被选中 Pod 的容器端口里，以及 Deployment 的 `selector.matchLabels` 是 `template.labels` 的子集。端口错了是 Pod 起不来（很吵），这三条错了是 Pod 全绿但 503（很静），所以单独一条门禁（见 [Service 选不到 Pod](docs/design/k8s-service-wiring.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
