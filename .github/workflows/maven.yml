@@ -52,6 +52,11 @@ jobs:
       - name: Check k8s references
         run: python3 scripts/check_k8s_refs.py --root .
 
+      # 占位值：ConfigMap 里的 `change-me` 会直接生效；Secret 里的占位值必须登记，反过
+      # 来登记项一旦不再是占位就说明真凭据进了仓库。release.sh 不会看这两件事。
+      - name: Check placeholders
+        run: python3 scripts/check_placeholders.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test

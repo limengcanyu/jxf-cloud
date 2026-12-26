@@ -501,6 +501,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_refs.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 占位值体检：ConfigMap 里的占位值直接生效（凭据该放 Secret）；Secret 里的占位值必须
+  # 登记在 deploy/kubernetes/placeholders.txt，反过来登记项一旦不再是占位就说明真凭据
+  # 被提交进了仓库。release.sh 现在没有任何一步看这两件事。
+  if ! python3 "$ROOT_DIR/scripts/check_placeholders.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_placeholders.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob

@@ -1,0 +1,15 @@
+# 上线前必须替换的占位值登记表
+#
+# 格式：<namespace>/<Secret 名>/<key>
+#
+# scripts/check_placeholders.py 会拿这张表双向比：
+#   - Secret 里判为占位但没登记的项            → 红（新增的占位值没人知道，上线会漏换）
+#   - 登记了的项在清单里不再是占位、或找不到   → 红（要么真凭据被提交进了仓库，必须撤掉；
+#                                                要么已经换过而这一行没删）
+#
+# 增删 Secret 里的凭据时同步这里。DB_USERNAME 是 root，属于「该换但不是占位写法」，
+# 不登记在这张表里，上线前手工确认（见 docs/design/k8s-placeholders.md 第 6 节）。
+
+athena/athena-secret/DB_PASSWORD
+athena/athena-secret/JWT_PRIVATE_KEY
+athena/athena-secret/JWT_PUBLIC_KEY
