@@ -109,7 +109,7 @@
 
 时区修好之后 step4 转绿（空提交 `5771805` 的 step4 跑满约 800 秒 success），**整体仍然 failure**——失败点转移到第 7 步 `Smoke test gateway image`。这条路之前一直没被走到：12-10 起每次都在 step4 就死，第 6、7 步全是 skipped。
 
-本地复现（`athena/gateway:ci` + `SPRING_PROFILES_ACTIVE=k8s` + `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/`，与 CI 同参数）：
+本地复现（`athena/athena-gateway:ci` + `SPRING_PROFILES_ACTIVE=k8s` + `EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/`，与 CI 同参数）：
 
 | 端点 | 状态 |
 | --- | --- |

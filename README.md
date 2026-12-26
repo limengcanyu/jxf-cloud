@@ -261,6 +261,8 @@ docker compose up -d
 
 清单与整体回归用 `./scripts/verify.sh` 一条命令跑完（全量构建 + 全部用例 + 清单校验 + 指标闭环校验，失败只打摘要），只改清单时用 `./scripts/verify.sh --k8s-only`；开跑前它会先扫一遍 `ps`，同机有别的 `mvn` 在跑就提示一句（`--strict-quiet` 变失败，`--preflight-only` 只看这一项，见 [跑批前看看机器上还有谁](docs/design/verify-preflight.md)）；细节见 `TESTING.md`。指标闭环可以单独跑：`python3 scripts/check_metrics_consistency.py --root .`（带 `--selftest` 会自测这条检查本身，见 [发布指标闭环](docs/design/release-metrics-consistency.md)）；`TESTING.md` 与 `README.md` 里写死的计数（告警几条、curl 示例几条、规则几个文件几组）由 `python3 scripts/check_doc_numbers.py --root .` 对账，写错了会指出文件与行号（见 [文档数字对账](docs/design/doc-numbers-check.md)）。
 
+镜像构建按清单推导：`./scripts/build-images.sh` 会把 `deploy/kubernetes/*.yaml` 里声明的每个 `athena/*` 镜像都建一遍，并验一次结构（`/app/app.jar`、`/app/lib`、运行用户 10001）；`--list` 只看不建。清单加一个服务它就自动多验一个，CI 的 `Build runtime images` 就是调它（见 [清单声明 9 个镜像，CI 只构建 3 个](docs/design/image-build-coverage.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
