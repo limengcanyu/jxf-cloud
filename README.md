@@ -263,6 +263,8 @@ docker compose up -d
 
 镜像构建按清单推导：`./scripts/build-images.sh` 会把 `deploy/kubernetes/*.yaml` 里声明的每个 `athena/*` 镜像都建一遍，并验一次结构（`/app/app.jar`、`/app/lib`、运行用户 10001）；`--list` 只看不建。清单加一个服务它就自动多验一个，CI 的 `Build runtime images` 就是调它（见 [清单声明 9 个镜像，CI 只构建 3 个](docs/design/image-build-coverage.md)）。
 
+端口两侧对账：`python3 scripts/check_k8s_ports.py` 按清单里的 `image: athena/<name>` 找到对应模块，把 `containerPort` 与该模块 `application.yml` 的 `server.port` 比一遍——两处各写一次同一个事实，改了这边忘了那边时探针照样落在 `containerPort` 里、校验全绿，服务却不在那个端口上监听。它由 `scripts/verify.sh` 的 `check_k8s` 与 CI 的 `Check k8s port mapping` 调起，改 `server.port` 就得同步清单（见 [清单的端口与服务端口对不上](docs/design/k8s-port-mapping.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
