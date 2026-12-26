@@ -271,6 +271,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 上线前要换的值：`deploy/kubernetes/placeholders.txt` 登记每一项「上线前必须替换」的占位值，`python3 scripts/check_placeholders.py` 双向比——ConfigMap 里不许出现占位值（它直接生效）、Secret 里的占位值必须登记、登记项一旦不再是占位就报错（说明真凭据被提交进了仓库）。注意 `scripts/release.sh` 不看这些，发布前仍要人工确认 Secret（见 [上线前会漏换的那几个值](docs/design/k8s-placeholders.md)）。
 
+镜像 tag 与拉取策略：清单里的 tag 是 `1.0.0-SNAPSHOT`（可变），必须配 `imagePullPolicy: Always`。kubelet 判断要不要拉镜像只看节点本地有没有这个 tag 字符串、不看 digest，写成 `IfNotPresent` 的话重新 push 同一个 tag 后 Pod 重建仍用旧镜像——发布一路成功，跑的却是上一版。`python3 scripts/check_k8s_images.py` 校验三件事：每个容器有显式 tag、`athena/` 镜像的 tag 与 `pom.xml` 版本一致、可变 tag 配了 `Always`（见 [发布成功了，跑的还是上一版](docs/design/k8s-image-tags.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
