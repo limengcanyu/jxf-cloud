@@ -78,6 +78,11 @@ jobs:
       - name: Check k8s endpoints
         run: python3 scripts/check_k8s_endpoints.py --root .
 
+      # 清单里没有 Nacos 也没有 seata-server，而 application.yml 写的是「通过 Nacos 发现
+      # seata-server」。k8s profile 必须把 TC 地址显式定死，否则全局事务连不上且不报错
+      - name: Check seata k8s wiring
+        run: python3 scripts/check_seata_k8s.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test

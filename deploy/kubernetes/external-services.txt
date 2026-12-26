@@ -1,6 +1,6 @@
 # 集群外提供的主机名
 #
-# 清单里的 ConfigMap / Secret 会写一些主机名（DB_HOST、NACOS_ADDR、注册中心地址…）。
+# 清单里的 ConfigMap / Secret 会写一些主机名（DB_HOST、SEATA_SERVER_ADDR、注册中心地址…）。
 # k8s 的 apply 不检查跨对象引用：写了一个清单里没有的 Service 名，apply 照样全绿、Pod 照样
 # Running，只是永远连不上它。所以这里逐项登记「这份清单本来就不打算管它」的那些名字。
 #
@@ -10,5 +10,6 @@
 # 一行一个：<host>  # 原因
 
 athena-mysql    # 数据库：本机 Docker 的 mysql:8.4，生产用云数据库；有状态服务不进这份清单
-athena-nacos    # seata 的 registry：order / point / stock 的 seata.registry.type=nacos 指它，
-                # 项目主注册中心是 Eureka，Nacos 只为 seata-server 服务发现而存在，需环境提供
+athena-seata    # seata 的 TC（seata-server）：order / point / stock 在 k8s 下走 file 注册直连它，
+                # 不查注册中心，所以集群里不再需要 Nacos；有状态服务不进这份清单，需环境提供
+                # （名字可通过 SEATA_SERVER_ADDR 覆盖）

@@ -14,8 +14,14 @@ data:
   # 业务库（order/stock/point/user 各自的 schema 在同一个实例里）
   DB_HOST: athena-mysql
   DB_PORT: "3306"
-  # Seata 通过 Nacos 发现 seata-server，只有 order/stock/point 会用到
-  NACOS_ADDR: athena-nacos:8848
+  # 分布式事务的总开关。这份清单不含 seata-server，客户端连不上 TC 会让 Pod CrashLoop
+  # （globalTransactionScanner 是启动期 bean），所以默认关掉，别在清单里假装有 TC。
+  # 要开启：SEATA_ENABLED 改 true，同时确认下面的 SEATA_SERVER_ADDR 指向真实 TC。
+  SEATA_ENABLED: "false"
+  # seata 的 TC（seata-server）地址，只有 order/stock/point 会用到。
+  # 客户端走 file 注册 + 直连，不查注册中心——清单里没有 Nacos，也没有 seata-server。
+  # 端口是 seata-server 的 service-port（默认 server.port + 1000 = 8091），不是它的 Web 端口。
+  SEATA_SERVER_ADDR: athena-seata:8091
   # 容器里让 Boot 提前开启 liveness/readiness 探针分组
   MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
 ---

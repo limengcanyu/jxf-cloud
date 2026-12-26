@@ -11,3 +11,18 @@ eureka:
     registryFetchIntervalSeconds: 5
     serviceUrl:
       defaultZone: http://athena-eureka:8761/eureka/
+
+# k8s 环境：seata 显式开关 + 直连 TC，不查注册中心。
+# application.yml 里走的是 nacos 注册中心（${NACOS_ADDR}），而清单里既没有 Nacos 也没有
+# seata-server；SPRING_PROFILES_ACTIVE=k8s 又会覆盖掉 dev,eureka-client,seata 三个 profile，
+# 于是 k8s 下会一直去找不存在的 athena-nacos:8848。实测：seata 的 globalTransactionScanner
+# 是启动期 bean，连不上 TC 直接让上下文初始化失败、Pod CrashLoop——不是「起来之后事务不可用」。
+# 所以这份清单默认关掉分布式事务（清单里没有 TC 就别假装有），要开启就同时给
+# SEATA_ENABLED=true 和 SEATA_SERVER_ADDR，见 deploy/kubernetes/README.md。
+seata:
+  enabled: ${SEATA_ENABLED:false}
+  registry:
+    type: file
+  service:
+    grouplist:
+      default: ${SEATA_SERVER_ADDR:athena-seata:8091}

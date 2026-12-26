@@ -165,7 +165,7 @@ data:
   MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
   EUREKA_CLIENT_SERVICEURL_DEFAULTZONE: http://athena-eureka:8761/eureka/
   DB_HOST: {db_host}
-  NACOS_ADDR: {nacos}
+  SEATA_SERVER_ADDR: {seata}
 ---
 apiVersion: v1
 kind: Service
@@ -179,20 +179,20 @@ spec:
     - port: 8761
 """
 
-        def manifest(db_host="athena-mysql", nacos="athena-nacos:8848"):
-            return config.format(db_host=db_host, nacos=nacos)
+        def manifest(db_host="athena-mysql", seata="athena-seata:8091"):
+            return config.format(db_host=db_host, seata=seata)
 
-        # 1) 全部登记 → 零错误（3 个主机名：eureka 在清单里，mysql/nacos 在登记表）
+        # 1) 全部登记 → 零错误（3 个主机名：eureka 在清单里，mysql/seata 在登记表）
         write("deploy/kubernetes/10-config.yaml", manifest())
         write("deploy/kubernetes/external-services.txt",
-              "# 集群外提供\nathena-mysql   # 数据库\nathena-nacos   # 兼容地址\n")
+              "# 集群外提供\nathena-mysql   # 数据库\nathena-seata   # TC 地址\n")
         found, _, errors = check(tmp)
         if errors or found != 3:
             print("[k8s-endpoints] FAILED 自测：登记齐全时不该报错（found=%d）%s" % (found, errors))
             return 1
 
         # 2) 未登记的外部主机名
-        write("deploy/kubernetes/external-services.txt", "athena-nacos   # 兼容地址\n")
+        write("deploy/kubernetes/external-services.txt", "athena-seata   # TC 地址\n")
         _, _, errors = check(tmp)
         if not any("athena-mysql" in item and "没有这个 Service" in item for item in errors):
             print("[k8s-endpoints] FAILED 自测：未登记的 host 没被拦下 → %s" % errors)
@@ -200,9 +200,9 @@ spec:
 
         # 3) 指向写的 Service 名拼错（eureka 少一个字母）
         write("deploy/kubernetes/external-services.txt",
-              "athena-mysql\nathena-nacos\n")
+              "athena-mysql\nathena-seata\n")
         write("deploy/kubernetes/10-config.yaml",
-              manifest(nacos="http://athena-eurek:8761/eureka/"))
+              manifest(seata="http://athena-eurek:8761/eureka/"))
         _, _, errors = check(tmp)
         if not any("athena-eurek" in item for item in errors):
             print("[k8s-endpoints] FAILED 自测：拼错的服务名没被拦下 → %s" % errors)
@@ -211,14 +211,14 @@ spec:
         # 4) 登记悬空：登记了清单里已有的 Service
         write("deploy/kubernetes/10-config.yaml", manifest())
         write("deploy/kubernetes/external-services.txt",
-              "athena-mysql\nathena-nacos\nathena-eureka\n")
+              "athena-mysql\nathena-seata\nathena-eureka\n")
         _, _, errors = check(tmp)
         if not any("登记悬空" in item for item in errors):
             print("[k8s-endpoints] FAILED 自测：登记悬空没被拦下 → %s" % errors)
             return 1
 
         # 5) 集群外域名与 profile 名不该被当成主机名
-        write("deploy/kubernetes/external-services.txt", "athena-nacos\n")
+        write("deploy/kubernetes/external-services.txt", "athena-seata\n")
         write("deploy/kubernetes/10-config.yaml",
               manifest(db_host="mysql.prod.example.com"))
         found, _, errors = check(tmp)

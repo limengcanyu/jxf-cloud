@@ -542,6 +542,13 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_endpoints.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 依赖 seata 的服务在 k8s 下必须显式给出 TC 地址：application.yml 里走的是 nacos 注册
+  # 中心，而清单里既没有 Nacos 也没有 seata-server，全局事务会从头到尾连不上、却什么都不报。
+  if ! python3 "$ROOT_DIR/scripts/check_seata_k8s.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_seata_k8s.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob
