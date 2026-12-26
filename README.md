@@ -269,6 +269,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 引用与 Job 约束：`python3 scripts/check_k8s_refs.py` 验 `configMapKeyRef` / `secretKeyRef` / `envFrom` / volume 指向的名字与 key 都存在（apply 阶段 k8s 不校验这些），以及 Job 有 `activeDeadlineSeconds`——`backoffLimit` 只限重试次数，卡在锁或 DNS 上会一直挂着。回填 Job 的 600 秒上限就是这么来的（见 [引用悬空与 Job 的时长上限](docs/design/k8s-manifest-refs.md)）。
 
+上线前要换的值：`deploy/kubernetes/placeholders.txt` 登记每一项「上线前必须替换」的占位值，`python3 scripts/check_placeholders.py` 双向比——ConfigMap 里不许出现占位值（它直接生效）、Secret 里的占位值必须登记、登记项一旦不再是占位就报错（说明真凭据被提交进了仓库）。注意 `scripts/release.sh` 不看这些，发布前仍要人工确认 Secret（见 [上线前会漏换的那几个值](docs/design/k8s-placeholders.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
