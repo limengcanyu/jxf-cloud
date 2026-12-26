@@ -526,6 +526,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_shutdown.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 健康组语义：liveness 决定「要不要重启」，只能看进程自身；readiness 决定「要不要摘流量」，
+  # 有库的服务必须看 db。point 模块有可执行契约（HealthProbeIntegrationTest），但那是
+  # 一个服务，其余 8 个只有 yml 里的约定——约定不会自己守住。
+  if ! python3 "$ROOT_DIR/scripts/check_health_groups.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_health_groups.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob

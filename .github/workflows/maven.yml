@@ -68,6 +68,11 @@ jobs:
       - name: Check k8s shutdown window
         run: python3 scripts/check_k8s_shutdown.py --root .
 
+      # liveness 只能看进程自身（放进 db 会让「库抖一下」变成「全线重启」），有库的服务
+      # readiness 必须看 db（否则库挂了 Pod 仍 Ready，继续吐 500）
+      - name: Check health groups
+        run: python3 scripts/check_health_groups.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test
