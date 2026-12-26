@@ -36,6 +36,10 @@ metadata:
 spec:
   # Job 本身不能重跑，靠删除后重建；失败一次就停，避免反复打库
   backoffLimit: 0
+  # backoffLimit 只管「重试几次」，不管「一次跑多久」：连上了却卡在锁上、或 DNS 一直
+  # 解析不出来，Pod 会一直挂着占资源，而 ttlSecondsAfterFinished 只在 finished 之后生效。
+  # 一条 INSERT...SELECT 加一条 COUNT 自检，10 分钟足够；超了就是有东西在往上堆。
+  activeDeadlineSeconds: 600
   # 成功后一小时自动清理，日志在 Pod 里，别让它一直挂着
   ttlSecondsAfterFinished: 3600
   template:

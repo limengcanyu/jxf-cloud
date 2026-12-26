@@ -493,6 +493,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_wiring.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 引用完整性与 Job 约束：configMapKeyRef / secretKeyRef / envFrom / volume 指向的名字
+  # 与 key 必须真的存在（apply 阶段 k8s 不校验，运行时才 CreateContainerConfigError）；
+  # Job 必须有 activeDeadlineSeconds——backoffLimit 只管重试次数，卡住时会一直占着。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_refs.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_refs.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob
