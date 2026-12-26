@@ -277,6 +277,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 探针语义：`liveness` 决定「要不要重启」，只能看进程自身；`readiness` 决定「要不要摘流量」，有库的服务必须看 `db`。`python3 scripts/check_health_groups.py` 校验四件事：有 `spring.datasource` 的模块 readiness 含 `db`、liveness 不含数据存储/消息类指示器、清单探针路径与组名一致、探针依赖的 `health` 端点确实被 expose。它读的是 `application.yml` 加上它 import 的 `athena-common.yml`，所以改公共配置会让受影响的四个服务一起报（见 [liveness 与 readiness 看着对称，语义正好相反](docs/design/health-groups.md)）。
 
+清单外的主机名：ConfigMap 里 `DB_HOST: athena-mysql`、`NACOS_ADDR: athena-nacos:8848` 这些名字，必须对应清单里的 Service，或登记在 `deploy/kubernetes/external-services.txt`。`kubectl apply` 不检查跨对象引用，写一个不存在的名字照样 apply 成功，然后 Pod 永远连不上它。`python3 scripts/check_k8s_endpoints.py` 双向比：配置值指向的名字要么在清单里、要么登记过，登记过的名字一旦清单里已有同名 Service 就报「登记悬空」。注意 `athena-nacos` 是 seata 的 registry（order/point/stock），不是可选的兼容地址（见 [清单里写的那些名字，一半不在清单里](docs/design/k8s-endpoints.md)）。
+
 $(statefulset name)-$(ordinal)
 
 $(service name).$(namespace).svc.cluster.local
