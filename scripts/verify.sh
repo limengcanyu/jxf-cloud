@@ -509,6 +509,15 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_placeholders.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 镜像 tag 与拉取策略：tag 是 1.0.0-SNAPSHOT（可变），却写着 imagePullPolicy: IfNotPresent
+  # ——kubelet 只看节点本地有没有这个 tag 字符串、不看 digest，重新 push 同一 tag 后 Pod
+  # 重建不会重新拉取。发布一路成功、Pod 全 Running，跑的仍是上一版。CI 打的又是 :ci，
+  # 跟清单里的 tag 无关，所以这条只能在清单上静态判。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_images.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_images.py" --root "$ROOT_DIR" --selftest || return 1
+
   echo "[k8s] 结构校验（字段、探针接线、停机窗口）"
   python3 - "$dir" <<'PY'
 import glob

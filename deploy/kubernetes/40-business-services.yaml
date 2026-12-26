@@ -20,8 +20,10 @@ spec:
       terminationGracePeriodSeconds: 40
       containers:
         - name: app
+          # tag 是 SNAPSHOT（可变）：必须 Always。若写 IfNotPresent，重新 push 同一 tag 后
+          # Pod 重建仍用节点上的旧镜像——发布一路成功，跑的却是上一版（docs/design/k8s-image-tags.md）
           image: athena/athena-user-service:1.0.0-SNAPSHOT
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8041
@@ -99,8 +101,10 @@ spec:
       terminationGracePeriodSeconds: 40
       containers:
         - name: app
+          # tag 是 SNAPSHOT（可变）：必须 Always。若写 IfNotPresent，重新 push 同一 tag 后
+          # Pod 重建仍用节点上的旧镜像——发布一路成功，跑的却是上一版（docs/design/k8s-image-tags.md）
           image: athena/athena-order-service:1.0.0-SNAPSHOT
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8011
@@ -185,8 +189,10 @@ spec:
       terminationGracePeriodSeconds: 40
       containers:
         - name: app
+          # tag 是 SNAPSHOT（可变）：必须 Always。若写 IfNotPresent，重新 push 同一 tag 后
+          # Pod 重建仍用节点上的旧镜像——发布一路成功，跑的却是上一版（docs/design/k8s-image-tags.md）
           image: athena/athena-stock-service:1.0.0-SNAPSHOT
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8031
@@ -271,8 +277,10 @@ spec:
       terminationGracePeriodSeconds: 40
       containers:
         - name: app
+          # tag 是 SNAPSHOT（可变）：必须 Always。若写 IfNotPresent，重新 push 同一 tag 后
+          # Pod 重建仍用节点上的旧镜像——发布一路成功，跑的却是上一版（docs/design/k8s-image-tags.md）
           image: athena/athena-point-service:1.0.0-SNAPSHOT
-          imagePullPolicy: IfNotPresent
+          imagePullPolicy: Always
           ports:
             - name: http
               containerPort: 8021

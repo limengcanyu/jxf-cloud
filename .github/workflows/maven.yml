@@ -57,6 +57,11 @@ jobs:
       - name: Check placeholders
         run: python3 scripts/check_placeholders.py --root .
 
+      # 清单里的 tag 是 SNAPSHOT（可变）时必须配 imagePullPolicy: Always，否则重新 push
+      # 同一 tag 后 Pod 重建仍用节点上的旧镜像——发布成功、跑的却是上一版
+      - name: Check k8s image tags
+        run: python3 scripts/check_k8s_images.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test
