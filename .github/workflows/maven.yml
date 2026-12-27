@@ -99,6 +99,12 @@ jobs:
       - name: Check vendored code
         run: python3 scripts/check_vendored_code.py --root .
 
+      # 文档里提到的每个仓库内路径都要能打开：改名、搬目录、删文件不会有人来通知文档。
+      # 豁免清单（scripts/doc-links-waivers.txt）双向校验，历史段落能讲「删掉的那个文件」，
+      # 但豁免过期也要报错。
+      - name: Check doc links
+        run: python3 scripts/check_doc_links.py --root .
+
       # -Pexamples 把示例工程、-Pextensions 把按需组件并入同一次构建，避免长期不编译而腐化
       # 用 install 而非 verify：athena-bom 通过 import 引入，必须先落到本地仓库
       - name: Build, check style and test

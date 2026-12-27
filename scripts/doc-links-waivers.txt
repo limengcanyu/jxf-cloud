@@ -1,0 +1,12 @@
+# 文档里提到的路径，但文件确实不该存在——一行为一条：路径 + 原因。
+#
+# 只收「讲的是过去或示例」这一类：历史段落要能写出当时那个文件叫什么、示例 JSON 里要能写一个
+# 假路径，这些都不该被 `check_doc_links.py` 拦住。判断标准是——如果按现在的事实改文档，
+# 这句话就说不通了，才写在这里；能改就改文档，别往这里加。
+#
+# 门禁是双向的：这里收的路径在全仓库文档里再也找不到时，它会报「豁免过期」，要求删行。
+
+scripts/check_seata_k8s.py 第 61 件叫这个名字，第 62 件改名 check_seata_config.py；写旧名是为了讲清「改名」这件事
+components/athena-component-seata/src/main/resources/application-seata.yml 第 62 件删掉的那份 dev seata 配置；当时的目录还叫 components/，现在重组了
+docs/release/2026-12-14-order.md 发布详情示例 JSON 里的 ticketPath，是个假路径，不对应任何真实文件
+examples/redisson/example/locks/LockExamples.java 第 63 件 git rm 掉的 49 个外来文件之一；反向验证时就是放回它

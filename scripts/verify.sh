@@ -858,6 +858,13 @@ PYRUNBOOK
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_doc_numbers.py" --root "$ROOT_DIR" --selftest || return 1
+  # 文档里提到的每个仓库内路径都得能打开：改名、搬目录、删文件不会有人来通知文档，
+  # `docs/sql/alert.sql` 就从写下那天起指着一个不存在的 `docs/sql/README`。两处维护同一份
+  # 事实，只能靠对账。豁免清单双向校验——历史段落要能讲「删掉的那个文件」，但豁免过期也报错。
+  if ! python3 "$ROOT_DIR/scripts/check_doc_links.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_doc_links.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_scripts() {

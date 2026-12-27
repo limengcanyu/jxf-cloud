@@ -1,5 +1,6 @@
 -- 告警回执：Alertmanager webhook 记账 + 值班确认。
--- 由 athena-alert-service 使用，建库语句见 docs/sql/README 或各环境初始化脚本。
+-- 由 athena-alert-service 使用，建库与建表顺序见 docs/sql/README.md；
+-- 库名默认 alert（`spring.datasource.url` 里写的就是它），账号见 docs/sql/account.sql。
 
 CREATE TABLE IF NOT EXISTS `alert_event`
 (
