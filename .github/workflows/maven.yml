@@ -17,14 +17,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '25'
           cache: maven
+
+      # action 的版本号只写在上面的 `uses:` 里，仓库里没有东西看着它：写回 v4 不红，随手写个
+      # `@main` 也不红。这一条把「审过的版本」落成一份事实（scripts/ci-actions.txt），
+      # 两处必须一致。放在最前面：这几毫秒的检查不该排在十分钟的构建后面。
+      - name: Check CI actions
+        run: python3 scripts/check_ci_actions.py --root .
 
       # 有测试的模块必须进默认 reactor。只靠 -P 才跑得到的用例，本地 `mvn verify` 看不到，
       # 于是改坏了也不报——本地绿、CI 红。第 50 件之前的 redis 4 条与 sentinel 10 条就是这条缝。

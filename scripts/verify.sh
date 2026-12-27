@@ -872,6 +872,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_reactor_coverage.py" --root "$ROOT_DIR" --selftest || return 1
+  # CI 里 action 的版本号只写在 workflow 的 `uses:` 一处，仓库里没人看着它：写回 v4 不红，
+  # 随手写个 `@main` 也不红，而 CI 是唯一替人验证「能跑」的地方。审过的版本单独落一份清单
+  # （scripts/ci-actions.txt），两处的主版本必须一致，多登记少登记都算腐坏。
+  if ! python3 "$ROOT_DIR/scripts/check_ci_actions.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_ci_actions.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_alertmanager() {

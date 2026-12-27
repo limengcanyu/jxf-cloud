@@ -1,0 +1,5 @@
+# CI 用到的 GitHub Actions 与审过的版本。格式：<action> <主版本> <核对日期> [备注]
+# yml 里每一处 `uses:` 都要在这里对上：主版本一致、核对日期在 365 天内，多了少了都红。
+# 门禁：python3 scripts/check_ci_actions.py --root .
+actions/checkout    v7  2026-12-27  node24 运行时（v5 起，需 runner >= 2.327.1）；v6 起凭据落单独文件；v7 起 pull_request_target 不许签出 fork
+actions/setup-java  v6  2026-12-27  与 checkout v7 同期；v6 起的 ESM 迁移不改用法，jdkFile 改名 jdk-file（留了弃用别名）；Maven cache key 纳入 .mvn/extensions.xml
