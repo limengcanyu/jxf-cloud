@@ -32,7 +32,8 @@ metadata:
   namespace: athena
 type: Opaque
 stringData:
-  DB_USERNAME: root
+  # 业务账号，不是 root：建账号与授权见 docs/sql/account.sql（apply 清单前先在库里跑一遍）
+  DB_USERNAME: athena
   # 上线前必须替换，不要提交真实密码
   DB_PASSWORD: change-me
   # Base64 单行的 RSA 私钥/公钥，注入方式见 README「运行前置条件」；留空则登录接口无法签发 token

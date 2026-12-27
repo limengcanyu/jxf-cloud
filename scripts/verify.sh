@@ -509,6 +509,15 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_placeholders.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 连库账号：清单 Secret 里的 DB_USERNAME 是服务进程真正用的账号，而 check_placeholders
+  # 判的是「占位写法有没有换」——`root` 不是占位写法，它永远绿。这条另外管三件事：配置里
+  # 读的变量名必须与清单提供的 key 一致（alert 曾经读 `DB_USER`，注入在它身上静默不生效）、
+  # 账号不许是数据库管理员、账号必须在 docs/sql/account.sql 里有 CREATE USER。
+  if ! python3 "$ROOT_DIR/scripts/check_db_account.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_db_account.py" --root "$ROOT_DIR" --selftest || return 1
+
   # 镜像 tag 与拉取策略：tag 是 1.0.0-SNAPSHOT（可变），却写着 imagePullPolicy: IfNotPresent
   # ——kubelet 只看节点本地有没有这个 tag 字符串、不看 digest，重新 push 同一 tag 后 Pod
   # 重建不会重新拉取。发布一路成功、Pod 全 Running，跑的仍是上一版。CI 打的又是 :ci，

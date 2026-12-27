@@ -7,8 +7,9 @@
 #   - 登记了的项在清单里不再是占位、或找不到   → 红（要么真凭据被提交进了仓库，必须撤掉；
 #                                                要么已经换过而这一行没删）
 #
-# 增删 Secret 里的凭据时同步这里。DB_USERNAME 是 root，属于「该换但不是占位写法」，
-# 不登记在这张表里，上线前手工确认（见 docs/design/k8s-placeholders.md 第 6 节）。
+# 增删 Secret 里的凭据时同步这里。DB_USERNAME 不在这张表里：它不是占位写法，而是「用哪个
+# 账号」——由 scripts/check_db_account.py 管（不许是 root、必须在 docs/sql/account.sql 里有
+# CREATE USER，见 docs/design/db-account.md）。两个脚本判的是两件事，不合并。
 
 athena/athena-secret/DB_PASSWORD
 athena/athena-secret/JWT_PRIVATE_KEY

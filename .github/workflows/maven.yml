@@ -63,6 +63,11 @@ jobs:
       - name: Check placeholders
         run: python3 scripts/check_placeholders.py --root .
 
+      # 连库账号：占位值体检管不到「换成了 root」。另外判配置里读的变量名与清单提供的 key
+      # 是否一致——alert 曾经读 DB_USER 而清单只给 DB_USERNAME，注入在它身上一直没生效
+      - name: Check db account
+        run: python3 scripts/check_db_account.py --root .
+
       # 清单里的 tag 是 SNAPSHOT（可变）时必须配 imagePullPolicy: Always，否则重新 push
       # 同一 tag 后 Pod 重建仍用节点上的旧镜像——发布成功、跑的却是上一版
       - name: Check k8s image tags

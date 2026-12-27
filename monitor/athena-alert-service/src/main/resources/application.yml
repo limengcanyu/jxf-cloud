@@ -12,8 +12,8 @@ spring:
   # 消费 order.created 需要用消费去重表（athena_consumed_message）持久化 messageId
   datasource:
     url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/alert?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
-    username: ${DB_USER:root}
-    password: ${DB_PASSWORD:root}
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:}
     hikari:
       maximum-pool-size: 5
       minimum-idle: 1

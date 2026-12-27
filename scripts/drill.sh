@@ -478,7 +478,7 @@ drill_alert_receipt() {
 
   # 只验回执，不连 Kafka：关掉消费者，否则容器里没有 broker 会一直重连刷日志
   start_service drill-alert athena-alert-service 18085 \
-    DB_USER=root DB_PASSWORD="$MYSQL_PASSWORD" \
+    DB_USERNAME=root DB_PASSWORD="$MYSQL_PASSWORD" \
     SPRING_KAFKA_LISTENER_AUTO_STARTUP=false
 
   local base="http://127.0.0.1:18085" starts ends payload resolved body
@@ -853,7 +853,7 @@ drill_release_report() {
   mysql_file alert "$ROOT_DIR/docs/sql/alert.sql"
 
   start_service drill-release-alert athena-alert-service 18085 \
-    DB_USER=root DB_PASSWORD="$MYSQL_PASSWORD" \
+    DB_USERNAME=root DB_PASSWORD="$MYSQL_PASSWORD" \
     SPRING_KAFKA_LISTENER_AUTO_STARTUP=false
 
   local base="http://127.0.0.1:18085" stub reports code latest
