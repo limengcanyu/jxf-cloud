@@ -277,6 +277,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 文档里的路径：`python3 scripts/check_doc_links.py` 把「文档说文件在哪」和「文件真在哪」对一次账——Markdown 相对链接与正文里的仓库路径（`docs/`、`scripts/`、`deploy/` 等顶层目录打头的）都必须存在，改名、搬目录、删文件都会红。讲历史或示例的路径写进 `scripts/doc-links-waivers.txt`，清单双向校验，豁免过期同样报错（见 [文档里指的每个文件都得在](docs/design/doc-links.md)）。建库顺序见 [docs/sql/README.md](docs/sql/README.md)。
 
+配置变量：`python3 scripts/check_k8s_vars.py` 把「服务从环境变量里读什么」和「清单给了什么」对一次账——没有默认值又没人给的变量会让 Pod 起不来；默认值指向 `localhost` 的是集群里确定错的；Deployment 的 `env` 与它 `envFrom` 的 ConfigMap/Secret 同名 key 并存时，共享那份对它静默失效。确实不需要的写进 `deploy/kubernetes/vars-waivers.txt` 说明原因（见 [服务读的变量，清单得真的给](docs/design/k8s-env-vars.md)）。
+
 镜像 tag 与拉取策略：清单里的 tag 是 `1.0.0-SNAPSHOT`（可变），必须配 `imagePullPolicy: Always`。kubelet 判断要不要拉镜像只看节点本地有没有这个 tag 字符串、不看 digest，写成 `IfNotPresent` 的话重新 push 同一个 tag 后 Pod 重建仍用旧镜像——发布一路成功，跑的却是上一版。`python3 scripts/check_k8s_images.py` 校验三件事：每个容器有显式 tag、`athena/` 镜像的 tag 与 `pom.xml` 版本一致、可变 tag 配了 `Always`（见 [发布成功了，跑的还是上一版](docs/design/k8s-image-tags.md)）。
 
 停机窗口：`terminationGracePeriodSeconds: 40` 与各服务 `spring.lifecycle.timeout-per-shutdown-phase: 20s` 必须配套——SIGTERM 之后 k8s 只等 40s 就 SIGKILL，Spring 只有在 `server.shutdown: graceful` 时才等在途请求，停机窗比 grace 长就会被切断。`python3 scripts/check_k8s_shutdown.py` 校验三件事：`server.shutdown` 是 `graceful`、停机窗显式声明（不吃 Spring 默认 30s）、grace ≥ 停机窗 + 10s 余量（留给 endpoint 摘除传播）。它读的是 `application.yml` 加上它 import 的 `athena-common.yml`，所以改公共配置会让受影响的四个服务一起报（见 [停机那 40 秒里到底发生了什么](docs/design/k8s-shutdown.md)）。
