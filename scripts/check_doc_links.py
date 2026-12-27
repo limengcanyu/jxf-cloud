@@ -91,6 +91,10 @@ def normalize(token):
 def is_path_like(token):
     if any(bad in token for bad in NOT_A_PATH):
         return False
+    # 构建产物：`target/` 下的文件只在构建之后才有，文档里写它是在说「跑完会在哪」，
+    # 不能要求 checkout 下来就存在（CI 上就没有）
+    if token.startswith("target/") or "/target/" in token:
+        return False
     parts = token.count("/")
     if parts == 1 and "." not in token.rsplit("/", 1)[-1]:
         # 一级 + 无扩展名：kubectl 的资源名（deploy/athena-order）、目录名（examples/redisson）
@@ -200,6 +204,7 @@ def selftest():
     case("省略写法不报", {"README.md": "`services/x/src/main/resources/.../application.yml`\n"},
          None, 0)
     case("一级目录名不报", {"README.md": "kubectl rollout restart deploy/athena-order\n"}, None, 0)
+    case("构建产物不报", {"README.md": "跑完在 `services/a/target/a-1.0.0-execute.jar`\n"}, None, 0)
     case("豁免清单放行", {"README.md": "旧的 `scripts/renamed.py` 已经改名\n"},
          {"scripts/renamed.py": "第 62 件改名前"}, 0)
     case("豁免过期要报", {"README.md": "什么也没提\n"},

@@ -25,13 +25,13 @@
 3. **豁免**：悬空路径写进 `scripts/doc-links-waivers.txt`（一行一条「路径 + 原因」，`#` 打头是注释）。只收「讲的是过去或示例」这一类——历史段落要能写出当时那个文件叫什么、示例 JSON 里要能写一个假路径。判断标准：**如果按现在的事实改文档，这句话就说不通了**，才写在这里；能改就改文档。
 4. **豁免双向校验**：清单里那条路径在全部文档里再也找不到时也要报错——说明豁免过期了，该删行。否则清单只会越堆越长，最后没人知道哪条还有用。
 
-三类写法不算「具体路径」，直接跳过：含 `...`（省略写法，如 `src/main/resources/.../application.yml`）、含通配符/占位符/模板变量（`*`、`{}`、`$`、`<>`、`%`）、**只有一级且没有扩展名**（`deploy/athena-order` 是 kubectl 的资源名、`examples/redisson` 是目录名——一级无扩展名的写法太容易与命令、资源名混在一起）。`.mvn/` 不在白名单里：本仓库不用 Maven wrapper，`setup-java` 的 cache key 提到 `.mvn/extensions.xml` 是在讲上游 action 的行为。
+四类写法不算「具体路径」，直接跳过：含 `...`（省略写法，如 `src/main/resources/.../application.yml`）、含通配符/占位符/模板变量（`*`、`{}`、`$`、`<>`、`%`）、**只有一级且没有扩展名**（`deploy/athena-order` 是 kubectl 的资源名、`examples/redisson` 是目录名——一级无扩展名的写法太容易与命令、资源名混在一起）、**带 `target/` 的构建产物**（`services/athena-order-service/target/...-execute.jar` 只在构建之后才有，文档写它是在说「跑完会在哪」——这条是第一版漏掉的：本地构建过所以绿，CI 干净 checkout 就红）。`.mvn/` 不在白名单里：本仓库不用 Maven wrapper，`setup-java` 的 cache key 提到 `.mvn/extensions.xml` 是在讲上游 action 的行为。
 
 ## 实测与反向
 
-正向：`[doc-links] 583 条相对链接、700 处仓库路径引用、4 条豁免` + `OK`。四条豁免全是历史/示例：第 62 件改名前的 `check_seata_k8s.py`、第 62 件删掉的 `application-seata.yml`（当时目录还叫 `components/`）、发布详情示例 JSON 里的假 `ticketPath`、第 63 件 `git rm` 掉的 `LockExamples.java`。
+正向：`[doc-links] 583 条相对链接、699 处仓库路径引用、4 条豁免` + `OK`。四条豁免全是历史/示例：第 62 件改名前的 `check_seata_k8s.py`、第 62 件删掉的 `application-seata.yml`（当时目录还叫 `components/`）、发布详情示例 JSON 里的假 `ticketPath`、第 63 件 `git rm` 掉的 `LockExamples.java`。
 
-`--selftest` 十三种：一致 / 链接指向不存在的文件 / 链接指向目录算存在 / 外部链接与纯锚点不管 / 代码块里的路径仍然要查 / 代码块里的外部链接不管 / 行内代码里的路径要查 / 省略写法不报 / 一级目录名不报 / 豁免清单放行 / 豁免过期要报 / sql 注释里的路径要查 / sql 注释里的路径存在就放行。
+`--selftest` 十四种：一致 / 链接指向不存在的文件 / 链接指向目录算存在 / 外部链接与纯锚点不管 / 代码块里的路径仍然要查 / 代码块里的外部链接不管 / 行内代码里的路径要查 / 省略写法不报 / 一级目录名不报 / 豁免清单放行 / 豁免过期要报 / sql 注释里的路径要查 / sql 注释里的路径存在就放行。
 
 真实仓库反向四条：
 
