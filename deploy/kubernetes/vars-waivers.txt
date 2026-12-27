@@ -1,0 +1,11 @@
+# 清单没给、但服务确实在读的变量——一行为一条：Deployment 变量名 原因。
+#
+# 只收「集群里不需要它、默认值或覆盖值是刻意的」这一类。判断标准：如果按现在的事实改，
+# 要么清单里得加一个指向不存在依赖的值（更糟），要么服务在本机就跑不起来，才写在这里。
+#
+# 门禁是双向的：这里的组合如果不再触发任何判据（变量删了、清单补了），它会报「豁免过期」。
+
+athena-eureka SPRING_PROFILES_ACTIVE 共享 ConfigMap 给的是 k8s，eureka 还要 eureka-server 这个 profile，覆盖值是 ConfigMap 值的超集，不会丢掉 k8s
+athena-order KAFKA_BOOTSTRAP_SERVERS 集群里没有 Kafka broker（可靠消息走 outbox 表 + 定时补偿），Kafka 桥接与 lag 采集的开关默认关；真接 broker 时清单补这个变量
+athena-point KAFKA_BOOTSTRAP_SERVERS 同上：集群没有 broker，消费 lag 采集开关默认关；接 broker 时清单补这个变量
+athena-alert KAFKA_BOOTSTRAP_SERVERS 同上：集群没有 broker，订单事件消费走本地消息表轮询；接 broker 时清单补这个变量

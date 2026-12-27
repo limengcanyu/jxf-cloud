@@ -551,6 +551,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_endpoints.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 服务读的每个 `${VAR}` 与清单给的 key 对账：没有默认值又没人给的是 Pod 起不来，
+  # 默认值指向 localhost 的是「集群里确定错、只是碰巧被开关挡着」，同一 key 两处给值的是
+  # 一处静默失效。第 66 件只堵住了连库账号，这里把整类一次堵住。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_vars.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_vars.py" --root "$ROOT_DIR" --selftest || return 1
+
   # seata 的配置只有一份事实：dev 与 k8s 两侧不许各写一套。nacos 那条路的客户端不在
   # classpath 里，而 globalTransactionScanner 是启动期 bean，连不上 TC 服务就起不来。
   if ! python3 "$ROOT_DIR/scripts/check_seata_config.py" --root "$ROOT_DIR"; then
