@@ -94,6 +94,11 @@ jobs:
       - name: Check k8s env vars
         run: python3 scripts/check_k8s_vars.py --root .
 
+      # 镜像里 `USER app` 是非 root 的承诺，清单里 `runAsNonRoot: true` 才是强制：没有它，
+      # 镜像变回 root 时 Pod 照样起。runAsUser 必须等于 Dockerfile 的 `useradd --uid`
+      - name: Check k8s security context
+        run: python3 scripts/check_k8s_security.py --root .
+
       # seata 的配置只有一份事实：dev 与 k8s 不许各写一套。nacos 客户端不在 classpath 里，
       # 而 globalTransactionScanner 是启动期 bean，连不上 TC 服务就起不来
       - name: Check seata config

@@ -1,0 +1,9 @@
+# 没有按「非 root 运行」要求的容器——一行为一条：workload 名 原因。
+#
+# 只收外部镜像：本仓库 Dockerfile 构建的 athena/* 镜像必须写 `runAsNonRoot: true`，
+# 没有豁免这一说（镜像里 `USER app` 是承诺，清单里 `runAsNonRoot` 才是强制）。
+#
+# 门禁是双向的：这里的 workload 如果后来写了 `runAsNonRoot: true`，或者已经不在清单里，
+# 都会报「豁免过期」。
+
+athena-point-backfill mysql:8.4 是官方镜像，默认以 root 跑；这个 Job 只用 mysql 客户端做只读校验与回填，是一次性运维任务。要收口得先确认镜像里 mysql 用户的 UID 并在集群上验一遍，属于发布窗口内的事——提权、capability、seccomp 三项已经照收

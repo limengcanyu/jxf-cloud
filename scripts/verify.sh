@@ -559,6 +559,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_vars.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 镜像里 `USER app` 是非 root 的承诺，清单里 `runAsNonRoot: true` 才是强制——没有它，
+  # 镜像哪天变回 root，Pod 照样起、照样全绿。提权、capability、seccomp 三项默认都不是最紧的，
+  # 这里要求逐项表态；本地镜像的 runAsUser 必须等于 Dockerfile 里 `useradd --uid` 的号码。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_security.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_security.py" --root "$ROOT_DIR" --selftest || return 1
+
   # seata 的配置只有一份事实：dev 与 k8s 两侧不许各写一套。nacos 那条路的客户端不在
   # classpath 里，而 globalTransactionScanner 是启动期 bean，连不上 TC 服务就起不来。
   if ! python3 "$ROOT_DIR/scripts/check_seata_config.py" --root "$ROOT_DIR"; then

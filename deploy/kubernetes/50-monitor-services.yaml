@@ -55,6 +55,17 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
             failureThreshold: 3
+          # 非 root 与镜像对齐：Dockerfile 里是 `useradd --uid 10001` + `USER app`，这里写同一个 UID，
+          # 并要求 kubelet 核对（runAsNonRoot）——镜像哪天变回 root，Pod 起不来，而不是静默以 root 跑。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
           resources:
             requests:
               cpu: 100m
@@ -136,6 +147,16 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
             failureThreshold: 3
+          # 同 athena-eureka：非 root（UID 与 Dockerfile 一致）、不提权、drop ALL、seccomp RuntimeDefault。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
           resources:
             requests:
               cpu: 100m
@@ -221,6 +242,16 @@ spec:
             periodSeconds: 20
             timeoutSeconds: 3
             failureThreshold: 3
+          # 同 athena-eureka：非 root（UID 与 Dockerfile 一致）、不提权、drop ALL、seccomp RuntimeDefault。
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
           resources:
             requests:
               cpu: 100m

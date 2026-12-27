@@ -89,6 +89,15 @@ spec:
             - name: sql
               mountPath: /sql
               readOnly: true
+          # mysql 官方镜像默认以 root 跑；这个 Job 只做只读校验与回填，runAsNonRoot 的豁免写在
+          # deploy/kubernetes/security-waivers.txt，其余三项照收。
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
           resources:
             requests:
               cpu: 100m
