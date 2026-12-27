@@ -50,8 +50,10 @@ FENCE = "```"
 # 顶层目录是白名单：不在这里的（`.mvn/extensions.xml`、`node_modules/...`）不当仓库路径
 TOP_DIRS = ("docs", "scripts", "deploy", "services", "monitor", "common", "extensions",
             "examples", "components")
+# 路径到哪儿为止。中文行文里「路径——说明」很常见（把报错原文抄进文档时尤其常见），
+# 全角破折号、省略号、冒号都不该算进路径，否则会凭空造出一条不存在的路径。
 PATH_TOKEN = re.compile(
-    r"(?<![\w/.-])((?:%s)/[^\s`)\]，。、；;'\"<>|（(]*)" % "|".join(TOP_DIRS))
+    r"(?<![\w/.-])((?:%s)/[^\s`)\]，。、；;'\"<>|（(—…：]*)" % "|".join(TOP_DIRS))
 
 # 结尾的标点不是路径的一部分
 TAIL = ".,;:、。）)]}!?\"'`"
@@ -212,6 +214,9 @@ def selftest():
     case("sql 注释里的路径要查", {"docs/sql/a.sql": "-- 见 docs/sql/NOPE.md\nSELECT 1;\n"}, None, 1)
     case("sql 注释里的路径存在就放行", {"docs/sql/a.sql": "-- 见 docs/sql/README.md\nSELECT 1;\n",
                                        "docs/sql/README.md": "# sql\n"}, None, 0)
+    # 中文行文里「路径——说明」是常态（把报错原文抄进文档时更是），破折号不算路径的一部分
+    case("路径后面紧跟破折号", {"README.md": "入口是 `scripts/run.sh——改动者推之前跑的`\n",
+                                "scripts/run.sh": "#!/bin/sh\n"}, None, 0)
 
     failed = 0
     for name, files, waivers, expect in cases:
