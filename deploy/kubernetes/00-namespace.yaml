@@ -4,3 +4,10 @@ metadata:
   name: athena
   labels:
     app.kubernetes.io/part-of: athena-cloud
+    # PodSecurityAdmission 的 restricted 档位：由 apiserver 在 apply / create 时直接拒掉不合规的 Pod，
+    # 而不是等它起来之后靠运行期行为暴露。这份清单的 10 个容器都已逐条满足（见
+    # docs/design/pod-security-restricted.md），标签才是那条「有人真的在强制」的证据。
+    # enforce 拒；audit 记进审计日志；warn 在 kubectl 输出里提示——三档同值，免得只看一档时误判。
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

@@ -91,9 +91,13 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
-          # mysql 官方镜像默认以 root 跑；这个 Job 只做只读校验与回填，runAsNonRoot 的豁免写在
-          # deploy/kubernetes/security-waivers.txt，其余三项照收。
+          # mysql 官方镜像默认以 root 跑，但镜像里有 mysql 用户（uid=999 gid=999）：
+          # 以 999 跑 `mysql` 客户端连库、跑回填脚本已实测可行（只读根 + tmpfs /tmp + /sql 只读挂载），
+          # 所以不再登记 runAsNonRoot 豁免——restricted 档位不接受豁免，Pod 必须自己说清以谁跑。
           securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            runAsGroup: 999
             allowPrivilegeEscalation: false
             capabilities:
               drop:
