@@ -711,22 +711,9 @@ import sys
 root, monitoring = sys.argv[1], sys.argv[2]
 errors = []
 
-# 1. Java 里声明过的指标名（点分）→ Prometheus 下划线形式
-declared = set()
-for path in glob.glob(os.path.join(root, "**", "*.java"), recursive=True):
-    if os.path.sep + "target" + os.path.sep in path:
-        continue
-    with open(path, encoding="utf-8") as handle:
-        for match in re.finditer(r'"(athena\.[a-z0-9.\-]+)"', handle.read()):
-            declared.add(match.group(1).replace(".", "_").replace("-", "_"))
-
-# 不是我们自己的常量：Spring/Micrometer 自动提供
-external = {
-    "http_server_requests_seconds_count",
-    "hikaricp_connections_acquire_seconds_count",
-    "hikaricp_connections_usage_seconds_count",
-    "up",
-}
+# 指标名对账不在这里做：「表达式里出现的指标能不能在代码里找到」由
+# scripts/check_metrics_consistency.py 一条负责（它扫看板 + 告警规则 + promtool 测试，
+# 认三种声明形态，后缀循环剥）。这里只管看板结构——同一件事只留一处实现。
 
 # 2. 数据源 uid
 datasource_file = os.path.join(monitoring, "grafana", "provisioning", "datasources", "prometheus.yml")
@@ -767,15 +754,6 @@ for path in dashboards:
             expr = target.get("expr", "")
             if not expr:
                 errors.append("%s/%s: 查询为空" % (name, title))
-            for metric in set(re.findall(r"\b(athena_[a-z0-9_]+|[a-z_]+_seconds_count)\b", expr)):
-                base = metric
-                for suffix in ("_total", "_seconds", "_count"):
-                    if base.endswith(suffix):
-                        base = base[: -len(suffix)]
-                        break
-                if metric in external or base in declared:
-                    continue
-                errors.append("%s/%s: 指标 %s 在代码里找不到" % (name, title, metric))
         for where in [panel.get("datasource")] + [t.get("datasource") for t in panel.get("targets", [])]:
             if not where:
                 continue
@@ -783,7 +761,7 @@ for path in dashboards:
             if uid and uid not in uids:
                 errors.append("%s/%s: 数据源 uid=%s 未在 provisioning 里声明" % (name, title, uid))
 
-print("[monitoring] 面板 %d 个，代码里的指标 %d 个" % (len(dashboards), len(declared)))
+print("[monitoring] 面板 %d 个" % len(dashboards))
 if errors:
     for item in errors:
         print("[monitoring] FAILED " + item)

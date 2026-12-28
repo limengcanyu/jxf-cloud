@@ -1,0 +1,10 @@
+# 引用了、但不由本仓声明的指标
+#
+# scripts/check_metrics_consistency.py 要求看板面板、告警规则、promtool 测试的 expr 里出现的每个
+# athena 指标都能在 src/main 的 Java 里找到声明点（剥掉 Prometheus 的类型后缀后比）。
+#
+# 确实要引用一个外部来源的指标（将来的 athena 前缀 exporter、或是从别处抓来的同名 series）时，
+# 在这里登记，一行「指标名 原因」。指标名写剥后缀之后的 Prometheus 形式，例如 athena_external_probe_up。
+#
+# 双向校验：登记了但没有任何表达式再引用它，会报「豁免过期」，要求删掉这一行。
+# 现在为空：全仓 99 条查询表达式引用的指标，都能在代码里找到声明。
