@@ -19,6 +19,9 @@ spec:
     spec:
       # 20s 停机窗 + 20s 余量，必须大于 spring.lifecycle.timeout-per-shutdown-phase
       terminationGracePeriodSeconds: 40
+      volumes:
+        - name: tmp
+          emptyDir: {}
       containers:
         - name: app
           # tag 是 SNAPSHOT（可变）：必须 Always。若写 IfNotPresent，重新 push 同一 tag 后
@@ -69,6 +72,10 @@ spec:
                 - ALL
             seccompProfile:
               type: RuntimeDefault
+            readOnlyRootFilesystem: true
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
           resources:
             requests:
               cpu: 100m
