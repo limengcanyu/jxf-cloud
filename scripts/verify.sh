@@ -16,6 +16,7 @@
 #   ./scripts/verify.sh --rerun-failed               # 从最近一份日志认出失败模块，复跑它们（-pl :a,:b -am）
 #   ./scripts/verify.sh --rerun-failed /tmp/x.log    # 从指定日志认
 #   ./scripts/verify.sh --keep-containers            # 不清构建前后的本仓测试容器（默认清）
+#   ./scripts/verify.sh --no-auto-rerun             # 抖动导致失败时不自动重跑（默认重跑一次）
 #   ./scripts/verify.sh --selftest                   # 只跑脚本内自测（并发体检 / 抖动识别 / 变慢提示 / 失败模块）
 #
 # 环境变量：
@@ -34,6 +35,7 @@ RUN_SELFTEST=0
 RERUN_FAILED=""
 RERUN_ERRORS=0
 CLEAN_CONTAINERS=1
+CONTAINERS_AUTORERUN=1
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 LOG="${TMP_BASE}/athena-verify-$(date +%Y%m%d-%H%M%S).log"
@@ -53,6 +55,7 @@ while [ $# -gt 0 ]; do
     --preflight-only) PREFLIGHT_ONLY=1; shift ;;
     --selftest) RUN_SELFTEST=1; shift ;;
     --keep-containers) CLEAN_CONTAINERS=0; shift ;;
+    --no-auto-rerun) CONTAINERS_AUTORERUN=0; shift ;;
     --rerun-failed)
       shift
       if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then RERUN_FAILED="$1"; shift; else RERUN_FAILED="auto"; fi
@@ -83,6 +86,20 @@ clean_own_containers() {
   # shellcheck disable=SC2086
   docker rm -f $ids >/dev/null 2>&1 || true
   echo "[containers] ${when}：清掉本仓测试容器 ${count} 个（label=${OWN_TC_LABEL}）"
+}
+
+# 抖动导致失败时，要不要自动重跑一次（见 docs/design/testcontainers-killed-midrun.md）。
+# 三个条件同时成立才重跑：① 开工时同机有别的构建——抖动的前提，CI 上不成立，所以 CI 不会重跑；
+# ② 失败命中容器层症状（复用 failure_triage，不另写一套判据）；③ 还没重跑过。
+should_auto_rerun() {
+  local log="$1" triage
+  [ "$CONTAINERS_AUTORERUN" -eq 1 ] || return 1
+  [ "${ATHENA_AUTO_RERUN:-0}" -eq 0 ] || return 1
+  [ "${PREFLIGHT_CONCURRENT:-0}" -gt 0 ] || return 1
+  [ -f "$log" ] || return 1
+  triage="$(failure_triage <"$log")"
+  [ -n "$triage" ] || return 1
+  return 0
 }
 
 # ---- 同机并发构建体检（见 docs/design/verify-preflight.md） ----
@@ -448,13 +465,59 @@ SH
   return 0
 }
 
+AUTORUN_ERRORS=0
+autorun_selftest_fail() {
+  echo "[autorun] selftest FAILED $1"
+  AUTORUN_ERRORS=$((AUTORUN_ERRORS + 1))
+}
+
+autorun_selftest() {
+  local dir
+  dir="$(mktemp -d)"
+  cat > "$dir/flaky.log" <<'LOG'
+[ERROR] Tests run: 12, Failures: 0, Errors: 12, Skipped: 0 <<< FAILURE! -- in com.spring.cloud.stock.service.archive.StockAdjustArchiveTest
+Caused by: com.mysql.cj.jdbc.exceptions.CommunicationsException: Communications link failure
+[ERROR] Failed to execute goal org.apache.maven.plugins:maven-surefire-plugin:3.5.6:test
+[INFO] BUILD FAILURE
+LOG
+  cat > "$dir/clean.log" <<'LOG'
+[INFO] Tests run: 12, Failures: 0, Errors: 0, Skipped: 0
+[INFO] BUILD SUCCESS
+LOG
+
+  if ! PREFLIGHT_CONCURRENT=2 CONTAINERS_AUTORERUN=1 ATHENA_AUTO_RERUN=0 should_auto_rerun "$dir/flaky.log"; then
+    autorun_selftest_fail "并发 2 + 抖动日志应当自动重跑"
+  fi
+  if PREFLIGHT_CONCURRENT=0 CONTAINERS_AUTORERUN=1 ATHENA_AUTO_RERUN=0 should_auto_rerun "$dir/flaky.log"; then
+    autorun_selftest_fail "开工时同机没有别的构建（CI 就是这样）不该重跑"
+  fi
+  if PREFLIGHT_CONCURRENT=2 CONTAINERS_AUTORERUN=1 ATHENA_AUTO_RERUN=0 should_auto_rerun "$dir/clean.log"; then
+    autorun_selftest_fail "干净的日志不该触发重跑"
+  fi
+  if PREFLIGHT_CONCURRENT=2 CONTAINERS_AUTORERUN=1 ATHENA_AUTO_RERUN=1 should_auto_rerun "$dir/flaky.log"; then
+    autorun_selftest_fail "已经重跑过就不该再来一次"
+  fi
+  if PREFLIGHT_CONCURRENT=2 CONTAINERS_AUTORERUN=0 ATHENA_AUTO_RERUN=0 should_auto_rerun "$dir/flaky.log"; then
+    autorun_selftest_fail "--no-auto-rerun 时不该重跑"
+  fi
+
+  rm -rf "$dir"
+  if [ "$AUTORUN_ERRORS" -ne 0 ]; then
+    echo "[autorun] selftest 失败 ${AUTORUN_ERRORS} 条"
+    return 1
+  fi
+  echo "[autorun] selftest 5 条 OK（该重跑 / 并发为 0 不重跑 / 干净日志不重跑 / 只重跑一次 / --no-auto-rerun 可关）"
+  return 0
+}
+
 if [ "$RUN_SELFTEST" -eq 1 ]; then
   preflight_selftest || exit 1
   failure_triage_selftest || exit 1
   duration_selftest || exit 1
   rerun_selftest || exit 1
   containers_selftest || exit 1
-  echo "[selftest] 28 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较 + 5 条失败模块 + 4 条容器清理）"
+  autorun_selftest || exit 1
+  echo "[selftest] 33 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较 + 5 条失败模块 + 4 条容器清理 + 5 条自动重跑）"
   exit 0
 fi
 
@@ -1242,6 +1305,18 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   if [ "$STATUS" -ne 0 ]; then
     echo "===== BUILD FAILURE ($((SECONDS - START_SECONDS))s) ====="
     print_failures
+    if should_auto_rerun "$LOG"; then
+      echo
+      echo "===== 自动重跑一次 ====="
+      echo "  第 1 次失败是容器层的症状，且开工时有 ${PREFLIGHT_CONCURRENT} 个同机构建在跑。"
+      echo "  这不是代码结论：先清本仓容器，再只复跑失败的模块；重跑还红就按普通失败处理。"
+      clean_own_containers "重跑前"
+      PASS_ARGS=""
+      [ "$RUN_K8S" -eq 0 ] && PASS_ARGS="--no-k8s"
+      [ "$CONTAINERS_AUTORERUN" -eq 0 ] && PASS_ARGS="$PASS_ARGS --no-auto-rerun"
+      # shellcheck disable=SC2086
+      ATHENA_AUTO_RERUN=1 exec "$0" --rerun-failed "$LOG" -l "${LOG%.log}-rerun.log" $PASS_ARGS
+    fi
     exit 1
   fi
 
