@@ -67,7 +67,7 @@ class StockReconcilerControllerTest {
             runner.roundLock.lock();
             lockAcquired.countDown();
             try {
-                lockRelease.await();
+                lockRelease.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {

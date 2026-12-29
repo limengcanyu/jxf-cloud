@@ -150,7 +150,7 @@ class StockReconcilerTest {
             runner.roundLock.lock();
             acquired.countDown();
             try {
-                release.await();
+                release.await(30, TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {

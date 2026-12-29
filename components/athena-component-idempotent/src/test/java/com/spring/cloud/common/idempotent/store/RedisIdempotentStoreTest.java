@@ -103,7 +103,7 @@ class RedisIdempotentStoreTest {
             for (int i = 0; i < threads; i++) {
                 executor.execute(() -> {
                     try {
-                        startLine.await();
+                        startLine.await(30, TimeUnit.SECONDS);
                         if (store.setIfAbsent(key, Duration.ofMinutes(1))) {
                             success.incrementAndGet();
                         }

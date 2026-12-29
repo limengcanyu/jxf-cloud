@@ -136,6 +136,11 @@ jobs:
 
       # 测试连库没有读超时：库不响应时查询挂住，构建永远不结束（本地挂到 Ctrl+C，CI 挂到
       # 6 小时上限）。48 处容器构造统一带 connectTimeout/socketTimeout，漏一行不报错
+      # 测试里的 CountDownLatch.await() 没有上限时，前一步失败会变成用例永远不结束：
+      # 主线程挂死，或非 daemon 线程让 JVM 不退出、fork 卡住。统一带超时且不超过 60 秒
+      - name: Check test waits
+        run: python3 scripts/check_test_waits.py --root .
+
       - name: Check test timeouts
         run: python3 scripts/check_test_timeouts.py --root .
 

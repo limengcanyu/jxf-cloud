@@ -108,7 +108,7 @@ class StockReconcileRoundsTest {
         for (int i = 0; i < threads; i++) {
             Thread worker = new Thread(() -> {
                 try {
-                    start.await();
+                    start.await(30, TimeUnit.SECONDS);
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                     return;

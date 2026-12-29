@@ -119,7 +119,7 @@ class AlertNotifyRetrySchedulerTest {
             service.roundLock.lock();
             locked.countDown();
             try {
-                release.await();
+                release.await(30, java.util.concurrent.TimeUnit.SECONDS);
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } finally {
@@ -128,7 +128,7 @@ class AlertNotifyRetrySchedulerTest {
         }, "retry-round-holder");
         holder.start();
         try {
-            locked.await();
+            assertTrue(locked.await(5, java.util.concurrent.TimeUnit.SECONDS), "holder 线程没在 5 秒内拿到锁");
 
             AlertNotifyRetryService.RunResult result = service.runOnce();
 

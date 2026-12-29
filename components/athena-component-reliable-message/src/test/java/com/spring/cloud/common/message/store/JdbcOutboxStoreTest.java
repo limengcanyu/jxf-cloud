@@ -163,7 +163,9 @@ class JdbcOutboxStoreTest {
 
     private List<OutboxMessage> claimAfterGate(JdbcOutboxStore target, String owner, CountDownLatch gate)
             throws InterruptedException {
-        gate.await();
+        if (!gate.await(5, TimeUnit.SECONDS)) {
+            throw new IllegalStateException("gate 没在 5 秒内打开");
+        }
         return target.claim(owner, Instant.now(), LOCK_TIMEOUT, 20);
     }
 

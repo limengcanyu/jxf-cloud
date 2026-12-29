@@ -114,7 +114,7 @@ class RedisRateLimitStoreTest {
             for (int i = 0; i < threads; i++) {
                 executor.execute(() -> {
                     try {
-                        startLine.await();
+                        startLine.await(30, TimeUnit.SECONDS);
                         if (store.tryAcquire(key, 1, capacity, 1)) {
                             success.incrementAndGet();
                         }
