@@ -51,7 +51,9 @@ class OrderReconcilerTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_order")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     static {
         MYSQL.start();

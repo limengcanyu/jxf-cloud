@@ -84,7 +84,9 @@ class OrderCreatedKafkaIntegrationTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_order")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     /**
      * 启动上限放宽到 3 分钟：本机同时跑 MySQL 与业务容器时，KRaft 从 RECOVERY 到 RUNNING 偶尔会超过默认的 120 秒。

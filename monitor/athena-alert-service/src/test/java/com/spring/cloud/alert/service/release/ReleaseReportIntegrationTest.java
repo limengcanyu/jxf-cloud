@@ -54,7 +54,9 @@ class ReleaseReportIntegrationTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("alert")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     static {
         MYSQL.start();

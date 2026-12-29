@@ -34,7 +34,9 @@ class OrderKindAuditTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_order")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     /**
      * 老库形态：没有 {@code ck_order_kind}。

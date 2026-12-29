@@ -76,7 +76,9 @@ class PointCreditConsumerIntegrationTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_point")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     private static final KafkaContainer KAFKA = new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"))
             .withLabel("io.jxf.project", "jxf-cloud")

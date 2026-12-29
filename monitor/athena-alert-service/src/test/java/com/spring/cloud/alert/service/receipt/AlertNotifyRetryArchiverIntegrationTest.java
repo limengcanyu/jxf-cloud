@@ -41,7 +41,9 @@ class AlertNotifyRetryArchiverIntegrationTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("alert")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     private static final Instant OLD = Instant.parse("2026-01-01T00:00:00Z");
 

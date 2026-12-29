@@ -39,7 +39,9 @@ class PointExpireSchedulerTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_point")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     static {
         MYSQL.start();

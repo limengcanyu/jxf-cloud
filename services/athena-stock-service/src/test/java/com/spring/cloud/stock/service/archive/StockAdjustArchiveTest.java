@@ -43,7 +43,9 @@ class StockAdjustArchiveTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_stock")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     private static final ZoneId ZONE = StockTimes.ZONE;
 

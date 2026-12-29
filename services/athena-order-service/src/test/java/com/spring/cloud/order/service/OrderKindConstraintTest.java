@@ -29,7 +29,9 @@ class OrderKindConstraintTest {
             .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_order")
             .withUsername("test")
-            .withPassword("test");
+            .withPassword("test")
+            .withUrlParam("connectTimeout", "5000")
+            .withUrlParam("socketTimeout", "60000");
 
     /**
      * MySQL：CHECK 约束被违反。
