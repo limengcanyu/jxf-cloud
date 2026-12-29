@@ -46,6 +46,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class StockLedgerArchiveTest {
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_stock")
             .withUsername("test")
             .withPassword("test");

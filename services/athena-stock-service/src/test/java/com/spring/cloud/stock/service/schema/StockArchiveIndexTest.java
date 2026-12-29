@@ -37,6 +37,7 @@ class StockArchiveIndexTest {
     private static final int ROWS = 200_000;
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_stock")
             .withUsername("test")
             .withPassword("test");

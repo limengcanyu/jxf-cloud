@@ -33,6 +33,7 @@ class PointConflictArchiveTest {
     private static final ZoneId ZONE = ZoneId.of("Asia/Shanghai");
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_point")
             .withUsername("test")
             .withPassword("test");

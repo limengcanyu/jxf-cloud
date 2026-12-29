@@ -15,6 +15,7 @@
 #   ./scripts/verify.sh --strict-quiet               # 有别的构建在跑就直接退出 1（默认只提示）
 #   ./scripts/verify.sh --rerun-failed               # 从最近一份日志认出失败模块，复跑它们（-pl :a,:b -am）
 #   ./scripts/verify.sh --rerun-failed /tmp/x.log    # 从指定日志认
+#   ./scripts/verify.sh --keep-containers            # 不清构建前后的本仓测试容器（默认清）
 #   ./scripts/verify.sh --selftest                   # 只跑脚本内自测（并发体检 / 抖动识别 / 变慢提示 / 失败模块）
 #
 # 环境变量：
@@ -32,6 +33,7 @@ PREFLIGHT_ONLY=0
 RUN_SELFTEST=0
 RERUN_FAILED=""
 RERUN_ERRORS=0
+CLEAN_CONTAINERS=1
 TMP_BASE="${TMPDIR:-/tmp}"
 TMP_BASE="${TMP_BASE%/}"
 LOG="${TMP_BASE}/athena-verify-$(date +%Y%m%d-%H%M%S).log"
@@ -50,6 +52,7 @@ while [ $# -gt 0 ]; do
     --strict-quiet) STRICT_QUIET=1; shift ;;
     --preflight-only) PREFLIGHT_ONLY=1; shift ;;
     --selftest) RUN_SELFTEST=1; shift ;;
+    --keep-containers) CLEAN_CONTAINERS=0; shift ;;
     --rerun-failed)
       shift
       if [ $# -gt 0 ] && [ "${1#-}" = "$1" ]; then RERUN_FAILED="$1"; shift; else RERUN_FAILED="auto"; fi
@@ -58,6 +61,29 @@ while [ $# -gt 0 ]; do
     *) echo "未知参数: $1" >&2; usage >&2; exit 2 ;;
   esac
 done
+
+# ---- 本仓测试容器的标识与收尾清理（见 docs/design/testcontainers-own-label.md） ----
+# 清理只认本仓 label。不用 label=org.testcontainers=true —— 那是机器级作用域，
+# 同机别的仓库（jxf-boot / yichen-pay / yichen-mall / yichen-cloud …）并行跑的容器会被一起删。
+# 2026-12-28 第 73 件收尾就用机器级过滤删过 12 个，其中两个是别人刚起的构建。
+OWN_TC_LABEL="io.jxf.project=jxf-cloud"
+
+own_testcontainers() {
+  command -v docker >/dev/null 2>&1 || return 0
+  docker ps -aq --filter "label=${OWN_TC_LABEL}" 2>/dev/null || true
+}
+
+clean_own_containers() {
+  local when="${1:-构建后}" ids count
+  [ "$CLEAN_CONTAINERS" -eq 1 ] || return 0
+  command -v docker >/dev/null 2>&1 || return 0
+  ids="$(own_testcontainers)"
+  [ -n "$ids" ] || return 0
+  count="$(printf '%s\n' "$ids" | grep -c .)"
+  # shellcheck disable=SC2086
+  docker rm -f $ids >/dev/null 2>&1 || true
+  echo "[containers] ${when}：清掉本仓测试容器 ${count} 个（label=${OWN_TC_LABEL}）"
+}
 
 # ---- 同机并发构建体检（见 docs/design/verify-preflight.md） ----
 # 2026-12-24 全仓回归连挂两次，两次都不是代码：Redis 容器 started 但映射端口 refused、
@@ -358,12 +384,77 @@ rerun_selftest() {
   return 0
 }
 
+CONTAINERS_ERRORS=0
+containers_selftest_fail() {
+  echo "[containers] selftest FAILED $1"
+  CONTAINERS_ERRORS=$((CONTAINERS_ERRORS + 1))
+}
+
+# 用假 docker 验行为：机器级过滤会把别人的 ID 也带出来，这里必须看不见它们。
+containers_selftest() {
+  local dir out removed
+  dir="$(mktemp -d)"
+  cat > "$dir/docker" <<'SH'
+#!/usr/bin/env bash
+case "$1" in
+  ps)
+    case "$*" in
+      *"label=io.jxf.project=jxf-cloud"*)
+        [ "${FAKE_OWN_EMPTY:-0}" = "1" ] && exit 0
+        printf 'own1\nown2\n'
+        ;;
+      *) printf 'other1\nother2\n' ;;
+    esac
+    ;;
+  rm)
+    shift
+    for a in "$@"; do
+      [ "$a" = "-f" ] && continue
+      printf '%s\n' "$a" >> "${DOCKER_RM_LOG:-/dev/null}"
+    done
+    ;;
+esac
+exit 0
+SH
+  chmod +x "$dir/docker"
+
+  out="$(PATH="$dir:$PATH" DOCKER_RM_LOG="$dir/rm.log" clean_own_containers "自测" 2>&1)"
+  removed="$(sort "$dir/rm.log" 2>/dev/null | tr '\n' ' ')"
+  [ "$removed" = "own1 own2 " ] || containers_selftest_fail "只该删本仓容器（实际: ${removed:-无}）"
+  case "$out" in
+    *"清掉本仓测试容器 2 个"*) ;;
+    *) containers_selftest_fail "该报出清掉 2 个（实际: $out）" ;;
+  esac
+  case "$out" in
+    *other*) containers_selftest_fail "输出里不该出现别的仓库的容器" ;;
+  esac
+
+  rm -f "$dir/rm.log"
+  out="$(PATH="$dir:$PATH" FAKE_OWN_EMPTY=1 DOCKER_RM_LOG="$dir/rm.log" clean_own_containers "自测" 2>&1)"
+  [ -z "$out" ] || containers_selftest_fail "本仓没有容器时不该说话（实际: $out）"
+  [ -f "$dir/rm.log" ] && containers_selftest_fail "本仓没有容器时不该调 rm"
+
+  rm -f "$dir/rm.log"
+  out="$(PATH="$dir:$PATH" DOCKER_RM_LOG="$dir/rm.log" CLEAN_CONTAINERS=0 clean_own_containers "自测" 2>&1)"
+  [ -z "$out" ] || containers_selftest_fail "--keep-containers 时不该说话（实际: $out）"
+  [ -f "$dir/rm.log" ] && containers_selftest_fail "--keep-containers 时不该删任何容器"
+
+  rm -rf "$dir"
+  if [ "$CONTAINERS_ERRORS" -ne 0 ]; then
+    echo "[containers] selftest 失败 ${CONTAINERS_ERRORS} 条"
+    return 1
+  fi
+  echo "[containers] selftest 4 条 OK（只删本仓 / 报出个数 / 没有容器时不说话 / --keep-containers 一律不动）"
+  return 0
+}
+
 if [ "$RUN_SELFTEST" -eq 1 ]; then
   preflight_selftest || exit 1
   failure_triage_selftest || exit 1
   duration_selftest || exit 1
   rerun_selftest || exit 1
-  echo "[selftest] 24 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较 + 5 条失败模块）"
+  containers_selftest || exit 1
+  echo "[selftest] 28 条 OK（7 条并发体检 + 5 条抖动识别 + 7 条耗时比较 + 5 条失败模块 + 4 条容器清理）"
   exit 0
 fi
 
@@ -1124,10 +1215,13 @@ if [ "$K8S_ONLY" -eq 0 ]; then
 
   : > "$LOG" || { echo "无法写入日志文件: $LOG" >&2; exit 2; }
 
+  # 上一轮若被 kill，孤儿容器会占着内存，这一轮的容器就起不来。开工前先清本仓的。
+  clean_own_containers "开工前"
+
   START_SECONDS=$SECONDS
   "$MVN" -B -P"$PROFILES" $SELECT_ARGS clean install > "$LOG" 2>&1 &
   BUILD_PID=$!
-  trap 'kill "$BUILD_PID" 2>/dev/null' INT TERM
+  trap 'kill "$BUILD_PID" 2>/dev/null; clean_own_containers "被中断"' INT TERM
 
   while kill -0 "$BUILD_PID" 2>/dev/null; do
     sleep 5
@@ -1140,6 +1234,10 @@ if [ "$K8S_ONLY" -eq 0 ]; then
   STATUS=$?
   trap - INT TERM
   printf '\n'
+
+  # 失败时 Testcontainers 的 ryuk 不一定能收干净（JVM 被杀），成功时也顺手清一次：
+  # 无论哪种，本轮的容器都没用了，留着只会让下一轮更挤。
+  clean_own_containers "构建后"
 
   if [ "$STATUS" -ne 0 ]; then
     echo "===== BUILD FAILURE ($((SECONDS - START_SECONDS))s) ====="

@@ -29,6 +29,7 @@ class RedisIdempotentStoreTest {
 
     @Container
     private static final GenericContainer<?> REDIS = new GenericContainer<>(DockerImageName.parse("redis:7.4-alpine"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withExposedPorts(6379);
 
     private static LettuceConnectionFactory connectionFactory;

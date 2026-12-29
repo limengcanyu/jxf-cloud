@@ -42,6 +42,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class AlertNotifyRetryIntegrationTest {
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("alert")
             .withUsername("test")
             .withPassword("test");

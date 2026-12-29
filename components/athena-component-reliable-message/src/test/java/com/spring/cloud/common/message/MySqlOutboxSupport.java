@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 public final class MySqlOutboxSupport {
 
     public static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("athena_message")
             .withUsername("test")
             .withPassword("test");

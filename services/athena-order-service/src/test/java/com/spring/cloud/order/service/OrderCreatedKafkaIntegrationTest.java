@@ -81,6 +81,7 @@ class OrderCreatedKafkaIntegrationTest {
     private static final String STUB_MARK = "order-created-kafka";
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_order")
             .withUsername("test")
             .withPassword("test");
@@ -90,6 +91,7 @@ class OrderCreatedKafkaIntegrationTest {
      */
     private static final KafkaContainer KAFKA =
             new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"))
+                    .withLabel("io.jxf.project", "jxf-cloud")
                     .withStartupTimeout(Duration.ofMinutes(3))
                     .withEnv("KAFKA_HEAP_OPTS", "-Xmx512m -Xms256m");
 

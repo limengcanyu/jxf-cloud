@@ -84,6 +84,7 @@ class PlaceOrderDegradeIntegrationTest {
     private static final String STUB_MARK = "order-place-degrade";
 
     private static final MySQLContainer MYSQL = new MySQLContainer(DockerImageName.parse("mysql:8.4"))
+            .withLabel("io.jxf.project", "jxf-cloud")
             .withDatabaseName("seata_order")
             .withUsername("test")
             .withPassword("test");

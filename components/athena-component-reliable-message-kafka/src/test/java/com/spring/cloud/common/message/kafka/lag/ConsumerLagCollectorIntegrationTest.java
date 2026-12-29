@@ -39,7 +39,8 @@ class ConsumerLagCollectorIntegrationTest {
 
     private static final String GROUP = "athena-lag-it-" + UUID.randomUUID();
 
-    private static final KafkaContainer KAFKA = new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"));
+    private static final KafkaContainer KAFKA = new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"))
+            .withLabel("io.jxf.project", "jxf-cloud");
 
     static {
         KAFKA.start();

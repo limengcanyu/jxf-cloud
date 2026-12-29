@@ -55,7 +55,8 @@ class KafkaReliableMessageIntegrationTest {
     private static final String TOPIC = "athena.point.increase";
 
     private static final KafkaContainer KAFKA =
-            new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"));
+            new KafkaContainer(DockerImageName.parse("apache/kafka:3.9.1"))
+                    .withLabel("io.jxf.project", "jxf-cloud");
 
     static {
         KAFKA.start();
