@@ -1057,6 +1057,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_test_waits.py" --root "$ROOT_DIR" --selftest || return 1
+  # 同一个 topic 名在 6 处各写一遍（order 的常量、三个服务的 yml、两处 @KafkaListener 默认值）。
+  # 改一处漏一处不报错：改了 yml 忘改默认值、改了 key 名忘改注解（默认值静默顶上）、
+  # 生产与消费各写错一个字符（消息堆在 A，消费端 lag 一直是 0，恰好看不出来）。
+  if ! python3 "$ROOT_DIR/scripts/check_kafka_topics.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_kafka_topics.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。

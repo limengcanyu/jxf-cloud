@@ -141,6 +141,11 @@ jobs:
       - name: Check test waits
         run: python3 scripts/check_test_waits.py --root .
 
+      # 主题名在 6 处各写一遍：注解默认值与 yml 不一致、key 改名后默认值静默顶上、
+      # 生产与消费写错一个字符都会让消息堆在没人订的主题上，lag 一直是 0
+      - name: Check kafka topics
+        run: python3 scripts/check_kafka_topics.py --root .
+
       - name: Check test timeouts
         run: python3 scripts/check_test_timeouts.py --root .
 
