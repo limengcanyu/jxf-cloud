@@ -146,6 +146,11 @@ jobs:
       - name: Check kafka topics
         run: python3 scripts/check_kafka_topics.py --root .
 
+      # 告警的 for: 与手册正文的「持续 N」是同一份事实两处写；调 for: 时手册会静默
+      # 停在旧话（锚点与 <a id> 那两根线由 [runbook] / [alertmanager] 段管）
+      - name: Check alert for duration
+        run: python3 scripts/check_alert_for_duration.py --root .
+
       - name: Check test timeouts
         run: python3 scripts/check_test_timeouts.py --root .
 
