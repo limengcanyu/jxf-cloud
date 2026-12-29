@@ -90,15 +90,16 @@ clean_own_containers() {
 
 # 抖动导致失败时，要不要自动重跑一次（见 docs/design/testcontainers-killed-midrun.md）。
 # 三个条件同时成立才重跑：① 开工时同机有别的构建——抖动的前提，CI 上不成立，所以 CI 不会重跑；
-# ② 失败命中容器层症状（复用 failure_triage，不另写一套判据）；③ 还没重跑过。
+# ② 失败被归类成容器层抖动（failure_kind == flaky，与给人看的结论共用同一份分类——
+#    锁冲突归 lock-order，重跑必绿、绿了也不算证据，见 docs/design/failure-triage-attribution.md）；
+# ③ 还没重跑过。
 should_auto_rerun() {
-  local log="$1" triage
+  local log="$1"
   [ "$CONTAINERS_AUTORERUN" -eq 1 ] || return 1
   [ "${ATHENA_AUTO_RERUN:-0}" -eq 0 ] || return 1
   [ "${PREFLIGHT_CONCURRENT:-0}" -gt 0 ] || return 1
   [ -f "$log" ] || return 1
-  triage="$(failure_triage <"$log")"
-  [ -n "$triage" ] || return 1
+  [ "$(failure_kind "$log")" = "flaky" ] || return 1
   return 0
 }
 
@@ -210,31 +211,81 @@ triage_selftest_fail() {
   TRIAGE_ERRORS=$((TRIAGE_ERRORS + 1))
 }
 
-# stdin: 构建日志。命中连接层指纹就说出「这像抖动」，退出码恒 0（失败就是失败，不改判）。
-# 按症状认，不按用例类名：类名会改名会拆分，而容器层面的症状跨仓库都成立。
+# 参数：日志文件路径。输出一行分类：lock-order / flaky / 空。
+# 分类只算一次，给人看的结论与「要不要自动重跑」都消费它，不再各自 grep
+# （见 docs/design/failure-triage-attribution.md）。
+failure_kind() {
+  local log="$1"
+  [ -f "$log" ] || return 0
+  if [ -n "$(lock_hits "$log")" ]; then
+    echo lock-order
+    return 0
+  fi
+  if [ -n "$(container_hits "$log")" ]; then
+    echo flaky
+  fi
+  return 0
+}
+
+# 顺序敏感症状：锁冲突。单跑必绿、并发才现，不能被说成「抖动、单跑就绿」。
+# 不认 Duplicate entry：本仓幂等路径（捕 DuplicateKeyException）本来就会打它，算进来会天天误报。
+lock_hits() {
+  local log="$1" hits=""
+  grep -q 'Deadlock found when trying to get lock' "$log" \
+    && hits="${hits}InnoDB 死锁（Deadlock found when trying to get lock） / "
+  grep -q 'Lock wait timeout exceeded' "$log" \
+    && hits="${hits}锁等待超时（Lock wait timeout exceeded） / "
+  grep -q 'CannotAcquireLockException' "$log" && hits="${hits}CannotAcquireLockException / "
+  [ -n "$hits" ] && printf '%s' "${hits% / }"
+  return 0
+}
+
+# 连接层指纹，一个指纹一个名字：正则里并了两个指纹，就得报两个名字。
+# 例外：Connection refused 全都出现在已知容错行（下游故意不可达、启动期体检）时不算证据。
+container_hits() {
+  local log="$1" hits=""
+  if grep 'Connection refused' "$log" 2>/dev/null | grep -qvE '已转成 503|不影响启动'; then
+    hits="${hits}Connection refused / "
+  fi
+  grep -q 'Unable to connect to Redis' "$log" && hits="${hits}Unable to connect to Redis / "
+  grep -q 'Communications link failure' "$log" && hits="${hits}Communications link failure / "
+  grep -qE 'Could not (create|start) container|ContainerLaunchException' "$log" \
+    && hits="${hits}容器起不来（Could not start container） / "
+  grep -q 'HTTP/1\.1 header parser received no bytes' "$log" \
+    && hits="${hits}网关首个请求被断（header parser received no bytes） / "
+  grep -q 'Connection reset' "$log" && hits="${hits}对端断开（Connection reset） / "
+  grep -q '初始化.*表失败' "$log" && hits="${hits}建表时连不上库（初始化…表失败） / "
+  [ -n "$hits" ] && printf '%s' "${hits% / }"
+  return 0
+}
+
+# stdin: 构建日志。先分类再出话：锁冲突与抖动是两种失败，给的建议正好相反。
+# 退出码恒 0（失败就是失败，不改判）。
 failure_triage() {
-  local tmp hits=""
+  local tmp kind
   tmp="$(mktemp "${TMPDIR:-/tmp}/athena-triage.XXXXXX")" || return 0
   cat >"$tmp"
-  grep -q 'Connection refused' "$tmp" && hits="${hits}Connection refused / "
-  grep -q 'Unable to connect to Redis' "$tmp" && hits="${hits}Unable to connect to Redis / "
-  grep -q 'Communications link failure' "$tmp" && hits="${hits}Communications link failure / "
-  grep -qE 'Could not (create|start) container|ContainerLaunchException' "$tmp" \
-    && hits="${hits}容器起不来（Could not start container） / "
-  grep -qE 'HTTP/1\.1 header parser received no bytes|Connection reset' "$tmp" \
-    && hits="${hits}网关首个请求被断（header parser received no bytes） / "
-  grep -q '初始化.*表失败' "$tmp" && hits="${hits}建表时连不上库（初始化…表失败） / "
+  kind="$(failure_kind "$tmp")"
+  case "$kind" in
+  lock-order)
+    echo "-- 这是顺序敏感失败，不是同机抖动 --"
+    echo "   命中：$(lock_hits "$tmp")"
+    echo "   判据：单跑绿不算数——锁冲突要并发、或多类同 JVM 才现，别用「单跑就绿」结案"
+    echo "   下一步：看这个类与同期别的类是不是并发写同一张表（加锁顺序），别急着重跑"
+    ;;
+  flaky)
+    echo "-- 这像是同机抖动，不一定是代码 --"
+    echo "   命中：$(container_hits "$tmp")"
+    echo "   判据：单跑失败的那个类通常就绿（TESTING.md「同一台机器上并行跑测试的抖动」）"
+    echo "   想知道当时有没有别的构建：./scripts/verify.sh --preflight-only"
+    ;;
+  esac
   rm -f "$tmp"
-  [ -z "$hits" ] && return 0
-  echo "-- 这像是同机抖动，不一定是代码 --"
-  echo "   命中：${hits% / }"
-  echo "   判据：单跑失败的那个类通常就绿（TESTING.md「同一台机器上并行跑测试的抖动」）"
-  echo "   想知道当时有没有别的构建：./scripts/verify.sh --preflight-only"
   return 0
 }
 
 failure_triage_selftest() {
-  local out
+  local out tmpd
   out="$(printf 'Tests run: 5, Failures: 1\n<java.net.ConnectException: Unable to connect to localhost/127.0.0.1:59921: Connection refused>\n-- in com.example.FooTest\n' | failure_triage)"
   printf '%s\n' "$out" | grep -q '命中：Connection refused$' \
     || triage_selftest_fail "端口 refused 应命中那一类，且只列一行"
@@ -253,11 +304,41 @@ failure_triage_selftest() {
   printf '%s\n' "$out" | grep -qxF '   命中：Connection refused / Communications link failure / 建表时连不上库（初始化…表失败）' \
     || triage_selftest_fail "三类同现时应各一行、按指纹表顺序"
 
+  out="$(printf 'CannotAcquireLockException: SQL [INSERT INTO point_flow];\nDeadlock found when trying to get lock; try restarting transaction\njava.net.ConnectException: Connection refused\n' | failure_triage)"
+  printf '%s\n' "$out" | grep -q '顺序敏感' \
+    && ! printf '%s\n' "$out" | grep -q '这像是同机抖动' \
+    && ! printf '%s\n' "$out" | grep -q 'Connection refused' \
+    || triage_selftest_fail "死锁夹着连接噪音时只报锁，不能再说抖动、也不能列被牵连的指纹"
+
+  out="$(printf 'Deadlock found when trying to get lock; try restarting transaction\n' | failure_triage)"
+  printf '%s\n' "$out" | grep -q 'InnoDB 死锁' \
+    || triage_selftest_fail "死锁单现也要报出死锁这一类"
+
+  out="$(printf 'io.netty.channel.unix.Errors$NativeIoException: readAddress() failed: Connection reset by peer\n' | failure_triage)"
+  printf '%s\n' "$out" | grep -q '对端断开（Connection reset）' \
+    && ! printf '%s\n' "$out" | grep -q 'header parser' \
+    || triage_selftest_fail "Connection reset 要报自己的名字，不能冒充 header parser"
+
+  out="$(printf 'WARN DownstreamFailureFilter : 下游调用失败，已转成 503：route=dead-api Connection refused\nWARN OrderKindAudit : 没查成订单 kind 体检，不影响启动：Connection refused\n' | failure_triage)"
+  [ -z "$out" ] || triage_selftest_fail "只出现在容错行里的 refused 不算抖动证据"
+
+  tmpd="$(mktemp -d "${TMPDIR:-/tmp}/athena-triage-st.XXXXXX")" || return 1
+  printf 'Deadlock found when trying to get lock\n' >"$tmpd/lock.log"
+  printf 'Connection refused\n' >"$tmpd/flaky.log"
+  printf '[INFO] BUILD SUCCESS\n' >"$tmpd/ok.log"
+  [ "$(failure_kind "$tmpd/lock.log")" = "lock-order" ] \
+    || triage_selftest_fail "分类要能被重跑判定复用：锁冲突应归 lock-order（不是抖动，不重跑）"
+  [ "$(failure_kind "$tmpd/flaky.log")" = "flaky" ] \
+    || triage_selftest_fail "分类要能被重跑判定复用：连接层应归 flaky"
+  [ -z "$(failure_kind "$tmpd/ok.log")" ] \
+    || triage_selftest_fail "分类要能被重跑判定复用：干净日志应无分类"
+  rm -rf "$tmpd"
+
   if [ "$TRIAGE_ERRORS" -ne 0 ]; then
     echo "[triage] selftest 失败 ${TRIAGE_ERRORS} 条"
     return 1
   fi
-  echo "[triage] selftest 5 条 OK（端口 refused / 建表失败 / 干净日志 / 编译错误 / 三类同现且有序）"
+  echo "[triage] selftest 10 条 OK（端口 refused / 建表失败 / 干净日志 / 编译错误 / 三类同现且有序 / 死锁夹噪音只报锁 / 死锁单现 / Connection reset 报自己名字 / 容错行 refused 不算 / 分类可复用）"
   return 0
 }
 
@@ -500,13 +581,22 @@ LOG
   if PREFLIGHT_CONCURRENT=2 CONTAINERS_AUTORERUN=0 ATHENA_AUTO_RERUN=0 should_auto_rerun "$dir/flaky.log"; then
     autorun_selftest_fail "--no-auto-rerun 时不该重跑"
   fi
+  cat > "$dir/deadlock.log" <<'LOG'
+[ERROR] Tests run: 9, Failures: 0, Errors: 1, Skipped: 0 <<< ERROR! -- in com.spring.cloud.point.service.deduct.PointDeductServiceTest
+org.springframework.dao.CannotAcquireLockException: SQL [INSERT INTO point_flow(message_id, point_code, count, order_id, created_at) VALUES (?, ?, ?, ?, ?)]; Deadlock found when trying to get lock; try restarting transaction
+java.net.ConnectException: Connection refused
+[INFO] BUILD FAILURE
+LOG
+  if PREFLIGHT_CONCURRENT=2 CONTAINERS_AUTORERUN=1 ATHENA_AUTO_RERUN=0 should_auto_rerun "$dir/deadlock.log"; then
+    autorun_selftest_fail "锁冲突不是抖动：重跑必绿，绿了也不算证据，不该自动重跑"
+  fi
 
   rm -rf "$dir"
   if [ "$AUTORUN_ERRORS" -ne 0 ]; then
     echo "[autorun] selftest 失败 ${AUTORUN_ERRORS} 条"
     return 1
   fi
-  echo "[autorun] selftest 5 条 OK（该重跑 / 并发为 0 不重跑 / 干净日志不重跑 / 只重跑一次 / --no-auto-rerun 可关）"
+  echo "[autorun] selftest 6 条 OK（该重跑 / 并发为 0 不重跑 / 干净日志不重跑 / 只重跑一次 / --no-auto-rerun 可关 / 锁冲突不重跑）"
   return 0
 }
 
