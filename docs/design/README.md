@@ -104,3 +104,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 网关健康检查与 k8s 探针接线：`/actuator/health` 已可用，`deploy/kubernetes/` 已接 liveness / readiness 分组探针。注意**聚合端点不能当探针**——它含 `discoveryComposite`，没有注册中心时必然是 DOWN（见 [流水线为什么一直红](ci-timezone-red.md)）。
 - seata 的配置已收成一份事实（`application.yml` 说清开关/分组/`file` 注册，`application-k8s.yml` 只覆盖地址），但**分布式事务默认关着**：清单不含 seata-server，本机也没有，要开得自己起一个 TC（见 [同一段 seata 配置，三份文件各写一遍](seata-config.md)）。
 - `examples/redisson/` 那 49 个「Redisson 用法参考」已删除：它们是官方示例的拷贝（版权头还是 Nikita Koksharov）、包名被改成本项目前缀、没有 pom、从来没编译过（单独编 44 条错），见 [仓库里躺着 49 个别人的文件，包名还是我们的](vendored-code.md)。
+
+- 设计文档的「验证计划」是写代码之前的打算，落地时类名拆开、并进相邻的类，那一段不会有人回头改：648 处引用里 9 个名字在仓库里根本不存在，照着 `-Dtest=` 跑只会拿到 `No tests were executed`，见 [文档里点名的测试类，仓库里没有](doc-test-class-names.md)。
