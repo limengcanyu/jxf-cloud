@@ -1103,6 +1103,12 @@ PYRUNBOOK
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_doc_links.py" --root "$ROOT_DIR" --selftest || return 1
+  # `docs/design` 下每份设计文档都要在索引里挂上。索引 → 磁盘（链接能不能打开）由上一个脚本管，
+  # 磁盘 → 索引没人管：漏挂的文档等于埋在目录里的暗格，按索引翻的人永远不知道它在。
+  if ! python3 "$ROOT_DIR/scripts/check_design_index.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_design_index.py" --root "$ROOT_DIR" --selftest || return 1
 }
 
 check_scripts() {

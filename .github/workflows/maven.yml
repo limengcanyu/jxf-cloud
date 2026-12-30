@@ -125,6 +125,11 @@ jobs:
       - name: Check doc links
         run: python3 scripts/check_doc_links.py --root .
 
+      # docs/design 下每份设计文档都要在索引里挂上：索引 → 磁盘由上一步管，
+      # 磁盘 → 索引没人管，漏挂的文档按索引翻的人永远看不到
+      - name: Check design index
+        run: python3 scripts/check_design_index.py --root .
+
       # 发布脚本收进 `local x="$1"` 却没用它：bash 不报错、`bash -n` 也通过，
       # 第 118 件那个回滚历史数错的 bug 就是这么来的
       - name: Check release params
