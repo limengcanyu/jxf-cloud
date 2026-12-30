@@ -284,6 +284,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 文档里的路径：`python3 scripts/check_doc_links.py` 把「文档说文件在哪」和「文件真在哪」对一次账——Markdown 相对链接与正文里的仓库路径（`docs/`、`scripts/`、`deploy/` 等顶层目录打头的）都必须存在，改名、搬目录、删文件都会红。讲历史或示例的路径写进 `scripts/doc-links-waivers.txt`，清单双向校验，豁免过期同样报错（见 [文档里指的每个文件都得在](docs/design/doc-links.md)）。建库顺序见 [docs/sql/README.md](docs/sql/README.md)。
 
+设计文档的入口：`python3 scripts/check_design_index.py` 把「`docs/design/` 里有哪些文档」和「索引 `docs/design/README.md` 挂了哪些」对一次账——每份设计文档都要在索引里以链接形式出现，只认 `](路径.md)`、不认正文提到，带锚点算挂上。漏挂的文档在目录里就是暗格：搜得到的人能看，按索引翻的人永远不知道它在。反方向（索引里有、磁盘没有）由上面的路径门禁管。
+
 配置变量：`python3 scripts/check_k8s_vars.py` 把「服务从环境变量里读什么」和「清单给了什么」对一次账——没有默认值又没人给的变量会让 Pod 起不来；默认值指向 `localhost` 的是集群里确定错的；Deployment 的 `env` 与它 `envFrom` 的 ConfigMap/Secret 同名 key 并存时，共享那份对它静默失效。确实不需要的写进 `deploy/kubernetes/vars-waivers.txt` 说明原因（见 [服务读的变量，清单得真的给](docs/design/k8s-env-vars.md)）。
 
 门禁有没有人在跑：`python3 scripts/check_gate_wiring.py` 把 `scripts/` 下的门禁清单和两个执行入口（本地 `scripts/verify.sh`、CI `.github/workflows/maven.yml`）对一次账。没人调用的门禁和没写过一样，差别只是报错时还多一层「CI 全绿」——实测 CI 就比本地少 4 个。CI 上确实跑不了的写进 `scripts/ci-skip.txt` 说明原因，清单双向校验（见 [写出来的门禁，两个入口都得真的调用它](docs/design/gate-wiring.md)）。
