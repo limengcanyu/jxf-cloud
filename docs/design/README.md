@@ -106,3 +106,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - `examples/redisson/` 那 49 个「Redisson 用法参考」已删除：它们是官方示例的拷贝（版权头还是 Nikita Koksharov）、包名被改成本项目前缀、没有 pom、从来没编译过（单独编 44 条错），见 [仓库里躺着 49 个别人的文件，包名还是我们的](vendored-code.md)。
 
 - 设计文档的「验证计划」是写代码之前的打算，落地时类名拆开、并进相邻的类，那一段不会有人回头改：648 处引用里 9 个名字在仓库里根本不存在，照着 `-Dtest=` 跑只会拿到 `No tests were executed`，见 [文档里点名的测试类，仓库里没有](doc-test-class-names.md)。
+
+- 基线句里那 17 个模块的用例数是上一轮构建的读数，每加一条用例就得手工改一项再改总数，改漏没人喊：现在从 `target/surefire-reports` 里数出来对账，报告不全就跳过，见 [1002 条这个数是数出来的，不是记下来的](test-case-counts.md)。

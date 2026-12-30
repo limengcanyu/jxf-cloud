@@ -296,6 +296,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 文档点名的测试类：`python3 scripts/check_test_class_names.py` 把「设计文档说这件事有测试守着」和「仓库里真有这个类」对一次账——文档里出现的每个测试类名都要在 `src/test/java` 下找得到同名 `.java`。设计文档的「验证计划」是写下那天的事实，落地时类名常常拆开、抽成 `IntegrationTest`、并进相邻的类，那一段没人回头改；盘查 648 处引用有 9 个在仓库里找不到，照着文档里那个名字跑 `-Dtest=` 只会拿到 `No tests were executed`，而文档还在说这件事有人守着。确实要提到别的仓库的类（`verify-preflight` 里「同一台机器上还有谁在跑」那类说明），写进 `docs/test-class-waivers.txt`，清单双向校验、豁免过期同样报错（见 [文档里点名的测试类，仓库里没有](docs/design/doc-test-class-names.md)）。
 
+用例数得从构建产物里数：`python3 scripts/check_test_cases.py` 把 `TESTING.md` 基线句里那串「1002 条全绿——common-core 1 / … / alert 271」和 `target/surefire-reports` 的读数对一次账——17 个模块的逐项数与合计都要对上。这串数字是上一轮构建的回忆，每加一条用例就得手工改一项再改总数：改漏没人知道，改错更糟（本项目就出现过文档写 986、CI 实际 1000）。报告不全时（单模块 `-m`、`--k8s-only`、刚 `clean`）跳过，不拿不完整的数据判红（见 [1002 条这个数是数出来的，不是记下来的](docs/design/test-case-counts.md)）。
+
 配置变量：`python3 scripts/check_k8s_vars.py` 把「服务从环境变量里读什么」和「清单给了什么」对一次账——没有默认值又没人给的变量会让 Pod 起不来；默认值指向 `localhost` 的是集群里确定错的；Deployment 的 `env` 与它 `envFrom` 的 ConfigMap/Secret 同名 key 并存时，共享那份对它静默失效。确实不需要的写进 `deploy/kubernetes/vars-waivers.txt` 说明原因（见 [服务读的变量，清单得真的给](docs/design/k8s-env-vars.md)）。
 
 门禁有没有人在跑：`python3 scripts/check_gate_wiring.py` 把 `scripts/` 下的门禁清单和两个执行入口（本地 `scripts/verify.sh`、CI `.github/workflows/maven.yml`）对一次账。没人调用的门禁和没写过一样，差别只是报错时还多一层「CI 全绿」——实测 CI 就比本地少 4 个。CI 上确实跑不了的写进 `scripts/ci-skip.txt` 说明原因，清单双向校验（见 [写出来的门禁，两个入口都得真的调用它](docs/design/gate-wiring.md)）。
