@@ -18,7 +18,8 @@
    （`docs/` `scripts/` `deploy/` `services/` `monitor/` `common/` `extensions/` `examples/`
    `components/`），跳过三类明显不是路径的写法：含 `...`（省略写法）、含通配符/占位符、
    只有一级且没有扩展名（`deploy/athena-order` 是 kubectl 的资源名，`examples/redisson` 是
-   目录名——一级无扩展名的写法太容易与命令、资源名混在一起）；
+   目录名——一级无扩展名的写法太容易与命令、资源名混在一起）。`docs/runbook.md:109` 这种
+   「路径 + 行号」里的行号是坐标，不是路径的一部分，剥掉后按文件本身判（行号不校验）；
 3. 悬空路径写在 `scripts/doc-links-waivers.txt` 里算豁免（一行一个路径 + 原因），但清单要双向
    对账：豁免的那条路径在全部文档里**再也找不到**时也要报错——说明豁免过期了，该删行。否则
    清单只会越堆越长，最后没人知道哪条还有用。
@@ -58,6 +59,12 @@ PATH_TOKEN = re.compile(
 # 结尾的标点不是路径的一部分
 TAIL = ".,;:、。）)]}!?\"'`"
 
+# `路径:行号` 是「指路坐标」：`docs/runbook.md:109` 的文件名是 `runbook.md`，行号只说去哪一行。
+# 旧版把 `:109` 一起当路径，于是「文件明明存在」被报成「路径不存在」，而报错还建议
+# 「改成真实路径」——照着改只会越改越乱。只认冒号 + 纯数字（可带范围/逗号列表），
+# `docs/a.md:b` 这种不算行号、仍按整体判。行号本身不校验：它是坐标，脚本一改就漂。
+LINE_SUFFIX = re.compile(r":\d+(?:[-,]\d+)*$")
+
 # 这些字符说明它不是一条具体路径：省略写法、通配符、占位符、模板变量
 NOT_A_PATH = ("...", "*", "{", "}", "$", "<", ">", "%", "?")
 
@@ -85,8 +92,13 @@ def strip_inline_code(line):
 
 
 def normalize(token):
-    """去掉锚点、查询串与结尾的斜杠/标点，得到真正要比对的路径。"""
+    """去掉锚点、查询串、行号后缀与结尾的斜杠/标点，得到真正要比对的路径。"""
     token = token.split("#", 1)[0].split("?", 1)[0]
+    # 先剥结尾标点再剥行号，最后再剥一次标点。抄报错原文时写的是
+    # `docs/runbook.md:109: ...`（`文件:行号: 说明` 是 grep 与编译器的标准格式），
+    # 结尾那个冒号如果不先去掉，`:\d+$` 就匹配不上行号。
+    token = token.rstrip("/" + TAIL)
+    token = LINE_SUFFIX.sub("", token)
     return token.rstrip("/" + TAIL)
 
 
@@ -217,6 +229,17 @@ def selftest():
     # 中文行文里「路径——说明」是常态（把报错原文抄进文档时更是），破折号不算路径的一部分
     case("路径后面紧跟破折号", {"README.md": "入口是 `scripts/run.sh——改动者推之前跑的`\n",
                                 "scripts/run.sh": "#!/bin/sh\n"}, None, 0)
+    # `路径:行号` 里的行号是坐标不是路径（第 79 件抄报错原文时被误判成「路径不存在」）
+    case("路径带行号不报", {"README.md": "见 `docs/runbook.md:109`\n", "docs/runbook.md": "# 手册\n"},
+         None, 0)
+    case("路径带行号范围不报", {"README.md": "见 scripts/verify.sh:340-350\n",
+                                "scripts/verify.sh": "#!/bin/sh\n"}, None, 0)
+    case("路径带行号列表不报", {"README.md": "见 docs/a.md:12,18 与 docs/a.md:12-18,40\n",
+                                "docs/a.md": "# a\n"}, None, 0)
+    case("路径带行号但文件不存在仍要报", {"README.md": "见 docs/NOPE.md:12\n"}, None, 1)
+    # 抄报错原文是 `文件:行号: 说明`，行号后面还跟一个冒号
+    case("抄报错原文带行号也剥", {"README.md": "FAILED: docs/runbook.md:109: 某条判据没过\n",
+                                  "docs/runbook.md": "# 手册\n"}, None, 0)
 
     failed = 0
     for name, files, waivers, expect in cases:
