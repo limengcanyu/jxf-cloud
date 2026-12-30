@@ -108,3 +108,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 设计文档的「验证计划」是写代码之前的打算，落地时类名拆开、并进相邻的类，那一段不会有人回头改：648 处引用里 9 个名字在仓库里根本不存在，照着 `-Dtest=` 跑只会拿到 `No tests were executed`，见 [文档里点名的测试类，仓库里没有](doc-test-class-names.md)。
 
 - 基线句里那 17 个模块的用例数是上一轮构建的读数，每加一条用例就得手工改一项再改总数，改漏没人喊：现在从 `target/surefire-reports` 里数出来对账，报告不全就跳过，见 [1002 条这个数是数出来的，不是记下来的](test-case-counts.md)。
+
+- 手册里「第一眼看」那句 `curl 127.0.0.1:8020/order/reconciler` 的端口是编的：order-service 听在 8011，全仓库只有这三行有 8020。`[runbook]` 管端点、`[k8s-ports]` 管清单，手册里的「IP:端口」两边都不属于，见 [手册让你敲的那个端口，服务没在听](runbook-addresses.md)。

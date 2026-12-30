@@ -298,6 +298,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 用例数得从构建产物里数：`python3 scripts/check_test_cases.py` 把 `TESTING.md` 基线句里那串「1002 条全绿——common-core 1 / … / alert 271」和 `target/surefire-reports` 的读数对一次账——17 个模块的逐项数与合计都要对上。这串数字是上一轮构建的回忆，每加一条用例就得手工改一项再改总数：改漏没人知道，改错更糟（本项目就出现过文档写 986、CI 实际 1000）。报告不全时（单模块 `-m`、`--k8s-only`、刚 `clean`）跳过，不拿不完整的数据判红（见 [1002 条这个数是数出来的，不是记下来的](docs/design/test-case-counts.md)）。
 
+手册里的地址：`python3 scripts/check_runbook_addresses.py` 把 `docs/runbook.md` 里让值班复制粘贴的`127.0.0.1:端口` 和服务的 `server.port` 对一次账——端口必须是某个模块真的在听的那个，路径首段能对上是哪个服务时还得是**那个**服务的（`/stock/…` 配 8031，配成 8011 也是错的）。`[runbook]` 管端点存在与 curl 示例存在、`[k8s-ports]` 管 `containerPort` 与 `server.port`，而手册里的「IP:端口」这两边都不属于，服务端口在第四处被抄了一遍：实测 order-service 听在 8011，手册三处写 8020（全仓库只有这三行有这个数），照着敲拿到 `Connection refused`（见 [手册让你敲的那个端口，服务没在听](docs/design/runbook-addresses.md)）。
+
 配置变量：`python3 scripts/check_k8s_vars.py` 把「服务从环境变量里读什么」和「清单给了什么」对一次账——没有默认值又没人给的变量会让 Pod 起不来；默认值指向 `localhost` 的是集群里确定错的；Deployment 的 `env` 与它 `envFrom` 的 ConfigMap/Secret 同名 key 并存时，共享那份对它静默失效。确实不需要的写进 `deploy/kubernetes/vars-waivers.txt` 说明原因（见 [服务读的变量，清单得真的给](docs/design/k8s-env-vars.md)）。
 
 门禁有没有人在跑：`python3 scripts/check_gate_wiring.py` 把 `scripts/` 下的门禁清单和两个执行入口（本地 `scripts/verify.sh`、CI `.github/workflows/maven.yml`）对一次账。没人调用的门禁和没写过一样，差别只是报错时还多一层「CI 全绿」——实测 CI 就比本地少 4 个。CI 上确实跑不了的写进 `scripts/ci-skip.txt` 说明原因，清单双向校验（见 [写出来的门禁，两个入口都得真的调用它](docs/design/gate-wiring.md)）。
