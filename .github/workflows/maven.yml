@@ -187,6 +187,11 @@ jobs:
           status=${PIPESTATUS[0]}
           exit "$status"
 
+      # 必须在上一步之后：它要从 target/surefire-reports 里数用例，
+      # 与 TESTING.md 基线句里那 17 个模块的数字对账
+      - name: Check test case counts
+        run: python3 scripts/check_test_cases.py --root .
+
       # k8s 清单里声明的镜像全部构建一遍。清单是真相源：清单加一个服务，这里自动跟上，
 # 不用在两处各写一遍——硬编码的服务列表一定会漂移，而漂移的方向恰好是「清单里有、
 # CI 没验」。只构建不推送，用来发现 Dockerfile 与打包产物之间的漂移。
