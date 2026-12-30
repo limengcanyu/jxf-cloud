@@ -300,6 +300,8 @@ Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector
 
 手册里的地址：`python3 scripts/check_runbook_addresses.py` 把 `docs/runbook.md` 里让值班复制粘贴的`127.0.0.1:端口` 和服务的 `server.port` 对一次账——端口必须是某个模块真的在听的那个，路径首段能对上是哪个服务时还得是**那个**服务的（`/stock/…` 配 8031，配成 8011 也是错的）。`[runbook]` 管端点存在与 curl 示例存在、`[k8s-ports]` 管 `containerPort` 与 `server.port`，而手册里的「IP:端口」这两边都不属于，服务端口在第四处被抄了一遍：实测 order-service 听在 8011，手册三处写 8020（全仓库只有这三行有这个数），照着敲拿到 `Connection refused`（见 [手册让你敲的那个端口，服务没在听](docs/design/runbook-addresses.md)）。
 
+告警标签：`python3 scripts/check_alert_label_sources.py` 把「告警规则、看板、Alertmanager 按哪些 label 分组/聚合/抑制」和「谁真的产生这个 label」对一次账——每个 label 名都要能在源码的 tag 注册点、`management.metrics.tags` 或框架内置（`alertname`/`le`/`uri`/`outcome` 等）里找到。label 名写错不会报错：PromQL 照算（等于不按它分组），Alertmanager 照抑制（两侧都缺这个 label 就视为相等）。实测 `application` 在规则、`group_by`、`inhibit_rules`、通知模板四处都写死了，代码里却一次都没注册过——通知永远显示不出是哪个服务，「服务整体 5xx 高」还会抑制所有服务的下游失败告警。确实要引用外部 exporter 带来的 label，写进 `deploy/monitoring/label-waivers.txt`，双向校验（见 [告警按 application 分组，可没有一条指标带它](docs/design/alert-label-sources.md)）。
+
 配置变量：`python3 scripts/check_k8s_vars.py` 把「服务从环境变量里读什么」和「清单给了什么」对一次账——没有默认值又没人给的变量会让 Pod 起不来；默认值指向 `localhost` 的是集群里确定错的；Deployment 的 `env` 与它 `envFrom` 的 ConfigMap/Secret 同名 key 并存时，共享那份对它静默失效。确实不需要的写进 `deploy/kubernetes/vars-waivers.txt` 说明原因（见 [服务读的变量，清单得真的给](docs/design/k8s-env-vars.md)）。
 
 门禁有没有人在跑：`python3 scripts/check_gate_wiring.py` 把 `scripts/` 下的门禁清单和两个执行入口（本地 `scripts/verify.sh`、CI `.github/workflows/maven.yml`）对一次账。没人调用的门禁和没写过一样，差别只是报错时还多一层「CI 全绿」——实测 CI 就比本地少 4 个。CI 上确实跑不了的写进 `scripts/ci-skip.txt` 说明原因，清单双向校验（见 [写出来的门禁，两个入口都得真的调用它](docs/design/gate-wiring.md)）。
