@@ -79,6 +79,11 @@ jobs:
       - name: Check k8s shutdown window
         run: python3 scripts/check_k8s_shutdown.py --root .
 
+      # 发布超时是同一件事写在两处：脚本等 300 秒、清单不写 progressDeadlineSeconds 就走
+      # k8s 默认 600 秒——脚本先认输，之后集群还在滚
+      - name: Check k8s rollout timing
+        run: python3 scripts/check_k8s_rollout.py --root .
+
       # liveness 只能看进程自身（放进 db 会让「库抖一下」变成「全线重启」），有库的服务
       # readiness 必须看 db（否则库挂了 Pod 仍 Ready，继续吐 500）
       - name: Check health groups

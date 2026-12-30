@@ -8,6 +8,13 @@ metadata:
     app: athena-api-docs
 spec:
   replicas: 1
+  progressDeadlineSeconds: 240
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: athena-api-docs
@@ -116,6 +123,13 @@ metadata:
     app: athena-admin
 spec:
   replicas: 1
+  progressDeadlineSeconds: 240
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: athena-admin
@@ -215,6 +229,13 @@ metadata:
     app: athena-alert
 spec:
   replicas: 1
+  progressDeadlineSeconds: 240
+  minReadySeconds: 10
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: athena-alert

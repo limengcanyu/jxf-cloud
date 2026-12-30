@@ -779,6 +779,14 @@ check_k8s() {
   fi
   python3 "$ROOT_DIR/scripts/check_k8s_shutdown.py" --root "$ROOT_DIR" --selftest || return 1
 
+  # 发布超时是一件事，写在两处：release.sh 等 rollout status 用 300 秒，清单没写
+  # progressDeadlineSeconds 就走 k8s 默认的 600 秒——脚本判失败之后 k8s 还在滚，脚本那句
+  # 「timed out」也给不出原因。让 k8s 先判，脚本才拿得到 ProgressDeadlineExceeded。
+  if ! python3 "$ROOT_DIR/scripts/check_k8s_rollout.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_k8s_rollout.py" --root "$ROOT_DIR" --selftest || return 1
+
   # 健康组语义：liveness 决定「要不要重启」，只能看进程自身；readiness 决定「要不要摘流量」，
   # 有库的服务必须看 db。point 模块有可执行契约（HealthProbeIntegrationTest），但那是
   # 一个服务，其余 8 个只有 yml 里的约定——约定不会自己守住。
