@@ -105,7 +105,7 @@ ALTER TABLE stock_tbl ADD CONSTRAINT chk_stock_count CHECK (count >= 0);
 3. 表不存在（连到 `information_schema`）：构造不抛，现查抛 503；
 4. 库连不上：同上。
 
-`StockSchemaCheckControllerTest`（不启 Spring）：`Result` 形态与 `data` 原样。
+`StockSchemaControllerTest`（不启 Spring）：`Result` 形态与 `data` 原样。
 
 反向变异两条：
 

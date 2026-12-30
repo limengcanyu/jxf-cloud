@@ -116,7 +116,7 @@ Feign 降级、超时、stock 返回非 0——**整轮判失败**（`failed` �
 
 ## 9. 测试与验收
 
-库存侧（`StockDeductQueryIntegrationTest`，真库 + 真 HTTP）：存在/不存在/`ledgered` 真假、
+库存侧（`DeductQueryServiceTest`，真库 + 真 HTTP）：存在/不存在/`ledgered` 真假、
 重复号去重、空数组 400、超 200 个号 400、不存在的商品不影响结果。
 
 订单侧：

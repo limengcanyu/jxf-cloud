@@ -289,7 +289,7 @@ LIMIT ?
 | `StockLedgerIntegrationTest`（真库） | 扣减成功写一行 `OUT`、`delta=-count`、`balance_after` 等于扣完后余额；幂等重放不写第二行；库存不足回滚时账本也没有行；`product-2` 抛异常时账本无行；并发 20 个扣减后账链连续且末笔等于余额 |
 | `StockReconcilerIntegrationTest`（真库） | 正常库零误报；改大/改小余额各查出 1 条且 `diff` 符号正确；手改中间一笔 `balance_after` 被账链检查抓到；删掉一笔 `OUT` 被「扣减无账」抓到；新建商品不记账被「从未记账」抓到；开账前的历史扣减不误报；`max-mismatch` 截断生效 |
 | `StockReconcilerTest`（单测） | 上下文装配：`enabled=false` 时没有 scheduler、端点仍在；`enabled=true` 时有 scheduler 且关闭会停线程；配置非法值（`interval<=0`、`maxMismatch<=0`）启动即报错 |
-| `StockLedgerSchemaTest` | 逐条断言三个 CHECK 与一个唯一键真的在库里生效（插非法 `kind`、正数 `OUT`、重复 `(kind,ref_no)` 都必须失败） |
+| `StockLedgerIntegrationTest`（真库，schema 部分） | 逐条断言三个 CHECK 与一个唯一键真的在库里生效（插非法 `kind`、正数 `OUT`、重复 `(kind,ref_no)` 都必须失败） |
 
 验收标准：
 

@@ -168,6 +168,10 @@ jobs:
       - name: Check gate docs
         run: python3 scripts/check_gate_docs.py --root .
 
+      # 设计文档里点名的测试类要真的在仓库里，否则读者照着 -Dtest= 跑是空跑一场
+      - name: Check test class names
+        run: python3 scripts/check_test_class_names.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring

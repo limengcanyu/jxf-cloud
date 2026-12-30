@@ -93,7 +93,7 @@ athena:
 
 ## 9. 验证计划
 
-真库（`AlertNotifyRetryArchiverTest`，Testcontainers MySQL）：
+真库（`AlertNotifyRetryArchiverIntegrationTest`，Testcontainers MySQL）：
 
 | 用例 | 钉住什么 |
 | --- | --- |

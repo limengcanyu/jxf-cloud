@@ -68,9 +68,9 @@
 1. `AlertWebhookNotifierTest`（本地 `com.sun.net.httpserver.HttpServer` 打桩，不起容器）：
    2xx 返回 `sent`；500 返回 `failed`；连不上返回 `failed`；超时返回 `failed`；
    有 `secret` 时签名头等于对 body 算的 HMAC，没 `secret` 时不带这个头。
-2. `AlertNotifyPropertiesTest`：`enabled=true` 但 `url` 为空 → 构造期抛；`url` 不是 http(s) → 抛；
+2. `AlertWebhookNotifierTest`：`enabled=true` 但 `url` 为空 → 构造期抛；`url` 不是 http(s) → 抛；
    `timeout` 非正 → 抛；`enabled=false` 时 `url` 空也不抛（默认关就该能起来）。
-3. `AlertReceiptNotifyTest`（真库）：新 FIRING 事件发一次；同一批重投不再发；
+3. `AlertNotifyIntegrationTest`（真库）：新 FIRING 事件发一次；同一批重投不再发；
    `RESOLVED` 不发；开关关着 `skipped` +1 且不发；发送失败时 `receive` 仍返回 recorded=1。
 
 ## 7. 已开发并测过

@@ -1,0 +1,16 @@
+# 文档里点到、但不在本仓的测试类名。格式：类名 空格 理由
+# 双向校验：文档不再提到它了，这一行要删；不写理由也报。
+
+# 一、别的仓库的类。出现在「同一台机器上还有谁在跑测试」这类说明里，本仓没有也不该有。
+FlashSaleServiceTest yichen-mall 的压测类，写在 verify-preflight 的「同一台机器上还有谁在跑」一段里
+SubcontractTest yichen-erp 的委外测试类，同上
+
+# 二、改名记录。docs/design/doc-test-class-names.md 的表格要逐条写出「旧名 → 真实落点」，
+# 旧名本身就是不存在的那一侧；读者不会去跑它，它是这条门禁存在的原因。
+AlertNotifyPropertiesTest 并进了 AlertWebhookNotifierTest，表格里作为旧名出现
+AlertReceiptNotifyTest 并进了 AlertNotifyIntegrationTest，同上
+AlertNotifyRetryArchiverTest 改名为 AlertNotifyRetryArchiverIntegrationTest，同上
+AuthWhitelistMetricsTest 改名为 AuthGlobalFilterTest，同上
+StockDeductQueryIntegrationTest 落成 DeductQueryServiceTest，同上
+StockLedgerSchemaTest 的断言在 StockLedgerIntegrationTest 里，同上
+StockSchemaCheckControllerTest 改名为 StockSchemaControllerTest，同上
