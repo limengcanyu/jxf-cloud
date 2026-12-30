@@ -1198,6 +1198,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_test_cases.py" --root "$ROOT_DIR" --selftest || return 1
+  # 手册里让值班复制的地址，端口得是那个服务真的在听的。`[runbook]` 管端点存在与 curl 示例存在、
+  # `[k8s-ports]` 管 containerPort 与 server.port，而手册里的「IP:port」两边都不属于——服务端口
+  # 在第四处被抄了一遍。实测 order-service 听在 8011，手册三处写 8020（全仓库只有这三行有这个数）。
+  if ! python3 "$ROOT_DIR/scripts/check_runbook_addresses.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_runbook_addresses.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。

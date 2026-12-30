@@ -172,6 +172,10 @@ jobs:
       - name: Check test class names
         run: python3 scripts/check_test_class_names.py --root .
 
+      # 手册里的 127.0.0.1:端口 必须是那个服务真的在听的那个（order 曾经写成 8020）
+      - name: Check runbook addresses
+        run: python3 scripts/check_runbook_addresses.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring

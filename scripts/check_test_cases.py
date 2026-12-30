@@ -43,7 +43,7 @@ def module_of(report_path):
 
 
 def short_name(module):
-    name = module[6:] if module.startswith("athena-") else module
+    name = module[len("athena-"):] if module.startswith("athena-") else module
     if name.endswith("-service"):
         name = name[: -len("-service")]
     return name

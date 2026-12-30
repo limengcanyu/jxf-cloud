@@ -242,7 +242,7 @@
 
 - **含义**：订单侧对账最近一轮发现不一致，持续 10 分钟。三类：缺扣（订单落了、库存没有对应扣减，
   **有超卖风险**）、数量不符（两边都在但数量不同）、未记账（扣了但库存账本没有 `OUT` 行）。
-- **第一眼看**：`curl -s 'http://127.0.0.1:8020/order/reconciler'`。**默认读的是定时器最近跑的那一轮**
+- **第一眼看**：`curl -s 'http://127.0.0.1:8011/order/reconciler'`。**默认读的是定时器最近跑的那一轮**
   （`source=CACHED`、`ageMinutes` 说多久以前、`round` 说第几轮），那才是告警那个时点的现场：
   `data.report` 里三类各带 `orderId` / `deductNo` / `count`。日志里同一时间段有同名的 ERROR 行。
   `unclassified` 是加 `kind` 列之前的历史单数，**不是问题数**，别把它的涨落当告警。
@@ -253,7 +253,7 @@
   每轮速度，乘一下还剩几轮就有个数。`lastLapAt` 是**最近一次完整跑完一圈**的时刻，判断「这份结论够不够新」看它：
   它比 `checkedAt` 早几小时是正常的（`checkedAt` 只是这一轮），比 `checkedAt` 还新、或者 `wraps=0` 却有值，
   那才是异常。
-- **要看现在**：加 `live=true`，`curl -s 'http://127.0.0.1:8020/order/reconciler?live=true'`。
+- **要看现在**：加 `live=true`，`curl -s 'http://127.0.0.1:8011/order/reconciler?live=true'`。
   它与缓存那一轮不一致是正常的（中间有人补过扣、或者又下了几百笔单把老的挤出扫描窗口）——
   **解释告警以缓存那一轮为准**，`live` 只回答「现在还有没有」。
 - **缓存是进程内存**：order-service 重启过就空了，这时只能看现查，并回去翻日志里同一时段的 `orderId`。
@@ -268,7 +268,7 @@
 ### AthenaOrderReconcileFailed（订单履约对账连续失败） <a id="alert-athenaorderreconcilefailed"></a>
 
 - **含义**：1 小时内对账失败轮数 > 0，持续 30 分钟。**这不是「账都对」，是这一轮压根没查成**。
-- **第一眼看**：`curl -s 'http://127.0.0.1:8020/order/reconciler'` 默认读缓存：上一轮失败时它回 **200**，
+- **第一眼看**：`curl -s 'http://127.0.0.1:8011/order/reconciler'` 默认读缓存：上一轮失败时它回 **200**，
   `success=false`、`report` 为 `null`、`failureMessage` 就是原因（这就是「那一轮为什么没结论」）；
   日志里有同一时间的 `订单履约对账失败`。`live=true` 现查才会回 503「本轮对账没有结论」，
   两者都是「没查成」，区别只在于答案来自哪一轮。再看 stock-service 是否可用。
