@@ -99,6 +99,6 @@ management:
           include: readinessState,db
     shutdown:
       enabled: false
-  metrics:
-    tags:
-      application: ${spring.application.name}
+# 不给指标在这里挂 application 标签：athena-component-monitoring 的 AthenaMetricsAutoConfiguration
+# 统一注入（值 = spring.application.name 去掉 spring-cloud- 前缀，与 prometheus job 名同词）。
+# 这里再写一遍会出现两个同名 commonTag，谁最后应用谁赢，值可能是带前缀的那个。

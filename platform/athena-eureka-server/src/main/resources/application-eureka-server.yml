@@ -10,9 +10,9 @@ management:
   endpoint:
     health:
       show-details: ALWAYS
-  metrics:
-    tags:
-      application: ${spring.application.name}
+  # 指标上的 application 标签由 athena-component-monitoring 的 AthenaMetricsAutoConfiguration
+  # 统一注入（值 = spring.application.name 去掉 spring-cloud- 前缀，与 prometheus job 名同词），
+  # 不要在这里再写一份带前缀的。
 
 eureka:
   instance:

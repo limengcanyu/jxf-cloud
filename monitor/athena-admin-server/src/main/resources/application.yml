@@ -46,9 +46,10 @@ management:
           include: readinessState
     shutdown:
       enabled: false
-  metrics:
-    tags:
-      application: ${spring.application.name}
+# 这里原来给指标挂了 application 标签，但本服务不引 athena-component-monitoring、没有
+# micrometer-registry-prometheus，也没有 /actuator/prometheus，prometheus 的 7 个 target 里没有它
+# ——这个标签不会出现在任何被人抓取的地方，值还是带 spring-cloud- 前缀的那一版。
+# 需要指标的服务统一由 AthenaMetricsAutoConfiguration 注入，别在各个 yml 里各写一遍。
 
 # spring boot admin ui login user & password
 spring.security.user.name: "user"

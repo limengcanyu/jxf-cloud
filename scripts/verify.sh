@@ -1205,6 +1205,14 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_runbook_addresses.py" --root "$ROOT_DIR" --selftest || return 1
+  # 告警按 label 分组、聚合、抑制，可 label 名写错不会报错：PromQL 照算（等于不按它分组）、
+  # Alertmanager 照抑制（两侧都缺这个 label 就视为相等）。实测 `application` 在规则、group_by、
+  # inhibit_rules、通知模板四处都写死了，却没有任何代码注册过——于是「一个服务 5xx 高」
+  # 会抑制所有服务的下游失败告警。这里给每个 label 名找来源。
+  if ! python3 "$ROOT_DIR/scripts/check_alert_label_sources.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_alert_label_sources.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。

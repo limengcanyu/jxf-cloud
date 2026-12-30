@@ -119,6 +119,8 @@ management:
           include: readinessState,gatewayRoutes
     shutdown:
       enabled: false
-  metrics:
-    tags:
-      application: ${spring.application.name}
+# 指标上的 application 标签不在这里挂：athena-component-monitoring 的
+# AthenaMetricsAutoConfiguration 统一注入，值 = spring.application.name 去掉 spring-cloud- 前缀，
+# 与 prometheus job 名（gateway）、规则里 job="gateway" 用的是同一个词。
+# 在这里写 ${spring.application.name} 会得到带前缀的 spring-cloud-gateway，
+# 与 job 名对不上，Alertmanager 按 application 分组/抑制时也跟别的服务不是一套口径。

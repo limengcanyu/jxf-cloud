@@ -1,0 +1,9 @@
+# 告警标签豁免清单：scripts/check_alert_label_sources.py 用。
+# 一行一条「label 原因」。只在「这个 label 确实由本仓之外的东西产生」时写：
+# 比如将来的外部 exporter 带来的 label、或某个不归本仓管的 sidecar 指标。
+# 双向校验：豁免了但规则/看板/Alertmanager 里已经没人用它时报「豁免过期」，
+# 所以删规则时记得回来删这一行。
+#
+# 目前为空：13 个被用来分组/抑制的 label 全部找得到来源
+# （application / consumer / group / reason / route / service / status / topic / type 来自源码 tag 注册点，
+#  alertname / le / uri / outcome / method / exception / quantile / __name__ 是框架内置）。
