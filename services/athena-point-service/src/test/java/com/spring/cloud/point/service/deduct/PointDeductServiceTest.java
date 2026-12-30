@@ -30,6 +30,8 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
+import org.springframework.dao.CannotAcquireLockException;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -64,6 +66,8 @@ class PointDeductServiceTest {
 
     private JdbcTemplate jdbcTemplate;
 
+    private DriverManagerDataSource dataSource;
+
     private PointDeductService service;
 
     private SimpleMeterRegistry registry;
@@ -72,7 +76,7 @@ class PointDeductServiceTest {
 
     @BeforeEach
     void setUp() {
-        DriverManagerDataSource dataSource = new DriverManagerDataSource();
+        dataSource = new DriverManagerDataSource();
         dataSource.setUrl(MYSQL.getJdbcUrl());
         dataSource.setUsername(MYSQL.getUsername());
         dataSource.setPassword(MYSQL.getPassword());
@@ -281,6 +285,75 @@ class PointDeductServiceTest {
 
     private PointDeductRequest request(String deductNo, int count) {
         return new PointDeductRequest(deductNo, ACCOUNT, count, null);
+    }
+
+    @Test
+    @DisplayName("撞上死锁回滚后重试一次，仍然只扣一次")
+    void deadlockRetriedOnce() {
+        credit(100);
+        DeadlockRepository repository = new DeadlockRepository(1);
+        PointDeductService retrying = serviceWith(repository);
+
+        PointDeductResult result = retrying.deduct(request("D-9", 20));
+
+        assertTrue(result.applied(), "重试后应当扣成功");
+        assertEquals(2, repository.calls(), "首次死锁 + 重试一次");
+        assertEquals(80, balance());
+        assertEquals(80, flowSum());
+        assertEquals(1, jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM point_flow WHERE message_id = 'point-deduct:D-9'", Integer.class),
+                "重试不能写出第二条流水");
+    }
+
+    @Test
+    @DisplayName("两次都死锁就把异常抛出去，余额与流水都不动")
+    void deadlockTwicePropagates() {
+        credit(100);
+        DeadlockRepository repository = new DeadlockRepository(2);
+        PointDeductService alwaysBlocked = serviceWith(repository);
+
+        assertThrows(PessimisticLockingFailureException.class,
+                () -> alwaysBlocked.deduct(request("D-10", 20)));
+
+        assertEquals(2, repository.calls(), "只重试一次，不该无限重试");
+        assertEquals(100, balance(), "回滚后余额不能变");
+        assertEquals(100, flowSum(), "回滚后不能留下流水");
+    }
+
+    private PointDeductService serviceWith(PointDeductRepository repository) {
+        return new PointDeductService(repository, new PointLotRepository(jdbcTemplate),
+                new DataSourceTransactionManager(dataSource), conflictRecorder, registry);
+    }
+
+    /**
+     * 前 {@code failTimes} 次 {@code insertFlow} 抛死锁，之后走真实实现。
+     *
+     * <p>不靠概率复现：并发同号的死锁单类单跑 6 遍、SQL 级 20 轮并发同名插入都没复现
+     * （见 docs/design/deduct-deadlock-retry.md），所以用次数注入来验「重试」这件事本身。
+     */
+    private final class DeadlockRepository extends PointDeductRepository {
+
+        private final int failTimes;
+
+        private int calls;
+
+        DeadlockRepository(int failTimes) {
+            super(jdbcTemplate);
+            this.failTimes = failTimes;
+        }
+
+        @Override
+        public boolean insertFlow(String deductNo, String pointCode, int count, Integer orderId) {
+            if (++calls <= failTimes) {
+                throw new CannotAcquireLockException(
+                        "Deadlock found when trying to get lock; try restarting transaction");
+            }
+            return super.insertFlow(deductNo, pointCode, count, orderId);
+        }
+
+        int calls() {
+            return calls;
+        }
     }
 
     private void credit(int count) {

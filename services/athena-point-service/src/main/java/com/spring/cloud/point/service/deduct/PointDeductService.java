@@ -12,6 +12,7 @@ import java.util.Objects;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.dao.PessimisticLockingFailureException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
@@ -83,13 +84,32 @@ public class PointDeductService {
             rejectedCounter.increment();
             throw e;
         }
-        PointDeductResult result = Objects.requireNonNull(transactionTemplate.execute(status -> apply(req)));
+        PointDeductResult result = executeOnce(req);
         if (result.applied()) {
             appliedCounter.increment();
         } else {
             duplicateCounter.increment();
         }
         return result;
+    }
+
+    /**
+     * 跑一次扣减事务，撞上死锁就整体回滚再来一次。
+     *
+     * <p>死锁撞在幂等插入上时，语义上等于「另一个事务正在插同一条 message_id」：
+     * 回滚后重试一次会拿到明确的重复键，走幂等分支返回 applied=false，
+     * 而不是把一次重复请求报成 500。只重试一次——第二次还死锁说明是持续争用，
+     * 继续重试只会把线程拖住。捕 {@link PessimisticLockingFailureException} 而不是
+     * {@code CannotAcquireLockException}：MySQL 的 1213 与 Postgres 的 40P01 都是它的子类。
+     */
+    private PointDeductResult executeOnce(PointDeductRequest req) {
+        try {
+            return Objects.requireNonNull(transactionTemplate.execute(status -> apply(req)));
+        } catch (PessimisticLockingFailureException e) {
+            log.warn("扣减撞上锁冲突，事务已回滚，重试一次：deductNo={}, 原因={}",
+                    req.deductNo(), e.getMostSpecificCause().getMessage());
+            return Objects.requireNonNull(transactionTemplate.execute(status -> apply(req)));
+        }
     }
 
     private PointDeductResult apply(PointDeductRequest request) {
