@@ -272,6 +272,14 @@ docker compose up -d
 
 镜像构建按清单推导：`./scripts/build-images.sh` 会把 `deploy/kubernetes/*.yaml` 里声明的每个 `athena/*` 镜像都建一遍，并验一次结构（`/app/app.jar`、`/app/lib`、运行用户 10001）；`--list` 只看不建。清单加一个服务它就自动多验一个，CI 的 `Build runtime images` 就是调它（见 [清单声明 9 个镜像，CI 只构建 3 个](docs/design/image-build-coverage.md)）。
 
+门禁也得有人讲：`python3 scripts/check_gate_docs.py` 把「`scripts/` 里有哪些门禁」和「`README.md` 里讲清了哪些」对一次账——每个 `check_*.py` 的名字都要在这里出现至少一次。只认「出现」，文案长短与准不准判不了；只认 `check_*.py`，`verify.sh`、`smoke.sh`、`lib` 不在范围内。道理是：文档写了门禁没实现是「假的承诺」，门禁实现了文档没写是「没人知道它在守什么」——一个没人理解的红色构建，最常见的处置是加豁免、或者干脆绕开。反方向（这里提到、脚本不存在）由路径门禁与门禁接线对账管着。
+
+脚本参数守护：`python3 scripts/check_release_params.py` 只查一种写法——`local x="$1"` 收了位置参数，函数体里却一次都没用它。第 118 件那个 bug 就是这样：`rollback_history_text` 把 `$1` 存进 `image`，URL 里拼的却是全局 `$DEPLOY_IMAGE`，于是「候选版以前被打回过几次」数成了「当前这版」的回滚历史——数据是真的，主语是别人的。bash 不会为此报错，`bash -n` 照样通过，桩不看参数、断言只查 `kind`，自检也全绿；只有把「调用方给的值」静默换成别的，才是对的形状。
+
+读口总账：`python3 scripts/check_release_reads.py` 要求 `release.sh` 里每个 `/release/*` 请求地址都表态——要么带 `$(env_param)` 按环境（kubectl context）筛，要么进名单并写明为什么不。环境这一维用了八件才铺开，光看代码分不出「漏了」和「有意不按」，所以把「故意不按」的写成名单。只认真正发请求的地址：单子上给人点的链接、回执里打印的 `[ok] 报告已进监控`、建议人执行的 cleanup 命令都不算——它们不发请求。
+
+seata 只有一份配置：`python3 scripts/check_seata_config.py` 要求 dev 与 k8s 两侧的 seata 配置逐字一致（显式开关 + `file` 注册 + 直连），`application-k8s.yml` 只允许覆盖地址。第 61 件把 k8s 侧定死后，dev 侧还留着「通过 Nacos 发现 seata-server」那段，而 nacos 客户端根本不在 classpath 里（seata starter 排除 `io.seata`、换成 `org.apache.seata`），`registry.type: nacos` 一起就 `NoClassDefFoundError`，`globalTransactionScanner` 是启动期 bean，服务直接起不来——当时能跑只是因为 `drill.sh` 与全部 IT 都加了 `--seata.enabled=false`。
+
 端口两侧对账：`python3 scripts/check_k8s_ports.py` 按清单里的 `image: athena/<name>` 找到对应模块，把 `containerPort` 与该模块 `application.yml` 的 `server.port` 比一遍——两处各写一次同一个事实，改了这边忘了那边时探针照样落在 `containerPort` 里、校验全绿，服务却不在那个端口上监听。它由 `scripts/verify.sh` 的 `check_k8s` 与 CI 的 `Check k8s port mapping` 调起，改 `server.port` 就得同步清单（见 [清单的端口与服务端口对不上](docs/design/k8s-port-mapping.md)）。
 
 Service 接线：`python3 scripts/check_k8s_wiring.py` 验 Service 的 `selector` 选得到 Pod、`targetPort` 落在被选中 Pod 的容器端口里，以及 Deployment 的 `selector.matchLabels` 是 `template.labels` 的子集。端口错了是 Pod 起不来（很吵），这三条错了是 Pod 全绿但 503（很静），所以单独一条门禁（见 [Service 选不到 Pod](docs/design/k8s-service-wiring.md)）。
