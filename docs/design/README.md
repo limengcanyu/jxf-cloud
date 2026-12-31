@@ -114,3 +114,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 告警规则、看板、Alertmanager 的 `group_by` 与 `inhibit_rules` 四处都按 `application` 分组，可代码里一次都没注册过这个 label：不报错，只是不按它分组、抑制从「同一服务」扩成「全机器」，见 [告警按 application 分组，可没有一条指标带它](alert-label-sources.md)。
 
 - `prometheus.yml` 写着 `rule_files: rules/*.yml`，compose 却只挂了 `prometheus.yml` 这一个文件：容器里没有 `rules` 目录，glob 一个都没匹配到，Prometheus 不报错也不告警，45 条告警一条都没生效，见 [规则文件都在，可 Prometheus 一条都没加载](prometheus-rules-mount.md)。
+
+- 用哪个 Java 记在三处（`pom.xml` 的 `<java.version>`、CI 的 `setup-java`、`Dockerfile` 的运行镜像），只有「运行时镜像比编译基线低」会在构建全绿之后让容器崩在第一行，见 [三处写着用哪个 Java，只有一处会让容器起不来](java-baseline.md)。
