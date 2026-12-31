@@ -1213,6 +1213,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_alert_label_sources.py" --root "$ROOT_DIR" --selftest || return 1
+  # 配置文件说要读的路径，compose 得真的让容器看得见。prometheus.yml 写 rule_files: rules/*.yml，
+  # 而 compose 只挂了 prometheus.yml 这一个文件——容器里没有 rules 目录，glob 一个都没匹配到，
+  # Prometheus 不报错不告警，/api/v1/rules 返回空数组，45 条告警规则一条都没生效。
+  if ! python3 "$ROOT_DIR/scripts/check_monitoring_mounts.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_monitoring_mounts.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。

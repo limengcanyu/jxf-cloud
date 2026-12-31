@@ -10,6 +10,11 @@ services:
       - "9090:9090"
     volumes:
       - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      # 规则目录必须整个挂进来：prometheus.yml 里写的是 rule_files: rules/*.yml，相对
+      # /etc/prometheus 展开。只挂 prometheus.yml 时容器里没有 rules 这个目录，glob 匹配不到
+      # 任何文件，而 Prometheus 对「glob 没匹配到」不报错也不告警——/api/v1/rules 返回空数组，
+      # 45 条告警规则一条都不生效。宿主机视角的 promtool check config 是绿的（文件确实都在）。
+      - ./prometheus/rules:/etc/prometheus/rules:ro
       - prometheus-data:/prometheus
     extra_hosts:
       # 让容器能访问宿主机上的服务（Linux 需要，macOS/Windows 亦兼容）

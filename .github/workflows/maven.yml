@@ -181,6 +181,11 @@ jobs:
       - name: Check alert label sources
         run: python3 scripts/check_alert_label_sources.py --root .
 
+      # 配置文件说要读的路径，compose 得真的让容器看得见：rule_files 的 glob 一个都没匹配到时
+      # Prometheus 不报错不告警，整整一套告警规则静默失效。
+      - name: Check monitoring mounts
+        run: python3 scripts/check_monitoring_mounts.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring
