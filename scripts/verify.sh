@@ -1220,6 +1220,12 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_monitoring_mounts.py" --root "$ROOT_DIR" --selftest || return 1
+  # 用哪个 Java 记在三处：pom 的 <java.version>、CI 的 setup-java、Dockerfile 的运行镜像。
+  # 只改前两处（或只改第一处），mvn install 与 docker build 全绿，容器起来才 UnsupportedClassVersionError。
+  if ! python3 "$ROOT_DIR/scripts/check_java_baseline.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_java_baseline.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。
