@@ -1226,6 +1226,11 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_java_baseline.py" --root "$ROOT_DIR" --selftest || return 1
+  # 监控栈镜像版本只认 compose 一处：别的文件里写死的旧 tag，会让 amtool/promtool 校验的是旧版本。
+  if ! python3 "$ROOT_DIR/scripts/check_monitoring_images.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_monitoring_images.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。
@@ -1332,11 +1337,17 @@ PYALERTMANAGER
     return 1
   fi
 
+  # 镜像 tag 只从 compose 读：写死的话，compose 升级之后这里还在用旧版本校验配置，
+  # 新字段「假红」、已废弃字段「假绿」，而脚本自己不报错。
+  local image
+  image="$("$ROOT_DIR/scripts/monitoring_image.sh" alertmanager)" || {
+    echo "[alertmanager] FAILED 从 compose 读不到 alertmanager 的镜像"
+    return 1
+  }
   if ! command -v docker >/dev/null 2>&1; then
-    echo "[alertmanager] 没有 docker，跳过 amtool 实跑（手动：docker run --rm -v \"$dir:/am:ro\" --entrypoint amtool prom/alertmanager:v0.28.1 check-config /am/alertmanager.yml）"
+    echo "[alertmanager] 没有 docker，跳过 amtool 实跑（手动：docker run --rm -v \"$dir:/am:ro\" --entrypoint amtool $image check-config /am/alertmanager.yml）"
     return 0
   fi
-  local image="prom/alertmanager:v0.28.1"
   if ! docker run --rm -v "$dir:/am:ro" --entrypoint amtool "$image" check-config /am/alertmanager.yml >"$LOG.alertmanager" 2>&1; then
     echo "[alertmanager] FAILED amtool check-config"
     tail -10 "$LOG.alertmanager"
@@ -1424,28 +1435,63 @@ check_silence() {
   echo "[silence] 用法/护栏 5 条 + v2 API/标记 OK + 去重自测 13 条"
 }
 
+# promtool 的成功行有两种：`SUCCESS: 18 rule files found`（一次给出总数）与每个文件的
+# `SUCCESS: N rules found`。以前用 `grep -c 'SUCCESS: '` 数，把这两类加在一起算是 20 个
+# 规则文件（实际 18），读数一直是错的。
+rule_file_count() {
+  local found
+  found="$(grep -oE 'SUCCESS: [0-9]+ rule files? found' "$LOG.prometheus" | grep -oE '[0-9]+' | head -1)"
+  echo "${found:-?}"
+}
+
 check_prometheus() {
   local dir="$ROOT_DIR/deploy/monitoring/prometheus"
   [ -d "$dir" ] || return 0
-  if ! command -v promtool >/dev/null 2>&1; then
-    echo "[prometheus] PATH 上没有 promtool，跳过规则与用例校验（手动：docker run --rm -v \"$dir:/p:ro\" --entrypoint promtool prom/prometheus:v3.5.0 check config /p/prometheus.yml）"
+  # 镜像 tag 只从 compose 读，别写死：写死的话 compose 升级之后这里还在用旧版本校验。
+  local image
+  image="$("$ROOT_DIR/scripts/monitoring_image.sh" prometheus)" || {
+    echo "[prometheus] FAILED 从 compose 读不到 prometheus 的镜像"
+    return 1
+  }
+  # 有 promtool 就用它，没有就用 compose 里那个镜像跑。以前这里「没有 promtool 就跳过」，
+  # 而 CI runner 上没装 promtool——等于规则语法在 CI 上从来没被检查过。
+  local -a tool=()
+  local cfg
+  if command -v promtool >/dev/null 2>&1; then
+    tool=(promtool)
+    cfg="$dir/prometheus.yml"
+  elif command -v docker >/dev/null 2>&1; then
+    tool=(docker run --rm -v "$dir:/p:ro" --entrypoint promtool "$image")
+    cfg="/p/prometheus.yml"
+  else
+    echo "[prometheus] 既没有 promtool 也没有 docker，跳过规则与用例校验（手动：docker run --rm -v \"$dir:/p:ro\" --entrypoint promtool $image check config /p/prometheus.yml）"
     return 0
   fi
-  if ! promtool check config "$dir/prometheus.yml" >"$LOG.prometheus" 2>&1; then
+  if ! "${tool[@]}" check config "$cfg" >"$LOG.prometheus" 2>&1; then
     echo "[prometheus] FAILED 规则语法"
     grep -E "FAILED|error" "$LOG.prometheus" | head -10
     return 1
   fi
-  if compgen -G "$dir/tests/*.test.yml" >/dev/null; then
-    if ! promtool test rules "$dir"/tests/*.test.yml >"$LOG.prometheus.test" 2>&1; then
+  local -a cases=()
+  local file
+  for file in "$dir"/tests/*.test.yml; do
+    [ -f "$file" ] || continue
+    if [ "${tool[0]}" = "promtool" ]; then
+      cases+=("$file")
+    else
+      cases+=("/p/tests/$(basename "$file")")
+    fi
+  done
+  if [ "${#cases[@]}" -gt 0 ]; then
+    if ! "${tool[@]}" test rules "${cases[@]}" >"$LOG.prometheus.test" 2>&1; then
       echo "[prometheus] FAILED 规则用例"
       grep -A3 "FAILED:" "$LOG.prometheus.test" | head -20
       return 1
     fi
-    echo "[prometheus] 规则文件 $(grep -c 'SUCCESS: ' "$LOG.prometheus") 个，用例 $(grep -hc '^  - interval:' "$dir"/tests/*.test.yml | awk '{s+=$1} END {print s+0}') 段 OK"
+    echo "[prometheus] 规则文件 $(rule_file_count) 个，用例 $(grep -hc '^  - interval:' "$dir"/tests/*.test.yml | awk '{s+=$1} END {print s+0}') 段 OK"
     return 0
   fi
-  echo "[prometheus] 规则文件 $(grep -c 'SUCCESS: ' "$LOG.prometheus") 个 OK（没有用例文件）"
+  echo "[prometheus] 规则文件 $(rule_file_count) 个 OK（没有用例文件）"
 }
 
 STATUS=0

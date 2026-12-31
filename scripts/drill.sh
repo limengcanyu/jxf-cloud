@@ -422,12 +422,18 @@ PYHOOK
   PIDS+=($!)
 
   docker rm -f "$ALERTMANAGER_CONTAINER" >/dev/null 2>&1
+  # 镜像 tag 只从 compose 读，与 verify.sh 的 amtool 校验用同一个版本
+  local am_image
+  am_image="$("$ROOT_DIR/scripts/monitoring_image.sh" alertmanager)" || {
+    echo "从 compose 读不到 alertmanager 的镜像" >&2
+    return 1
+  }
   docker run -d --name "$ALERTMANAGER_CONTAINER" \
     -p "127.0.0.1:${ALERTMANAGER_PORT}:9093" \
     --add-host=host.docker.internal:host-gateway \
     -v "$dir/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro" \
     -v "$dir/templates:/etc/alertmanager/templates:ro" \
-    prom/alertmanager:v0.28.1 \
+    "$am_image" \
     --config.file=/etc/alertmanager/alertmanager.yml --storage.path=/tmp/am >/dev/null
 
   local i
