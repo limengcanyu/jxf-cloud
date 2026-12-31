@@ -112,3 +112,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 手册里「第一眼看」那句 `curl 127.0.0.1:8020/order/reconciler` 的端口是编的：order-service 听在 8011，全仓库只有这三行有 8020。`[runbook]` 管端点、`[k8s-ports]` 管清单，手册里的「IP:端口」两边都不属于，见 [手册让你敲的那个端口，服务没在听](runbook-addresses.md)。
 
 - 告警规则、看板、Alertmanager 的 `group_by` 与 `inhibit_rules` 四处都按 `application` 分组，可代码里一次都没注册过这个 label：不报错，只是不按它分组、抑制从「同一服务」扩成「全机器」，见 [告警按 application 分组，可没有一条指标带它](alert-label-sources.md)。
+
+- `prometheus.yml` 写着 `rule_files: rules/*.yml`，compose 却只挂了 `prometheus.yml` 这一个文件：容器里没有 `rules` 目录，glob 一个都没匹配到，Prometheus 不报错也不告警，45 条告警一条都没生效，见 [规则文件都在，可 Prometheus 一条都没加载](prometheus-rules-mount.md)。
