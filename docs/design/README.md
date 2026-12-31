@@ -120,3 +120,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 监控栈镜像 tag 在 compose 之外又被抄了五处（`verify.sh` 的 amtool、`drill.sh`、`TESTING.md`、设计文档），升级 compose 之后 `amtool check-config` 校验的是旧版本行为，假红假绿都不报错；顺带发现规则语法在 CI 上一直是跳过的，见 [升级 compose 里的镜像版本，校验还在用旧的](monitoring-image-pins.md)。
 
 - 一个服务的名字写在四处（`spring.application.name`、`application` 指标标签、`prometheus.yml` 的 `job_name`、规则与用例里的字面值），改一处另外三处都不报错；用例里还写着真机不会出现的全名，见 [一个服务有四个名字，改一处另外三处不报错](service-name-chain.md)。
+
+- 监控栈三个容器互相调靠 compose 服务名 + 容器内端口，而「容器内端口」写在三处（镜像默认、`--web.listen-address`、`ports` 右侧），`prometheus.yml` 的 `alertmanager:9093` 与 Grafana 数据源各写一遍；端口改了告警全发不出去，而 `/api/v1/alertmanagers` 里照样显示 active，见 [告警发不出去，界面上看不出来](monitoring-wiring.md)。
