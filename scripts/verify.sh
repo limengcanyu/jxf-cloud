@@ -1290,6 +1290,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_drill_segments.py" --root "$ROOT_DIR" --selftest || return 1
+  # 结构体检组件期望的约束/索引（代码里的 ALTER TABLE 字面量）必须三处齐：基线脚本（新库）、
+  # upgrade 脚本（老库）、体检本身。此前 upgrade/ 只覆盖 8 条里的 3 条，剩下 5 条老库
+  # 只能抄启动日志，抄错列顺序没人拦。
+  if ! python3 "$ROOT_DIR/scripts/check_upgrade_sql.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_upgrade_sql.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。
