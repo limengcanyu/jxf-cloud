@@ -132,3 +132,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - `alertmanager.yml` 的 `inhibit_rules` 用 `severity=~"warning|critical"` 当 target，注释说「就别再报同一服务的单条下游失败」，实际把全部 45 条告警一起兜住：服务 5xx 时对账、过期、发布告警一条都不发，而 `amtool check-config` 只检查 matcher 能不能编译，见 [抑制规则兜多大](inhibit-scope.md)。
 
 - `docs/runbook.md` 里每个「第一眼看」的端点与方法，与代码里的映射是同一份事实的两处表述：路径写错 `404`、方法写错 `405`、端口写错也 `404`，而 `[runbook]` 只判了端口与 actuator 端点存在性，见 [手册里的端点，代码里还有没有](runbook-endpoints.md)。
+
+- 文档里 `scripts/` 下脚本后面跟的参数是「命令」，脚本 `case` 里的分支是「它认什么」：`release.sh` 的 `--selfcheck` 少一个连字符就落进 `die_usage`，一个自检剧本都不跑而只打印「未知参数」，见 [文档里教人敲的参数，脚本还认不认](script-flag-drift.md)。
