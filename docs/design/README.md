@@ -138,3 +138,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 管理端点要三处同时成立才算「能敲」：代码里有 `@Endpoint(id = ...)`、配置的 `exposure.include` 放行了它、手册没漏写前提。仓库默认只放行 `health,info,metrics,prometheus`，手册第 6 节教的八个端点全部 `404`，而 `404` 与「端点不存在」长得一样，见 [管理端点：装了、放行了、手册也没骗人](actuator-exposure.md)。
 
 - 代码里的表名（字符串字面、mapper XML、`@TableName` 注解）与 `docs/sql/` 里建的表是同一份事实的两处表述：表名写错的服务照样启动，第一次真的查到它才 `Table doesn't exist`，而归档、定时任务这类路径可能几天都不被调用。`athena-component-mybatis-plus` 里就躺着一套 demo，7 条语句全指向 `user` 这张从不存在的表，见 [代码里写死的表名，建表脚本里有没有](sql-table-names.md)。
+
+- 演练段名九个在 `drill.sh` 里抄三遍（用法注释、默认全跑数组、`case` 分发），文档里还有第四处；默认数组漏段时 `./scripts/drill.sh` 少跑一段而退出码仍是 0，这是「越错越安静」的那种。改成单一名单 + 机械映射分发，门禁只守文档那份消不掉的重复，见 [演练段名：四处抄同一份名单](drill-segments.md)。
