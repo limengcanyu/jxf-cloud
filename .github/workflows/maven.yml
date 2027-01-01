@@ -219,6 +219,10 @@ jobs:
       - name: Check inhibit scope
         run: python3 scripts/check_inhibit_scope.py --root .
 
+      # 手册里的端点与 HTTP 方法必须与代码映射一致（路径、方法、端口三处）。
+      - name: Check runbook methods
+        run: python3 scripts/check_runbook_methods.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring
