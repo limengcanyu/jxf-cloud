@@ -122,3 +122,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 一个服务的名字写在四处（`spring.application.name`、`application` 指标标签、`prometheus.yml` 的 `job_name`、规则与用例里的字面值），改一处另外三处都不报错；用例里还写着真机不会出现的全名，见 [一个服务有四个名字，改一处另外三处不报错](service-name-chain.md)。
 
 - 监控栈三个容器互相调靠 compose 服务名 + 容器内端口，而「容器内端口」写在三处（镜像默认、`--web.listen-address`、`ports` 右侧），`prometheus.yml` 的 `alertmanager:9093` 与 Grafana 数据源各写一遍；端口改了告警全发不出去，而 `/api/v1/alertmanagers` 里照样显示 active，见 [告警发不出去，界面上看不出来](monitoring-wiring.md)。
+
+- promtool 用例的 `eval_time` 与规则的 `for:` 是同一份「等多久才 firing」写两个文件，落在 `for` 之前的空断言恒真、「不许报」其实什么都没验（本仓 `stock-reconcile-failed` 就这么写了很久，同一份数据 36 分钟时确实 firing），空断言挂错 `alertname` 时 promtool 照样绿，见 [这条断言永远为真](rule-test-times.md)。
