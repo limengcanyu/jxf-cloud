@@ -231,6 +231,10 @@ jobs:
       - name: Check actuator endpoints
         run: python3 scripts/check_actuator_endpoints.py --root .
 
+      # 代码里写死的表名必须在 docs/sql 里建过（表名错 = 第一次查才 500）。
+      - name: Check SQL tables
+        run: python3 scripts/check_sql_tables.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring

@@ -1278,6 +1278,12 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_actuator_endpoints.py" --root "$ROOT_DIR" --selftest || return 1
+  # 代码里写死的表名，必须在 docs/sql 里建过：表名写错的服务能正常启动，第一次走到那条 SQL
+  # 才 Table doesn't exist，而定时任务/归档路径可能几天都不会被调用。
+  if ! python3 "$ROOT_DIR/scripts/check_sql_tables.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_sql_tables.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。
