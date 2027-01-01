@@ -134,3 +134,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - `docs/runbook.md` 里每个「第一眼看」的端点与方法，与代码里的映射是同一份事实的两处表述：路径写错 `404`、方法写错 `405`、端口写错也 `404`，而 `[runbook]` 只判了端口与 actuator 端点存在性，见 [手册里的端点，代码里还有没有](runbook-endpoints.md)。
 
 - 文档里 `scripts/` 下脚本后面跟的参数是「命令」，脚本 `case` 里的分支是「它认什么」：`release.sh` 的 `--selfcheck` 少一个连字符就落进 `die_usage`，一个自检剧本都不跑而只打印「未知参数」，见 [文档里教人敲的参数，脚本还认不认](script-flag-drift.md)。
+
+- 管理端点要三处同时成立才算「能敲」：代码里有 `@Endpoint(id = ...)`、配置的 `exposure.include` 放行了它、手册没漏写前提。仓库默认只放行 `health,info,metrics,prometheus`，手册第 6 节教的八个端点全部 `404`，而 `404` 与「端点不存在」长得一样，见 [管理端点：装了、放行了、手册也没骗人](actuator-exposure.md)。
