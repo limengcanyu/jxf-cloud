@@ -203,6 +203,10 @@ jobs:
       - name: Check monitoring wiring
         run: python3 scripts/check_monitoring_wiring.py --root .
 
+      # promtool 用例的 eval_time 必须跨过规则的 for，空断言落在 for 之前是恒真的。
+      - name: Check rule test times
+        run: python3 scripts/check_rule_test_times.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring

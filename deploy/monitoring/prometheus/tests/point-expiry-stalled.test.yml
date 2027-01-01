@@ -17,9 +17,7 @@ tests:
       - series: 'athena_point_expire_duration_seconds{job="point-service",instance="a"}'
         values: '3+0x120'
     alert_rule_test:
-      - eval_time: 30m
-        alertname: AthenaPointExpireStalled
-        exp_alerts: []
+      # 30m 那个点不测：for 也是 30m，那时告警必然还在 PENDING，空断言恒真、证明不了「不报」。
       - eval_time: 60m
         alertname: AthenaPointExpireStalled
         exp_alerts: []

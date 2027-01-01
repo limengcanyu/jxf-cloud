@@ -1,7 +1,11 @@
 # 库存对账失败告警的单元测试，用 promtool test rules 跑：
 #   promtool test rules deploy/monitoring/prometheus/tests/stock-reconcile-failed.test.yml
-# 三组用例：失败一次并持续 30 分钟要报、才过 10 分钟不许报（滚动重启的窗口）、
+# 三组用例：失败一次并持续 30 分钟要报、for 的等待期没走满时不许报（34 分钟 PENDING / 36 分钟 firing）、
 # 失败发生在 1 小时窗口之外要自动停（恢复不等于下一轮跑成了，这条把语义钉在用例里）。
+#
+# 没有「只失败一次不许报」这条用例，因为规则不是那个语义：expr 是 increase(...[1h]) > 0，
+# 失败一次就会进入 PENDING，等满 for: 30m 照样报出来。滚动重启那一分钟里的失败同样会被报，
+# 只是晚 30 分钟——这是有意的（对账没跑成就是没结论），要做「只失败一次不报」得先改规则。
 rule_files:
   - ../rules/athena-stock-reconcile.yml
 
@@ -25,15 +29,26 @@ tests:
               description: "1 小时内对账失败 1 轮，通常是 stock_ledger/stock_deduct 表没建或库不可用；此时对账没有结论（不是「账都平」），先查表结构与库可用性，再手工跑一轮"
               runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockreconcilefailed"
 
-  # 2. 失败后只过了 10 分钟：可能只是滚动重启那一分钟，不许报。
+  # 2. 同一份数据（第 5 分钟失败一次后不再涨）在两个时刻分别断言：for 没走满时不报、走满即报。
+  #    这两条必须成对存在——单独一条 eval_time <= for 的空断言在数学上恒真（那时告警还在
+  #    PENDING，跟数据长什么样无关），拿它当「不许报」的证明等于什么都没验。
   - interval: 1m
     input_series:
       - series: 'athena_stock_reconcile_failed_total'
-        values: '0x5 1x15'
+        values: '0x5 1x40'
     alert_rule_test:
-      - eval_time: 15m
+      - eval_time: 34m
         alertname: AthenaStockReconcileFailed
         exp_alerts: []
+      - eval_time: 36m
+        alertname: AthenaStockReconcileFailed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: "库存对账连续失败"
+              description: "1 小时内对账失败 1 轮，通常是 stock_ledger/stock_deduct 表没建或库不可用；此时对账没有结论（不是「账都平」），先查表结构与库可用性，再手工跑一轮"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenastockreconcilefailed"
 
   # 3. 很久以前失败过一次、之后再没涨：1 小时窗口滑过去，increase 归 0，告警要自己停。
   #    这正是手册里那句「恢复只说明最近一小时没有新的失败，不说明下一轮跑成了」。
