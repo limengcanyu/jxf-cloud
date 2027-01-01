@@ -140,3 +140,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 代码里的表名（字符串字面、mapper XML、`@TableName` 注解）与 `docs/sql/` 里建的表是同一份事实的两处表述：表名写错的服务照样启动，第一次真的查到它才 `Table doesn't exist`，而归档、定时任务这类路径可能几天都不被调用。`athena-component-mybatis-plus` 里就躺着一套 demo，7 条语句全指向 `user` 这张从不存在的表，见 [代码里写死的表名，建表脚本里有没有](sql-table-names.md)。
 
 - 演练段名九个在 `drill.sh` 里抄三遍（用法注释、默认全跑数组、`case` 分发），文档里还有第四处；默认数组漏段时 `./scripts/drill.sh` 少跑一段而退出码仍是 0，这是「越错越安静」的那种。改成单一名单 + 机械映射分发，门禁只守文档那份消不掉的重复，见 [演练段名：四处抄同一份名单](drill-segments.md)。
+
+- 三个结构体检组件（`StockSchemaCheck` / `ReleaseSchemaCheck` / `OrderKindAudit`）期望的 8 条约束与索引都写进了基线建表脚本，而 `docs/sql/upgrade/` 只有一份脚本覆盖其中 3 条——剩下 5 条老库没有任何可执行路径，只能抄启动日志，抄错列顺序还会得到一条半残索引。补齐幂等升级脚本并用门禁守两个方向，见 [代码期望的 schema：老库没有可执行的升级路径](upgrade-scripts.md)。
