@@ -130,3 +130,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - `deploy/kubernetes/45-point-backfill.yaml` 的 ConfigMap 里那段 `INSERT INTO point_lot(…)` 与 `docs/sql/point.sql` 的建表是同一份表结构，中间没有任何检查：给 `point_lot` 加一个 `NOT NULL` 列，回填就在集群里炸（实测 `Field 'lot_no' doesn't have a default value`），而 `[k8s]` 只做 dry-run、CI 全绿，见 [回填 SQL 只在集群里跑一次](backfill-sql-columns.md)。
 
 - `alertmanager.yml` 的 `inhibit_rules` 用 `severity=~"warning|critical"` 当 target，注释说「就别再报同一服务的单条下游失败」，实际把全部 45 条告警一起兜住：服务 5xx 时对账、过期、发布告警一条都不发，而 `amtool check-config` 只检查 matcher 能不能编译，见 [抑制规则兜多大](inhibit-scope.md)。
+
+- `docs/runbook.md` 里每个「第一眼看」的端点与方法，与代码里的映射是同一份事实的两处表述：路径写错 `404`、方法写错 `405`、端口写错也 `404`，而 `[runbook]` 只判了端口与 actuator 端点存在性，见 [手册里的端点，代码里还有没有](runbook-endpoints.md)。
