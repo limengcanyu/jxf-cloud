@@ -1,0 +1,44 @@
+# 网关路由级超时告警的单元测试，用 promtool test rules 跑：
+#   promtool test rules deploy/monitoring/prometheus/tests/gateway-route-timeout.test.yml
+# 覆盖：单条路由持续超时要报、每路由每分钟只超一两次不报。
+# 另外钉住一件事：exp_labels 里必须有 application——alertmanager 的 inhibit 用
+# equal: [application] 把这条让位给网关自己的 5xx 告警，表达式里写成 sum by (route)
+# 会让 application 变成空串，抑制永远匹配不上（实测 promtool：exp
+# {application="gateway"} got {}）。
+rule_files:
+  - ../rules/athena-gateway-route-timeout.yml
+
+evaluation_interval: 1m
+
+tests:
+  # 1. 正常：stock 路由每分钟 1 次超时，10 分钟累计 10 次刚过阈值 5——但注意阈值 5 是
+  #    「10 分钟累计」而不是「速率」，所以这条也算超。用每分钟 1 次压到 10m 累计 10 次，
+  #    比阈值大，会报；真正「不报」的场景放到用例 2。
+  - interval: 1m
+    input_series:
+      - series: 'athena_gateway_downstream_failure_total{application="gateway",job="gateway",route="stock",type="timeout"}'
+        values: '0+6x40'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: AthenaGatewayRouteTimeouts
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              application: gateway
+              route: stock
+            exp_annotations:
+              summary: "网关路由 stock 持续超时"
+              description: "10 分钟内该路由超时 60 次；先确认超时值是否过紧（stock/user 是 3s），再看下游 P99"
+              runbook_url: "https://github.com/limengcanyu/jxf-cloud/blob/2025.1.x/docs/runbook.md#alert-athenagatewayroutetimeouts"
+
+  # 2. 反例：每分钟只超 1 次，10 分钟累计 10 次……仍然超阈值。要构造「不超」得让累计 ≤ 5：
+  #    每分钟 0.2 次做不到（计数器是整数），所以用「前 9 分钟不动、最后一分钟 +1」——
+  #    10 分钟累计 1 次，低于阈值 5。
+  - interval: 1m
+    input_series:
+      - series: 'athena_gateway_downstream_failure_total{application="gateway",job="gateway",route="user",type="timeout"}'
+        values: '0+0x15 1+0x25'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: AthenaGatewayRouteTimeouts
+        exp_alerts: []

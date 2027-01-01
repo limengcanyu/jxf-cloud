@@ -20,9 +20,15 @@ route:
       repeat_interval: 1h
 
 inhibit_rules:
-  # 服务整体 5xx 已经报了，就别再报同一服务的单条下游失败：同源，看一条就够
+  # 网关自己那一层 5xx 已经报了，就别再报网关的下游失败四条（unavailable/timeouts/route 两条）：
+  # 同源，看一条就够。
+  # target 必须按 alertname 显式列举。原来写的是 severity=~"warning|critical"，那等于把整台机器
+  # 上全部 45 条告警一起吞掉——服务 5xx 的那十分钟，正好也是账最可能不平、过期任务最可能停摆、
+  # 发布最可能没过的时候，而这些告警一条都不会发。改了之后只有 gateway 这四条让位。
+  # equal 靠 application：gateway 的四条都得带这个 label（athena-gateway-route-timeout.yml 里
+  # AthenaGatewayRouteTimeouts 用的是 sum by (application, route)，就是为了这个）。
   - source_matchers: ['alertname="AthenaHttpServerErrorRateHigh"']
-    target_matchers: ['severity=~"warning|critical"']
+    target_matchers: ['alertname=~"AthenaGateway.+"']
     equal: [application]
 
 templates:

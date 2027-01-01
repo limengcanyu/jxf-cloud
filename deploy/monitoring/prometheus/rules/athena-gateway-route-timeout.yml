@@ -6,8 +6,10 @@ groups:
     rules:
       # 每条路由的超时值不同（stock/user 3s、order/point 10s），所以按 route 分开看：
       # 某条持续超时说明该路由的超时值或下游容量需要复核。
+      # by 里必须带 application：alertmanager 的 inhibit 用 equal: [application] 把这条让位给
+      # 网关自己的 5xx 告警，少了它这条告警的 application 是空串，永远匹配不上、永远不会被抑制。
       - alert: AthenaGatewayRouteTimeouts
-        expr: sum by (route) (increase(athena_gateway_downstream_failure_total{type="timeout"}[10m])) > 5
+        expr: sum by (application, route) (increase(athena_gateway_downstream_failure_total{type="timeout"}[10m])) > 5
         for: 10m
         labels:
           severity: warning
