@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 #
-# 运维演练：把 docs/runbook.md 里最危险的四段操作 + 告警链路（回执 / 通知 / 通知重投与留存 / 静默）+ 发布记录端到端跑一遍。
+# 运维演练：把 docs/runbook.md 里最危险的几段操作 + 告警链路（回执 / 通知 / 通知重投与留存 / 静默）+ 发布记录端到端跑一遍。
 #
 # 用法：
-#   ./scripts/drill.sh                      # 九段全跑
-#   ./scripts/drill.sh order-archive-recovery
-#   ./scripts/drill.sh stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify alert-notify-chain silence-window release-report
+#   ./scripts/drill.sh                      # 全部段依次跑（名单见 --help 末尾，或下面的 ALL_DRILLS）
+#   ./scripts/drill.sh <段名> [段名 ...]     # 只跑点名的段
 #
 # 前置：Docker、Java 21+、已构建的 services/*/target/*-execute.jar 与 monitor/athena-alert-service/target/*-execute.jar。
 # 端口：18401 MySQL、19092 Kafka、18011 order、18031 stock、18021 point、18085 alert、
@@ -13,6 +12,21 @@
 # 退出码：全部断言通过为 0，任何一条失败为 1。
 
 set -uo pipefail
+
+# 演练段名的唯一名单：默认全跑取它、--help 打印它、门禁 check_drill_segments.py 拿它
+# 对文档。段名到函数名是机械映射（连字符换下划线，前缀 drill_），所以不需要再写一遍
+# case 分发——分发时用 declare -F 判函数在不在，写错段名与原来「未知演练」退出码一致。
+ALL_DRILLS=(
+  order-archive-recovery
+  stock-archive-trigger
+  point-expire-trigger
+  outbox-replay
+  alert-receipt
+  alert-notify
+  alert-notify-chain
+  silence-window
+  release-report
+)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MYSQL_CONTAINER="athena-drill-mysql"
@@ -33,6 +47,9 @@ DRILL_TOTAL=0
 
 usage() {
   awk 'NR > 2 && /^#/ { sub(/^# ?/, ""); print; next } NR > 2 { exit }' "${BASH_SOURCE[0]}"
+  echo
+  echo "演练段名（${#ALL_DRILLS[@]} 段）："
+  printf '  %s\n' "${ALL_DRILLS[@]}"
 }
 
 DRILLS=()
@@ -43,7 +60,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 if [ ${#DRILLS[@]} -eq 0 ]; then
-  DRILLS=(order-archive-recovery stock-archive-trigger point-expire-trigger outbox-replay alert-receipt alert-notify alert-notify-chain silence-window release-report)
+  DRILLS=("${ALL_DRILLS[@]}")
 fi
 
 ok() {
@@ -988,18 +1005,14 @@ done
 DRILL_TOTAL=${#DRILLS[@]}
 for drill in "${DRILLS[@]}"; do
   DRILL_NO=$((DRILL_NO + 1))
-  case "$drill" in
-    order-archive-recovery) drill_order_archive_recovery ;;
-    stock-archive-trigger) drill_stock_archive_trigger ;;
-    point-expire-trigger) drill_point_expire_trigger ;;
-    outbox-replay) drill_outbox_replay ;;
-    alert-receipt) drill_alert_receipt ;;
-    alert-notify) drill_alert_notify ;;
-    alert-notify-chain) drill_alert_notify_chain ;;
-    silence-window) drill_silence_window ;;
-    release-report) drill_release_report ;;
-    *) echo "未知演练：$drill" >&2; exit 2 ;;
-  esac
+  # 段名 → 函数名是机械映射，不再维护一张 case 表：段名写错就是找不到函数，
+  # 与原来 *) 分支的行为一致（同样的提示、同样的退出码 2）。
+  drill_fn="drill_${drill//-/_}"
+  if ! declare -F "$drill_fn" >/dev/null; then
+    echo "未知演练：${drill}（可用段名见 ./scripts/drill.sh --help）" >&2
+    exit 2
+  fi
+  "$drill_fn"
   stop_services
 done
 
