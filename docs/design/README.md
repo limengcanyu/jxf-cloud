@@ -136,3 +136,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 文档里 `scripts/` 下脚本后面跟的参数是「命令」，脚本 `case` 里的分支是「它认什么」：`release.sh` 的 `--selfcheck` 少一个连字符就落进 `die_usage`，一个自检剧本都不跑而只打印「未知参数」，见 [文档里教人敲的参数，脚本还认不认](script-flag-drift.md)。
 
 - 管理端点要三处同时成立才算「能敲」：代码里有 `@Endpoint(id = ...)`、配置的 `exposure.include` 放行了它、手册没漏写前提。仓库默认只放行 `health,info,metrics,prometheus`，手册第 6 节教的八个端点全部 `404`，而 `404` 与「端点不存在」长得一样，见 [管理端点：装了、放行了、手册也没骗人](actuator-exposure.md)。
+
+- 代码里的表名（字符串字面、mapper XML、`@TableName` 注解）与 `docs/sql/` 里建的表是同一份事实的两处表述：表名写错的服务照样启动，第一次真的查到它才 `Table doesn't exist`，而归档、定时任务这类路径可能几天都不被调用。`athena-component-mybatis-plus` 里就躺着一套 demo，7 条语句全指向 `user` 这张从不存在的表，见 [代码里写死的表名，建表脚本里有没有](sql-table-names.md)。
