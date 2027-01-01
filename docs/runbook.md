@@ -381,16 +381,19 @@
 ## 6. 管理端点速查
 
 端点默认都不暴露，需要两把锁都开：装配开关 + `management.endpoints.web.exposure.include` 里加端点 id。
+仓库默认只放行 `health,info,metrics,prometheus`（`common/athena-common-web/src/main/resources/athena-common.yml`），
+所以下表每一行都要自己把对应 id 加进去——只开装配开关、不加 exposure 的话，请求是 **404**，
+和「端点根本不存在」长得一模一样，很容易被当成服务没起来。加 id 的写法见第 6.1 节开头。
 
-| 端点 | 装配开关 | 读什么 | 写什么 |
+| 端点 | 两把锁（装配开关 + exposure 里要加的 id） | 读什么 | 写什么 |
 | --- | --- | --- | --- |
-| `GET/POST /actuator/outbox` | `athena.reliable-message.admin.enabled` | outbox 滞留/死信、巡检与归档读数、`nextRunAt` | `?replayAllDead=true` 重投死信 |
-| `GET/POST /actuator/point-expiry` | `athena.point.expiry.admin.enabled` | 轮数、失败轮、耗时、下一轮时间 | 手动跑一轮过期 |
-| `GET/POST /actuator/stock-deduct-archive` | `athena.stock.deduct-archive.admin.enabled` | 删除量、失败轮、表行数、下一轮时间 | 手动跑一轮归档 |
-| `GET/POST /actuator/order-request-archive` | `athena.order.request-archive.admin.enabled` | 同上（订单侧） | 手动跑一轮归档 |
-| `GET/POST /actuator/point-conflict-archive` | `athena.point.conflict-archive.admin.enabled` | 删除量、失败轮、明细表行数、下一轮时间 | 手动跑一轮归档 |
-| `GET/POST /actuator/stock-ledger-archive` | `athena.stock.ledger-archive.admin.enabled` | 删除量、失败轮、账本行数、下一轮时间 | 手动跑一轮归档（每个商品恒留末笔） |
-| `GET/POST /actuator/stock-adjust-archive` | `athena.stock.adjust-archive.admin.enabled` | 删除量、失败轮、凭据行数、下一轮时间 | 手动跑一轮归档（窗口 365 天） |
+| `GET/POST /actuator/outbox` | `athena.reliable-message.admin.enabled` + exposure 加 `outbox` | outbox 滞留/死信、巡检与归档读数、`nextRunAt` | `?replayAllDead=true` 重投死信 |
+| `GET/POST /actuator/point-expiry` | `athena.point.expiry.admin.enabled` + exposure 加 `point-expiry` | 轮数、失败轮、耗时、下一轮时间 | 手动跑一轮过期 |
+| `GET/POST /actuator/stock-deduct-archive` | `athena.stock.deduct-archive.admin.enabled` + exposure 加 `stock-deduct-archive` | 删除量、失败轮、表行数、下一轮时间 | 手动跑一轮归档 |
+| `GET/POST /actuator/order-request-archive` | `athena.order.request-archive.admin.enabled` + exposure 加 `order-request-archive` | 同上（订单侧） | 手动跑一轮归档 |
+| `GET/POST /actuator/point-conflict-archive` | `athena.point.conflict-archive.admin.enabled` + exposure 加 `point-conflict-archive` | 删除量、失败轮、明细表行数、下一轮时间 | 手动跑一轮归档 |
+| `GET/POST /actuator/stock-ledger-archive` | `athena.stock.ledger-archive.admin.enabled` + exposure 加 `stock-ledger-archive` | 删除量、失败轮、账本行数、下一轮时间 | 手动跑一轮归档（每个商品恒留末笔） |
+| `GET/POST /actuator/stock-adjust-archive` | `athena.stock.adjust-archive.admin.enabled` + exposure 加 `stock-adjust-archive` | 删除量、失败轮、凭据行数、下一轮时间 | 手动跑一轮归档（窗口 365 天） |
 | `GET /actuator/gateway-routes` | bean 默认装配，`athena.gateway.routes-endpoint.enabled=false` 可关（默认**不在** exposure 里，排障时临时加，用完撤掉） | 每条路由生效的响应/连接超时、目标实例数 | 无 |
 | `GET /actuator/health`、`/metrics`、`/prometheus` | 内建 | 健康分量（含路由健康）、指标 | 无 |
 
@@ -401,6 +404,21 @@
 
 下面的命令就是 `scripts/drill.sh` 实际执行的命令（演练按 `# drill:` 标记取用），改端点或参数时两边一起变。
 `${PORT}` 换成目标服务端口（order 8011、stock 8031、point 8021；演练里用 18011/18031/18021）。
+
+**先打开 exposure，不然下面全是 404。** 这些端点不在默认的 `management.endpoints.web.exposure.include` 里
+（默认只有 `health,info,metrics,prometheus`），起服务时要把它连同手上要用的 id 一起放行。
+`scripts/drill.sh` 就是这么起演练服务的：它按段传 `MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE`，
+跑订单归档那一段传的是 `...,order-request-archive`，看 outbox 那一段传的是 `...,outbox`。
+自己在本地起服务同理，以订单服务为例：
+
+```bash
+# 可执行 jar 在各服务 target 下；跑归档加 order-request-archive，看 outbox 加 outbox
+MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE=health,info,metrics,prometheus,order-request-archive,outbox \
+  java -jar athena-order-service-1.0.0-SNAPSHOT-execute.jar --server.port=8011
+```
+
+命令行参数 `--management.endpoints.web.exposure.include=...` 等价。改完必须**重起**：
+路由是启动时按 include 注册的，不是每次请求现查——改配置文件不重起，看到的一直是 404。
 
 读快照：
 
@@ -435,6 +453,13 @@ curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/ac
 ```bash
 # drill: point-conflict-archive POST
 curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/point-conflict-archive"
+```
+
+库存账本与调整凭据的归档（这两条演练不跑，手工验时照抄）：
+
+```bash
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/stock-ledger-archive"
+curl -s -X POST -H 'Content-Type: application/json' "http://127.0.0.1:${PORT}/actuator/stock-adjust-archive"
 ```
 
 ```bash

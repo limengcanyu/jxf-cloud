@@ -1272,6 +1272,12 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_script_flags.py" --root "$ROOT_DIR" --selftest || return 1
+  # 管理端点的三处事实：代码里的 @Endpoint、配置里的 exposure.include、手册里的 curl。
+  # 默认只放行 health/info/metrics/prometheus，其余端点是 404——与「端点不存在」长得一样。
+  if ! python3 "$ROOT_DIR/scripts/check_actuator_endpoints.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_actuator_endpoints.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。
