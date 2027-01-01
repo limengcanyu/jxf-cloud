@@ -77,7 +77,7 @@ max >= 30                         → 什么都不打（回滚都是「活够了
 
 ## 测试
 
-`scripts/release.sh --selfcheck` 里新增三个剧本（14~16），用桩 curl 按 URL 分发 stats 回执：
+`scripts/release.sh --self-check` 里新增三个剧本（14~16），用桩 curl 按 URL 分发 stats 回执：
 
 1. `samples=2, max=12.5` → 输出含 `[warn] 近 7 天有 2 次回滚`、退出码仍 0、发布单结论仍是「成功」；
 2. `samples=3, max=180` → 输出里**不出现**这句（正常回滚不打扰）；
