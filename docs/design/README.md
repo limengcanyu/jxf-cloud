@@ -124,3 +124,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 监控栈三个容器互相调靠 compose 服务名 + 容器内端口，而「容器内端口」写在三处（镜像默认、`--web.listen-address`、`ports` 右侧），`prometheus.yml` 的 `alertmanager:9093` 与 Grafana 数据源各写一遍；端口改了告警全发不出去，而 `/api/v1/alertmanagers` 里照样显示 active，见 [告警发不出去，界面上看不出来](monitoring-wiring.md)。
 
 - promtool 用例的 `eval_time` 与规则的 `for:` 是同一份「等多久才 firing」写两个文件，落在 `for` 之前的空断言恒真、「不许报」其实什么都没验（本仓 `stock-reconcile-failed` 就这么写了很久，同一份数据 36 分钟时确实 firing），空断言挂错 `alertname` 时 promtool 照样绿，见 [这条断言永远为真](rule-test-times.md)。
+
+- 值班手册第 8/9 节写的告警节奏（分组 `alertname + application`、critical 10s 后发每小时重提、warning 30s 后发每 4 小时重提、静默默认 30 分钟最长 4 小时）是 `alertmanager.yml` 与 `silence.sh` 的人话版；把 `repeat_interval` 从 4h 拉到 12h 而不改手册，值班会按错的节奏推断「还会不会再提」，见 [手册写 4 小时，配置是 12 小时](alert-routing-constants.md)。
