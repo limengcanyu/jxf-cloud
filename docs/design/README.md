@@ -128,3 +128,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 值班手册第 8/9 节写的告警节奏（分组 `alertname + application`、critical 10s 后发每小时重提、warning 30s 后发每 4 小时重提、静默默认 30 分钟最长 4 小时）是 `alertmanager.yml` 与 `silence.sh` 的人话版；把 `repeat_interval` 从 4h 拉到 12h 而不改手册，值班会按错的节奏推断「还会不会再提」，见 [手册写 4 小时，配置是 12 小时](alert-routing-constants.md)。
 
 - `deploy/kubernetes/45-point-backfill.yaml` 的 ConfigMap 里那段 `INSERT INTO point_lot(…)` 与 `docs/sql/point.sql` 的建表是同一份表结构，中间没有任何检查：给 `point_lot` 加一个 `NOT NULL` 列，回填就在集群里炸（实测 `Field 'lot_no' doesn't have a default value`），而 `[k8s]` 只做 dry-run、CI 全绿，见 [回填 SQL 只在集群里跑一次](backfill-sql-columns.md)。
+
+- `alertmanager.yml` 的 `inhibit_rules` 用 `severity=~"warning|critical"` 当 target，注释说「就别再报同一服务的单条下游失败」，实际把全部 45 条告警一起兜住：服务 5xx 时对账、过期、发布告警一条都不发，而 `amtool check-config` 只检查 matcher 能不能编译，见 [抑制规则兜多大](inhibit-scope.md)。
