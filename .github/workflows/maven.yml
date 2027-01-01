@@ -211,6 +211,10 @@ jobs:
       - name: Check alert routing
         run: python3 scripts/check_alert_routing.py --root .
 
+      # 清单里的回填 SQL 与 docs/sql 的建表对账（列名、NOT NULL 必填列、别名引用）。
+      - name: Check backfill sql
+        run: python3 scripts/check_backfill_sql.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring
