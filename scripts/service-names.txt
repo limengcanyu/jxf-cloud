@@ -1,0 +1,26 @@
+# 服务名 → 集群里的 Deployment 名。**这是唯一的一份名单**，release.sh 与 silence.sh 都读它。
+#
+# 左列：`--application` / `--services` / `--batch` 与 `silence.sh start <application>` 认的名字，
+#       与 prometheus 的 job_name、告警里的 application 标签同一套（`spring.application.name`
+#       去掉 `spring-cloud-` / `athena-` 前缀）。
+# 右列：`deploy/kubernetes/*.yaml` 里 Deployment 的 metadata.name。
+#
+# 为什么是一张表而不是推导：`${APPLICATION%-service}` 对 eureka-server、admin-server 不成立
+# （清单里叫 athena-eureka、athena-admin），照它算出来是 athena-eureka-server，rollout 直接
+# NotFound。为什么放在文件里而不是某个脚本里：静默也要按 application 匹配，两份名单只要有一天
+# 不同步，就会出现「release.sh 认的名字 silence.sh 不认」——而静默建错的后果是它一直「生效」
+# 却一条告警都压不住。
+#
+# scripts/check_release_services.py 守这份文件：左列要在模块配置里找得到、右列要在清单里
+# 找得到、清单里每个 Deployment 都要有人指向、两个脚本都得读同一个文件且不许内联自己的副本。
+#
+# 格式：每行「服务名 Deployment名」，空白分隔，`#` 开头是注释。
+alert-service   athena-alert
+api-docs        athena-api-docs
+admin-server    athena-admin
+eureka-server   athena-eureka
+gateway         athena-gateway
+order-service   athena-order
+point-service   athena-point
+stock-service   athena-stock
+user-service    athena-user

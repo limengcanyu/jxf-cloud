@@ -20,6 +20,9 @@
 #   - `start` 是幂等的：同一个服务已有本脚本建、且到期不早于这次的静默，就复用而不叠加；
 #     已有但更早到期，则建新的再删旧的（更新）。任何时刻都不该出现两条同服务的本脚本静默。
 #   - 默认 30 分钟，最长 4 小时；超过要显式 --force，否则直接拒绝（长期静默等于把告警关掉）。
+#   - application 必须是 scripts/service-names.txt 里的名字（与 release.sh 同一份名单）。静默按
+#     application 精确匹配，拼错时这条静默会一直「生效」却一条告警都压不住，而 start 照样打印
+#     「静默已生效」、退出 0——比没静默更危险，所以认不出就直接退出 2。
 #
 # 退出码：0 成功，1 连不上/请求失败，2 用法错误或被护栏拦下。
 
@@ -36,6 +39,29 @@ usage() {
 die_usage() {
   echo "$*" >&2
   echo "用法：$0 start <application> [--for 30m] [--comment \"…\"] | list | status <application> | stop <application> | stop --id <id>" >&2
+  exit 2
+}
+
+# 服务名的唯一名单与 release.sh 共用：两个脚本各认一套名字时，会出现「发布认的名字静默不认」。
+SERVICE_NAMES_FILE="${SERVICE_NAMES_FILE:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/service-names.txt}"
+
+# application 拼错时静默**不会**报错：Alertmanager 照样收下这条 matcher，它只是永远匹配不到任何
+# 告警。start 打印「静默已生效」退出 0，发布窗口里真告警一条都没被压住；status 说「没有生效中的
+# 静默」——与「这个服务真的没静默」长得完全一样。所以在发任何请求之前先把名字认出来。
+require_known_app() {
+  local app="$1" names
+  names="$(awk 'NF && $1 !~ /^#/ { print $1 }' "$SERVICE_NAMES_FILE" 2>/dev/null)"
+  if [ -z "$names" ]; then
+    echo "读不到服务名名单：${SERVICE_NAMES_FILE}" >&2
+    echo "格式：每行「服务名 Deployment名」，# 开头是注释（与 release.sh 共用一份）。" >&2
+    echo "没有名单就没法确认 ${app} 是不是真的存在，宁可停下。" >&2
+    exit 2
+  fi
+  printf '%s\n' "$names" | grep -qxF "$app" && return 0
+  echo "不认识的 application：${app}" >&2
+  echo "静默按 application 精确匹配：名字不对的静默会一直「生效」，却一条告警都压不住。" >&2
+  echo "认的是（与 release.sh 同一份 scripts/service-names.txt）：" >&2
+  printf '%s\n' "$names" | sed 's/^/  /' >&2
   exit 2
 }
 
@@ -137,6 +163,7 @@ if [ "$cmd" = "start" ]; then
     echo "确实需要请加 --force，并在交接里写清原因。" >&2
     exit 2
   fi
+  require_known_app "$app"
   payload="$(python3 - "$app" "$seconds" "$MARK" "$comment" <<'PYBUILD'
 import datetime
 import json
@@ -277,6 +304,7 @@ if [ "$cmd" = "status" ]; then
   app="${1:-}"
   [ -n "$app" ] || die_usage "status 要指定 application"
   [ $# -eq 1 ] || die_usage "status 只接受一个 application"
+  require_known_app "$app"
   raw="$(alertmanager_api GET "${ALERTMANAGER_URL}/api/v2/silences")" || exit 1
   python3 - "$raw" "$app" "$MARK" <<'PYSTATUS'
 import json
@@ -323,6 +351,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ -n "$target" ] || [ -n "$silence_id" ] || die_usage "要指定 application 或 --id"
+[ -n "$target" ] && require_known_app "$target"
 
 raw="$(alertmanager_api GET "${ALERTMANAGER_URL}/api/v2/silences")" || exit 1
 ids="$(python3 - "$raw" "$target" "$silence_id" "$MARK" <<'PYPICK'

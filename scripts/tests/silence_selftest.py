@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SCRIPT = os.path.join(ROOT, "scripts", "silence.sh")
 MARK = "[silence.sh]"
 
-STATE = {"items": [], "seq": 0}
+STATE = {"items": [], "seq": 0, "hits": 0}
 LOCK = threading.Lock()
 
 
@@ -48,6 +48,8 @@ class Handler(BaseHTTPRequestHandler):
         return copy
 
     def do_GET(self):
+        with LOCK:
+            STATE["hits"] += 1
         if self.path != "/api/v2/silences":
             self._send(404, {"message": "not found"})
             return
@@ -55,6 +57,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, [self._view(one) for one in STATE["items"]])
 
     def do_POST(self):
+        with LOCK:
+            STATE["hits"] += 1
         if self.path != "/api/v2/silences":
             self._send(404, {"message": "not found"})
             return
@@ -68,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, {"silenceID": item["id"]})
 
     def do_DELETE(self):
+        with LOCK:
+            STATE["hits"] += 1
         match = re.fullmatch(r"/api/v2/silence/([^/]+)", self.path)
         if not match:
             self._send(404, {"message": "not found"})
@@ -99,6 +105,7 @@ def reset(extra=None):
     with LOCK:
         STATE["items"] = list(extra or [])
         STATE["seq"] = 100  # 每个场景的 id 都不同，便于断言
+        STATE["hits"] = 0
 
 
 def mine(app, minutes, comment="测试"):
@@ -192,6 +199,34 @@ def main():
         # 8 用法护栏
         code, out = run(base, "status")
         check("status 缺 application 退出 2", code == 2, "code=%d out=%s" % (code, out.strip()))
+
+        # 9 拼错的 application：三个入口都拒，且一个请求都不发。
+        #    Alertmanager 会照收一条永远匹配不到告警的 matcher——start 说「静默已生效」、
+        #    退出 0，值班以为压住了，实际一条都没压住。所以名字必须在发请求之前认出来。
+        reset()
+        code, out = run(base, "start", "order-servic", "--for", "30m")
+        check("拼错的名字 start 退出 2", code == 2, "code=%d out=%s" % (code, out.strip()))
+        check("拼错的名字 start 一个请求都不发", STATE["hits"] == 0, "hits=%d" % STATE["hits"])
+        check("拼错的名字 start 说清「压不住告警」", "一条告警都压不住" in out, out.strip())
+        check("拼错的名字 start 列出规范名", "order-service" in out and "user-service" in out,
+              out.strip())
+
+        reset()
+        code, out = run(base, "status", "order-servic")
+        check("拼错的名字 status 退出 2（不再说「没有生效中的静默」）", code == 2,
+              "code=%d out=%s" % (code, out.strip()))
+        check("拼错的名字 status 一个请求都不发", STATE["hits"] == 0, "hits=%d" % STATE["hits"])
+
+        reset([mine("order-service", 60)])
+        code, out = run(base, "stop", "order-servic")
+        check("拼错的名字 stop 退出 2", code == 2, "code=%d out=%s" % (code, out.strip()))
+        check("拼错的名字 stop 不动别人的静默", ids() == ["seed-60"] and STATE["hits"] == 0,
+              "ids=%s hits=%d" % (ids(), STATE["hits"]))
+
+        # 对的名字照旧：stop --id 是人手指定的，不查名字
+        code, out = run(base, "stop", "--id", "seed-60")
+        check("stop --id 不查名字（人手指定）", code == 0 and ids() == [],
+              "code=%d ids=%s" % (code, ids()))
     finally:
         server.shutdown()
 

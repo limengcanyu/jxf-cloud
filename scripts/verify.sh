@@ -1480,6 +1480,37 @@ check_silence() {
     echo "[silence] FAILED --for 30x 应退出 2"
     errors=$((errors + 1))
   }
+  # 拼错的 application：必须在发请求之前就拦下。地址指向必然连不上的端口——
+  # 真发了请求会先失败退出 1，退出码仍是 2 才说明「名字校验在发请求之前」。
+  local dead="http://127.0.0.1:1"
+  ALERTMANAGER_URL="$dead" "$script" start order-servic --for 30m >"$LOG.silence" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[silence] FAILED 拼错的 application 应退出 2（不是去建一条压不住告警的静默）"
+    errors=$((errors + 1))
+  }
+  grep -q "不认识的 application：order-servic" "$LOG.silence" || {
+    echo "[silence] FAILED 拼错的 application 没点名是哪个"
+    errors=$((errors + 1))
+  }
+  grep -q "一条告警都压不住" "$LOG.silence" || {
+    echo "[silence] FAILED 没说清拼错名字的后果（静默会一直生效但压不住告警）"
+    errors=$((errors + 1))
+  }
+  ALERTMANAGER_URL="$dead" "$script" status order-servic >"$LOG.silence" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[silence] FAILED status 拼错的 application 应退出 2（否则与「真的没静默」分不开）"
+    errors=$((errors + 1))
+  }
+  ALERTMANAGER_URL="$dead" "$script" stop order-servic >"$LOG.silence" 2>&1
+  [ "$?" -eq 2 ] || {
+    echo "[silence] FAILED stop 拼错的 application 应退出 2"
+    errors=$((errors + 1))
+  }
+  # 名单只有一份：release.sh 与 silence.sh 读同一个文件，脚本里不许各存一套
+  grep -q "service-names.txt" "$script" || {
+    echo "[silence] FAILED 没有读 scripts/service-names.txt（与 release.sh 各认一套名字）"
+    errors=$((errors + 1))
+  }
   # 实现约束：只碰 v2 silences API、只删自己建的（comment 前缀）
   grep -q "/api/v2/silences" "$script" || {
     echo "[silence] FAILED 没有走 Alertmanager v2 silences API"
@@ -1505,7 +1536,7 @@ check_silence() {
     echo "[silence] FAILED $errors 条"
     return 1
   fi
-  echo "[silence] 用法/护栏 5 条 + v2 API/标记 OK + 去重自测 13 条"
+  echo "[silence] 用法/护栏 5 条 + 拼错的名字 3 个入口 + 同一份名单 + v2 API/标记 OK + 去重自测 22 条"
 }
 
 # promtool 的成功行有两种：`SUCCESS: 18 rule files found`（一次给出总数）与每个文件的

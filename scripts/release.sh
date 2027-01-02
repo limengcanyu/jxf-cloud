@@ -98,25 +98,25 @@ CURL="${CURL:-curl}"
 
 APPLICATION=""
 DEPLOY=""
-# 服务名 → 集群里的 Deployment 名。左边是 `--application` / `--services` / `--batch` 认的名字，
-# 与 prometheus 的 job、告警的 application 标签同一套（`spring.application.name` 去掉
-# `spring-cloud-` / `athena-` 前缀）；右边是 deploy/kubernetes 里 Deployment 的 metadata.name。
+# 服务名 → 集群里的 Deployment 名，读的是 scripts/service-names.txt（**唯一一份**，silence.sh
+# 也读同一个文件）。左边是 `--application` / `--services` / `--batch` 认的名字，与 prometheus 的
+# job、告警的 application 标签同一套（`spring.application.name` 去掉 `spring-cloud-` / `athena-`
+# 前缀）；右边是 deploy/kubernetes 里 Deployment 的 metadata.name。
 #
-# 为什么是一张表而不是推导：`${APPLICATION%-service}` 这条推导对 eureka-server、admin-server
-# 不成立（清单里叫 athena-eureka、athena-admin），照它算出来是 athena-eureka-server，rollout
-# 直接 NotFound；而拼错的服务名（order-servic）不会被任何一步拦住，一路走完 6 步、建静默、
-# 写单子、上报一条不属于任何服务的 smoke_ok。scripts/check_release_services.py 守这张表。
-KNOWN_SERVICES=(
-  alert-service:athena-alert
-  api-docs:athena-api-docs
-  admin-server:athena-admin
-  eureka-server:athena-eureka
-  gateway:athena-gateway
-  order-service:athena-order
-  point-service:athena-point
-  stock-service:athena-stock
-  user-service:athena-user
-)
+# 为什么不推导：`${APPLICATION%-service}` 对 eureka-server、admin-server 不成立（清单里叫
+# athena-eureka、athena-admin），照它算出来是 athena-eureka-server，rollout 直接 NotFound。
+# 为什么不写在脚本里：静默脚本按 application 匹配，两份名单只要不同步就会出现「发布认的名字
+# 静默不认」，而静默建错的后果是它一直「生效」却一条告警都压不住。
+# scripts/check_release_services.py 守这份文件与两个读它的人。
+SERVICE_NAMES_FILE="${SERVICE_NAMES_FILE:-$ROOT_DIR/scripts/service-names.txt}"
+KNOWN_SERVICES=()
+if [ -r "$SERVICE_NAMES_FILE" ]; then
+  while read -r known_name known_deploy _known_rest; do
+    case "${known_name}" in ''|'#'*) continue ;; esac
+    [ -n "${known_deploy}" ] || continue
+    KNOWN_SERVICES+=("${known_name}:${known_deploy}")
+  done <"$SERVICE_NAMES_FILE"
+fi
 NAMESPACE="athena"
 KUBE_CONTEXT=""
 DURATION="30m"
@@ -2070,6 +2070,14 @@ known_service_deploy() {
 # 幽灵服务，真服务的值还停在上一轮。
 require_known_service() {
   local name="$1" origin="$2" known="" entry
+  # 名单文件读不到时不能退化成「什么都接受」——那样这个守卫等于不存在，而它守的正是
+  # 「拼错的名字一路走到建静默、上报一条幽灵 smoke_ok」。
+  if [ "${#KNOWN_SERVICES[@]}" -eq 0 ]; then
+    echo "读不到服务名名单：${SERVICE_NAMES_FILE}" >&2
+    echo "格式：每行「服务名 Deployment名」，# 开头是注释（见 scripts/service-names.txt）。" >&2
+    echo "没有名单就没法确认 ${name} 是不是真的存在，宁可停下。" >&2
+    exit 2
+  fi
   known_service_deploy "$name" >/dev/null && return 0
   for entry in "${KNOWN_SERVICES[@]}"; do known="${known}${known:+, }${entry%%:*}"; done
   die_usage "不认识的服务名：${name}（${origin}）—— 认的是：${known}；拼错了也是一种「读不到」"
