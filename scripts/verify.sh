@@ -1311,6 +1311,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_container_labels.py" --root "$ROOT_DIR" --selftest || return 1
+  # 日志策略不许一半在 yml、一半在自带的 logback.xml 里：两个服务各带一份 skywalking 示例，
+  # 它 include 了 Boot 的 base.xml（那份自带 CONSOLE+FILE 的 root）又声明了自己的 root，logback
+  # 多次出现的 root 是追加——实测同一条 info 在 root 上挂出 4 个 appender、stdout 写两遍。
+  if ! python3 "$ROOT_DIR/scripts/check_logback_config.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_logback_config.py" --root "$ROOT_DIR" --selftest || return 1
   # 告警通知里的手册链接是一枚完整 URL：仓库、分支、锚点三件事都在仓库外面才成立。实测把 62 处
   # blob/2025.1.x/ 与 README badge 一起改成 2025.2.x（远端没有这条分支），promtool 十个用例文件
   # 全 SUCCESS、七个监控门禁全 OK —— 值班点开告警里的链接是 404，仓库里没有任何东西会红。

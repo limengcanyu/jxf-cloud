@@ -248,6 +248,9 @@ jobs:
       - name: Check container labels
         run: python3 scripts/check_container_labels.py --root .
 
+      - name: Check logback config
+        run: python3 scripts/check_logback_config.py --root .
+
       - name: Check runbook links
         run: python3 scripts/check_runbook_links.py --root .
 
