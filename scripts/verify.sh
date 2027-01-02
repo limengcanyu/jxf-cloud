@@ -1311,6 +1311,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_container_labels.py" --root "$ROOT_DIR" --selftest || return 1
+  # 告警通知里的手册链接是一枚完整 URL：仓库、分支、锚点三件事都在仓库外面才成立。实测把 62 处
+  # blob/2025.1.x/ 与 README badge 一起改成 2025.2.x（远端没有这条分支），promtool 十个用例文件
+  # 全 SUCCESS、七个监控门禁全 OK —— 值班点开告警里的链接是 404，仓库里没有任何东西会红。
+  if ! python3 "$ROOT_DIR/scripts/check_runbook_links.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_runbook_links.py" --root "$ROOT_DIR" --selftest || return 1
   # 门禁自己也得有人守：脚本写在 scripts/ 里没人调用，与没写过它一样。本地入口与 CI 入口
   # 曾经各自演化出两套集合（maven.yml 少 4 个），那 4 件事在 CI 上从来没查过。只允许
   # 「CI 上真的跑不了」的脚本登记在 scripts/ci-skip.txt 里，双向校验。
