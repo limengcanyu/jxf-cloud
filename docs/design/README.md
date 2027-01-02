@@ -152,3 +152,4 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 告警里的手册链接是一枚完整 URL，仓库、分支、锚点三件事只在仓库外面成立：62 处 `blob/2025.1.x/` 与 README badge 一起改成分支名后，promtool 十个用例文件全 SUCCESS、七个监控门禁全 OK，而值班点开告警正文里的链接是 404——换开发分支时 CI 也不在新分支上跑，见 [告警里的手册链接：分支名写在 62 个 URL 里，仓库里没有一处权威](runbook-link-branch.md)。
 
 
+控制台的日志策略一半在 yml、一半在自带的 XML 里：两个服务各带一份 skywalking 示例 `logback.xml`，它 include 了 Boot 的 `base.xml`（那份自带 `CONSOLE`+`FILE` 的 `<root>`）后又声明自己的 `<root>`，logback 多次出现的 `<root>` 是追加——实测同一条 info 在 root 上挂出 4 个 appender、stdout 写两遍，见 [控制台每行日志写两遍：两个服务自带一份 skywalking 示例 logback.xml](logback-double-console.md)。
