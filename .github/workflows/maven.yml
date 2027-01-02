@@ -245,6 +245,9 @@ jobs:
       - name: Check release services
         run: python3 scripts/check_release_services.py --root .
 
+      - name: Check container labels
+        run: python3 scripts/check_container_labels.py --root .
+
       # 门禁自己也得有人守：新增的脚本只接了本地、没接 CI，或者删了脚本留下引用，
       # 都让 CI 的「全绿」对那一条失去保证力。放在最后，它要读到上面所有步骤
       - name: Check gate wiring
@@ -280,7 +283,11 @@ jobs:
         run: |
           set -e
           docker rm -f gateway-ci >/dev/null 2>&1 || true
+          docker rm -f $(docker ps -aq --filter 'label=io.jxf.project=jxf-cloud' --filter 'label=io.jxf.role=ci-smoke') >/dev/null 2>&1 || true
+          # label 与 verify.sh / drill.sh / Java 侧 Testcontainers 同一份：按本仓口径清理
+          # （`--filter label=io.jxf.project=jxf-cloud`）时，这个容器也在集合里。
           docker run -d --name gateway-ci -p 8091:8091 \
+            --label io.jxf.project=jxf-cloud --label io.jxf.role=ci-smoke \
             -e SPRING_PROFILES_ACTIVE=k8s \
             -e EUREKA_CLIENT_SERVICEURL_DEFAULTZONE=http://127.0.0.1:9/eureka/ \
             athena/athena-gateway:ci
@@ -298,9 +305,11 @@ jobs:
             echo '--- gateway container logs ---'
             docker logs gateway-ci 2>&1 | tail -40 || true
             docker rm -f gateway-ci >/dev/null 2>&1 || true
+          docker rm -f $(docker ps -aq --filter 'label=io.jxf.project=jxf-cloud' --filter 'label=io.jxf.role=ci-smoke') >/dev/null 2>&1 || true
             exit 1
           fi
           docker rm -f gateway-ci >/dev/null 2>&1 || true
+          docker rm -f $(docker ps -aq --filter 'label=io.jxf.project=jxf-cloud' --filter 'label=io.jxf.role=ci-smoke') >/dev/null 2>&1 || true
 
       # 失败时把原因写到这次提交的评论里：Actions 日志要登录才能看，
       # 评论是匿名的，出问题的人（和帮忙看的人）都不用先拿到仓库权限。

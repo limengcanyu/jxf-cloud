@@ -29,6 +29,12 @@ ALL_DRILLS=(
 )
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 本仓容器的归属标识，与 verify.sh 的 OWN_TC_LABEL、Java 侧 Testcontainers 的
+# `.withLabel("io.jxf.project", "jxf-cloud")` 是同一份事实。没有它的容器按本仓口径
+# （`docker ps -aq --filter label=io.jxf.project=jxf-cloud`）根本看不见，演练被中断后
+# 只剩名字前缀能找回来——机器重启或换人接手时就找不回来了。
+OWN_LABEL="io.jxf.project=jxf-cloud"
+OWN_ROLE_LABEL="io.jxf.role=drill"
 MYSQL_CONTAINER="athena-drill-mysql"
 MYSQL_PORT=18401
 KAFKA_CONTAINER="athena-drill-kafka"
@@ -99,6 +105,10 @@ stop_services() {
 
 cleanup() {
   stop_services
+  # 先按 label 收（这一轮可能换了容器名，或者上一次的中断留下了别的名字），再按名字兜底。
+  # 只认本仓 label + 本演练角色的容器：同机的 asura-* / yc-* / yichen-* 一个都不许碰。
+  docker rm -f $(docker ps -aq --filter "label=${OWN_LABEL}" --filter "label=${OWN_ROLE_LABEL}" \
+    2>/dev/null) >/dev/null 2>&1 || true
   docker rm -f "$MYSQL_CONTAINER" "$KAFKA_CONTAINER" "$ALERTMANAGER_CONTAINER" >/dev/null 2>&1
   rm -rf "$ROOT_DIR/logs" "$ROOT_DIR"/services/*/logs
 }
@@ -135,6 +145,7 @@ start_mysql() {
   echo "== 启动 MySQL（${MYSQL_PORT}）"
   docker rm -f "$MYSQL_CONTAINER" >/dev/null 2>&1
   docker run -d --name "$MYSQL_CONTAINER" \
+    --label "$OWN_LABEL" --label "$OWN_ROLE_LABEL" \
     -e MYSQL_ROOT_PASSWORD="$MYSQL_PASSWORD" \
     -p "$MYSQL_PORT":3306 mysql:8.4 >/dev/null || { echo "起不来 MySQL 容器" >&2; exit 2; }
   local i
@@ -212,6 +223,7 @@ start_kafka() {
   echo "== 启动 Kafka（${KAFKA_PORT}，单节点 KRaft）"
   docker rm -f "$KAFKA_CONTAINER" >/dev/null 2>&1
   docker run -d --name "$KAFKA_CONTAINER" -p "$KAFKA_PORT":9092 \
+    --label "$OWN_LABEL" --label "$OWN_ROLE_LABEL" \
     -e KAFKA_NODE_ID=1 \
     -e KAFKA_PROCESS_ROLES=broker,controller \
     -e KAFKA_LISTENERS=INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093 \
@@ -446,6 +458,7 @@ PYHOOK
     return 1
   }
   docker run -d --name "$ALERTMANAGER_CONTAINER" \
+    --label "$OWN_LABEL" --label "$OWN_ROLE_LABEL" \
     -p "127.0.0.1:${ALERTMANAGER_PORT}:9093" \
     --add-host=host.docker.internal:host-gateway \
     -v "$dir/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro" \
