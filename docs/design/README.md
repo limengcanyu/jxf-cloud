@@ -146,3 +146,6 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - `scripts/release.sh` 的 `--application` / `--services` / `--batch` 收服务名，但仓库里没有这份名单：拼错一个字母不报错，一路建静默、写单子、上报一条不属于任何服务的 `smoke_ok`；Deployment 名还靠后缀现推，对 `eureka-server` / `admin-server` 是错的。收成一张表 + 认不出就退出 2，见 [release.sh 认的服务名：一张没人守的名单](release-service-names.md)。
 
 - 静默按 `application` 精确匹配，而 `silence.sh` 不认识这些名字：名字拼错时 Alertmanager 照样收下 matcher，`start` 打印「静默已生效」退出 0，却一条告警都压不住。名单搬出脚本成 `scripts/service-names.txt`，`release.sh` 与 `silence.sh` 都读它、三个入口都在发请求前认名字，见 [静默按 application 匹配，而静默脚本不认识这些名字](silence-service-names.md)。
+
+容器自己也得报得出来：`drill.sh` 的三个容器与 CI 的 `gateway-ci` 从来没打过本仓 label——Java 侧 Testcontainers 都打了，shell 侧漏了，于是「按 label 清理」这个更安全的口径对它们不适用，只能靠名字前缀认，还要人记得上一轮起过什么名字，见 [容器属于谁：起的时候没打 label，清的时候只认 label](container-own-label.md)。
+
