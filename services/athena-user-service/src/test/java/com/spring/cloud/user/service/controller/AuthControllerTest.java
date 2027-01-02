@@ -45,7 +45,7 @@ class AuthControllerTest {
                 .userId("U000001")
                 .build());
 
-        mockMvc.perform(post("/login")
+        mockMvc.perform(post("/user/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"admin\",\"password\":\"123456\"}"))
                 .andExpect(status().isOk())
@@ -58,7 +58,7 @@ class AuthControllerTest {
     void loginFailed() throws Exception {
         when(loginService.login(any())).thenThrow(new LoginFailedException("用户名或密码错误"));
 
-        mockMvc.perform(post("/login")
+        mockMvc.perform(post("/user/login")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"username\":\"admin\",\"password\":\"wrong\"}"))
                 .andExpect(status().isUnauthorized())

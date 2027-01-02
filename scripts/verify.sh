@@ -1325,6 +1325,11 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_config_keys.py" --root "$ROOT_DIR" --selftest || return 1
+  # 网关路由前缀与下游控制器前缀必须逐字对得上：网关不剥前缀，路径原样转给下游，对不上就是 404。
+  if ! python3 "$ROOT_DIR/scripts/check_gateway_route_prefix.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_gateway_route_prefix.py" --root "$ROOT_DIR" --selftest || return 1
   # 告警通知里的手册链接是一枚完整 URL：仓库、分支、锚点三件事都在仓库外面才成立。实测把 62 处
   # blob/2025.1.x/ 与 README badge 一起改成 2025.2.x（远端没有这条分支），promtool 十个用例文件
   # 全 SUCCESS、七个监控门禁全 OK —— 值班点开告警里的链接是 404，仓库里没有任何东西会红。

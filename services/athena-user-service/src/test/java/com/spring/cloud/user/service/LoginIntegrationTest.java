@@ -161,7 +161,7 @@ class LoginIntegrationTest {
                 .fluentPut("password", password)
                 .fluentPut("tenantId", tenantId)
                 .toJSONString();
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/login"))
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/user/login"))
                 .header("Content-Type", JSON_CONTENT_TYPE)
                 .POST(HttpRequest.BodyPublishers.ofString(requestBody))
                 .build();
