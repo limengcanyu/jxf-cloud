@@ -144,3 +144,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 三个结构体检组件（`StockSchemaCheck` / `ReleaseSchemaCheck` / `OrderKindAudit`）期望的 8 条约束与索引都写进了基线建表脚本，而 `docs/sql/upgrade/` 只有一份脚本覆盖其中 3 条——剩下 5 条老库没有任何可执行路径，只能抄启动日志，抄错列顺序还会得到一条半残索引。补齐幂等升级脚本并用门禁守两个方向，见 [代码期望的 schema：老库没有可执行的升级路径](upgrade-scripts.md)。
 
 - `scripts/release.sh` 的 `--application` / `--services` / `--batch` 收服务名，但仓库里没有这份名单：拼错一个字母不报错，一路建静默、写单子、上报一条不属于任何服务的 `smoke_ok`；Deployment 名还靠后缀现推，对 `eureka-server` / `admin-server` 是错的。收成一张表 + 认不出就退出 2，见 [release.sh 认的服务名：一张没人守的名单](release-service-names.md)。
+
+- 静默按 `application` 精确匹配，而 `silence.sh` 不认识这些名字：名字拼错时 Alertmanager 照样收下 matcher，`start` 打印「静默已生效」退出 0，却一条告警都压不住。名单搬出脚本成 `scripts/service-names.txt`，`release.sh` 与 `silence.sh` 都读它、三个入口都在发请求前认名字，见 [静默按 application 匹配，而静默脚本不认识这些名字](silence-service-names.md)。
