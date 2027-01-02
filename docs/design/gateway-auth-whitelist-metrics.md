@@ -2,7 +2,7 @@
 
 ## 1. 问题
 
-网关的 `gateway.auth.whitelist` 是一串 Ant 风格路径，默认七条（`/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`、`/favicon.ico`）。这份名单只会变长：
+网关的 `athena.gateway.auth.whitelist` 是一串 Ant 风格路径，默认七条（`/user/login`、`/actuator/**`、`/v3/api-docs/**`、`/*/v3/api-docs/**`、`/doc.html`、`/webjars/**`、`/favicon.ico`）。这份名单只会变长：
 
 - 为了排障临时放开某条路径，事后没人记得撤（例如 `/order/**`）；
 - 文档站、监控探针的路径随框架升级变化（Springdoc 换前缀），旧条目变成死配置；
@@ -41,7 +41,7 @@
   - OPTIONS 请求放行但**不产生** `athena.gateway.auth.whitelisted` 任何 series；
   - 未命中且无 token → 401，也不产生计数。
 - `AuthGlobalFilterTest`：同一条命中两次是同一个 Counter 累加到 2；两条不同 pattern 是两个 series。
-- `GatewayAuthWhitelistConfigTest`：守住「名单只增不减」的静态面——默认名单里不能有 `/**`，不能出现 `/order/**`、`/stock/**`、`/point/**`、`/user/**` 这类业务前缀（`/user/login` 是例外），并且仓库里的 `application.yml` 与 k8s 清单都**没有**覆盖 `gateway.auth.whitelist`（有覆盖就等于这份名单在代码里看不出全貌）。
+- `GatewayAuthWhitelistConfigTest`：守住「名单只增不减」的静态面——默认名单里不能有 `/**`，不能出现 `/order/**`、`/stock/**`、`/point/**`、`/user/**` 这类业务前缀（`/user/login` 是例外），并且仓库里的 `application.yml` 与 k8s 清单都**没有**覆盖 `athena.gateway.auth.whitelist`（有覆盖就等于这份名单在代码里看不出全貌）。
 
 ## 5. 取舍
 

@@ -153,3 +153,4 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 
 
 控制台的日志策略一半在 yml、一半在自带的 XML 里：两个服务各带一份 skywalking 示例 `logback.xml`，它 include 了 Boot 的 `base.xml`（那份自带 `CONSOLE`+`FILE` 的 `<root>`）后又声明自己的 `<root>`，logback 多次出现的 `<root>` 是追加——实测同一条 info 在 root 上挂出 4 个 appender、stdout 写两遍，见 [控制台每行日志写两遍：两个服务自带一份 skywalking 示例 logback.xml](logback-double-console.md)。
+yml 里的自定义配置键与代码里读它的地方是同一份事实写两遍：`@ConfigurationProperties` 默认 `ignoreUnknownFields=true`，键名敲错、字段改名后绑定器直接跳过、字段留着默认值，启动日志一个字都没有（实测把 `batch-size` 写成 `batchsizee`、值 999 → 字段仍是 200），见 [配置键写错一个字母，什么都不报](config-key-read-points.md)。
