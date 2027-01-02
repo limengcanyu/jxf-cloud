@@ -142,3 +142,5 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 - 演练段名九个在 `drill.sh` 里抄三遍（用法注释、默认全跑数组、`case` 分发），文档里还有第四处；默认数组漏段时 `./scripts/drill.sh` 少跑一段而退出码仍是 0，这是「越错越安静」的那种。改成单一名单 + 机械映射分发，门禁只守文档那份消不掉的重复，见 [演练段名：四处抄同一份名单](drill-segments.md)。
 
 - 三个结构体检组件（`StockSchemaCheck` / `ReleaseSchemaCheck` / `OrderKindAudit`）期望的 8 条约束与索引都写进了基线建表脚本，而 `docs/sql/upgrade/` 只有一份脚本覆盖其中 3 条——剩下 5 条老库没有任何可执行路径，只能抄启动日志，抄错列顺序还会得到一条半残索引。补齐幂等升级脚本并用门禁守两个方向，见 [代码期望的 schema：老库没有可执行的升级路径](upgrade-scripts.md)。
+
+- `scripts/release.sh` 的 `--application` / `--services` / `--batch` 收服务名，但仓库里没有这份名单：拼错一个字母不报错，一路建静默、写单子、上报一条不属于任何服务的 `smoke_ok`；Deployment 名还靠后缀现推，对 `eureka-server` / `admin-server` 是错的。收成一张表 + 认不出就退出 2，见 [release.sh 认的服务名：一张没人守的名单](release-service-names.md)。
