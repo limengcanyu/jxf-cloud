@@ -12,7 +12,7 @@ import java.util.List;
  */
 @Data
 @Component
-@ConfigurationProperties(prefix = "gateway.auth")
+@ConfigurationProperties(prefix = "athena.gateway.auth")
 public class AuthProperties {
 
     /**

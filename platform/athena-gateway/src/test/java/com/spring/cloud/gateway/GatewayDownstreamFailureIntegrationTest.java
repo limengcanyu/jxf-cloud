@@ -43,9 +43,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.main.allow-bean-definition-overriding=true",
         "athena.gateway.ratelimit.enabled=false",
         // 三个前缀都免鉴权：本用例只验转发失败，不掺鉴权
-        "gateway.auth.whitelist[0]=/dead/**",
-        "gateway.auth.whitelist[1]=/slow/**",
-        "gateway.auth.whitelist[2]=/broken/**",
+        "athena.gateway.auth.whitelist[0]=/dead/**",
+        "athena.gateway.auth.whitelist[1]=/slow/**",
+        "athena.gateway.auth.whitelist[2]=/broken/**",
         // 桩故意慢 1 秒，这里 300ms 就能稳定触发 504，不用等半分钟
         "spring.cloud.gateway.server.webflux.httpclient.response-timeout=300ms"
 })

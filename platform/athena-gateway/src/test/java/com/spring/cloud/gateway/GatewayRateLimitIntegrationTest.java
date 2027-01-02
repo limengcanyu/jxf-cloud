@@ -40,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.cloud.sentinel.enabled=false",
         "spring.cloud.sentinel.filter.enabled=false",
         "spring.main.allow-bean-definition-overriding=true",
-        "gateway.auth.whitelist[0]=/**",
+        "athena.gateway.auth.whitelist[0]=/**",
         "athena.gateway.ratelimit.enabled=true",
         "athena.gateway.ratelimit.replenish-rate=1",
         "athena.gateway.ratelimit.burst-capacity=2"

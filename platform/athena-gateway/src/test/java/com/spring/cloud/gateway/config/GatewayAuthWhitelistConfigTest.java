@@ -47,7 +47,7 @@ class GatewayAuthWhitelistConfigTest {
     @DisplayName("仓库里不许用 yml / k8s 覆盖白名单：覆盖后代码里看不出全貌")
     void whitelistComesOnlyFromCode() throws IOException {
         assertTrue(readIfExists("src/main/resources/application.yml").indexOf("whitelist") < 0,
-                "网关 application.yml 不该覆盖 gateway.auth.whitelist");
+                "网关 application.yml 不该覆盖 athena.gateway.auth.whitelist");
 
         String config = readIfExists("deploy/kubernetes/10-config.yaml");
         assertTrue(config.indexOf("whitelist") < 0 && config.indexOf("GATEWAY_AUTH_WHITELIST") < 0,

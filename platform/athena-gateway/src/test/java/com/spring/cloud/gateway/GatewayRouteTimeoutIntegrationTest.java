@@ -46,8 +46,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.cloud.sentinel.filter.enabled=false",
         "spring.main.allow-bean-definition-overriding=true",
         "athena.gateway.ratelimit.enabled=false",
-        "gateway.auth.whitelist[0]=/fast/**",
-        "gateway.auth.whitelist[1]=/default/**",
+        "athena.gateway.auth.whitelist[0]=/fast/**",
+        "athena.gateway.auth.whitelist[1]=/default/**",
         // 全局兜底 5s：比桩的 2s 宽，所以「没带 metadata」的路由不会被全局值杀掉
         "spring.cloud.gateway.server.webflux.httpclient.response-timeout=5s"
 })

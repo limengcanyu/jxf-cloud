@@ -1318,6 +1318,13 @@ check_scripts() {
     return 1
   fi
   python3 "$ROOT_DIR/scripts/check_logback_config.py" --root "$ROOT_DIR" --selftest || return 1
+  # yml 里的自定义配置键必须真有读点：@ConfigurationProperties 默认 ignoreUnknownFields=true，
+  # 键名敲错、字段改名后绑定器直接跳过，字段留着默认值，启动日志一个字都没有（实测把
+  # batch-size 写成 batchsizee，值 999 → 字段仍是 200）。
+  if ! python3 "$ROOT_DIR/scripts/check_config_keys.py" --root "$ROOT_DIR"; then
+    return 1
+  fi
+  python3 "$ROOT_DIR/scripts/check_config_keys.py" --root "$ROOT_DIR" --selftest || return 1
   # 告警通知里的手册链接是一枚完整 URL：仓库、分支、锚点三件事都在仓库外面才成立。实测把 62 处
   # blob/2025.1.x/ 与 README badge 一起改成 2025.2.x（远端没有这条分支），promtool 十个用例文件
   # 全 SUCCESS、七个监控门禁全 OK —— 值班点开告警里的链接是 404，仓库里没有任何东西会红。

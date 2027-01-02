@@ -251,6 +251,9 @@ jobs:
       - name: Check logback config
         run: python3 scripts/check_logback_config.py --root .
 
+      - name: Check config keys
+        run: python3 scripts/check_config_keys.py --root .
+
       - name: Check runbook links
         run: python3 scripts/check_runbook_links.py --root .
 

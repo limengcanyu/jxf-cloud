@@ -38,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
         "spring.cloud.sentinel.filter.enabled=false",
         "spring.main.allow-bean-definition-overriding=true",
         "athena.gateway.ratelimit.enabled=false",
-        "gateway.auth.whitelist[0]=/point/**",
-        "gateway.auth.whitelist[1]=/stock/**"
+        "athena.gateway.auth.whitelist[0]=/point/**",
+        "athena.gateway.auth.whitelist[1]=/stock/**"
 })
 class GatewayServiceRouteIntegrationTest {
 
