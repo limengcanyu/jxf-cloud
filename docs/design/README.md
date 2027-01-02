@@ -149,3 +149,6 @@ ALTER TABLE athena_consumed_message ADD INDEX idx_consumed_at (consumed_at);
 
 容器自己也得报得出来：`drill.sh` 的三个容器与 CI 的 `gateway-ci` 从来没打过本仓 label——Java 侧 Testcontainers 都打了，shell 侧漏了，于是「按 label 清理」这个更安全的口径对它们不适用，只能靠名字前缀认，还要人记得上一轮起过什么名字，见 [容器属于谁：起的时候没打 label，清的时候只认 label](container-own-label.md)。
 
+告警里的手册链接是一枚完整 URL，仓库、分支、锚点三件事只在仓库外面成立：62 处 `blob/2025.1.x/` 与 README badge 一起改成分支名后，promtool 十个用例文件全 SUCCESS、七个监控门禁全 OK，而值班点开告警正文里的链接是 404——换开发分支时 CI 也不在新分支上跑，见 [告警里的手册链接：分支名写在 62 个 URL 里，仓库里没有一处权威](runbook-link-branch.md)。
+
+
