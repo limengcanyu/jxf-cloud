@@ -31,7 +31,7 @@
 #     值班时也能按批看一组：--status --services a,b,c --batch-no CHG-… 会在汇总下多说一句
 #     「这批（CHG-…）：…」——必须配 --services（清单是「本该有谁」的唯一来源），仍只读。
 #     见 docs/design/release-batch-record.md
-#   ./scripts/release.sh --self-check        # 用假实现把五十二种剧本跑一遍（不需要集群）
+#   ./scripts/release.sh --self-check        # 用假实现把五十五种剧本跑一遍（不需要集群）
 #
 # 并发保护：发布（以及回滚）在动手之前先看同一个 deployment 是不是已经有滚动在跑——
 #   有就拒绝（连静默都不建），避免两个人同时发时「一个人撤了静默，另一个人还在滚」，
@@ -98,6 +98,25 @@ CURL="${CURL:-curl}"
 
 APPLICATION=""
 DEPLOY=""
+# 服务名 → 集群里的 Deployment 名。左边是 `--application` / `--services` / `--batch` 认的名字，
+# 与 prometheus 的 job、告警的 application 标签同一套（`spring.application.name` 去掉
+# `spring-cloud-` / `athena-` 前缀）；右边是 deploy/kubernetes 里 Deployment 的 metadata.name。
+#
+# 为什么是一张表而不是推导：`${APPLICATION%-service}` 这条推导对 eureka-server、admin-server
+# 不成立（清单里叫 athena-eureka、athena-admin），照它算出来是 athena-eureka-server，rollout
+# 直接 NotFound；而拼错的服务名（order-servic）不会被任何一步拦住，一路走完 6 步、建静默、
+# 写单子、上报一条不属于任何服务的 smoke_ok。scripts/check_release_services.py 守这张表。
+KNOWN_SERVICES=(
+  alert-service:athena-alert
+  api-docs:athena-api-docs
+  admin-server:athena-admin
+  eureka-server:athena-eureka
+  gateway:athena-gateway
+  order-service:athena-order
+  point-service:athena-point
+  stock-service:athena-stock
+  user-service:athena-user
+)
 NAMESPACE="athena"
 KUBE_CONTEXT=""
 DURATION="30m"
@@ -1558,9 +1577,8 @@ run_release() {
   [ -n "$REPORT_DIR" ] || REPORT_DIR="$ROOT_DIR/logs"
   REPORT="$REPORT_DIR/release-$(printf '%s' "$APPLICATION" | tr '/ ' '--')-$(date -u +%Y%m%dT%H%M%SZ).json"
   if [ -z "$DEPLOY" ]; then
-    local base="${APPLICATION#athena-}"
-    base="${base%-service}"
-    DEPLOY="athena-$base"
+    require_known_service "$APPLICATION" "--application"
+    DEPLOY="$(known_service_deploy "$APPLICATION")"
   fi
 
   step "发布 ${APPLICATION}（deploy=${DEPLOY}，ns=${NAMESPACE}，静默 ${DURATION}，超时 ${TIMEOUT}）"
@@ -2035,6 +2053,28 @@ batch_view_text() {
   echo "== 这批（${BATCH_NO}）：${BATCH_TEXT}"
 }
 
+# 服务名 → Deployment 名；不认识返回 1，由调用方决定怎么说。
+known_service_deploy() {
+  local entry
+  for entry in "${KNOWN_SERVICES[@]}"; do
+    if [ "${entry%%:*}" = "$1" ]; then
+      printf '%s' "${entry#*:}"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# 认不出服务名就退出 2。拼错的名字比拒绝更难查：状态里它只是「读不到」（与 alert-service
+# 挂了长得一样），发布里它会建静默、写单子、上报一条不属于任何服务的 smoke_ok——面板上多一个
+# 幽灵服务，真服务的值还停在上一轮。
+require_known_service() {
+  local name="$1" origin="$2" known="" entry
+  known_service_deploy "$name" >/dev/null && return 0
+  for entry in "${KNOWN_SERVICES[@]}"; do known="${known}${known:+, }${entry%%:*}"; done
+  die_usage "不认识的服务名：${name}（${origin}）—— 认的是：${known}；拼错了也是一种「读不到」"
+}
+
 # 把 "--services a, b ,a" 这种清单拆成去空白、去重的数组（status 与 --batch 共用）。
 # 去重不是讲究——同一个服务写两遍，会让汇总里「3 个服务」只有 2 个是真的。
 parse_service_list() {
@@ -2051,6 +2091,10 @@ parse_service_list() {
   [ "${#SERVICE_LIST[@]}" -gt 0 ] || die_usage "${2} 里没有服务名"
   # 一次看一组，不是看整个平台：超过 20 个多半是把整份服务清单粘进来了
   [ "${#SERVICE_LIST[@]}" -le 20 ] || die_usage "${2} 最多 20 个服务"
+  # 名字对不对放在上限之后：「粘了 30 个进来」比「第一个就不认识」更像真原因
+  for name in "${SERVICE_LIST[@]}"; do
+    require_known_service "$name" "$2"
+  done
 }
 
 # 组模式下单个服务：前五行各读各的，第六行用组内那一次读数（库级事实只查一次）
@@ -2180,9 +2224,8 @@ run_status() {
 # 回滚收尾：rollout undo → 等就绪 → 撤静默。给告警 AthenaReleaseRollbackOverdue 一条能直接粘的命令。
 run_rollback() {
   if [ -z "$DEPLOY" ]; then
-    local base="${APPLICATION#athena-}"
-    base="${base%-service}"
-    DEPLOY="athena-$base"
+    require_known_service "$APPLICATION" "--application"
+    DEPLOY="$(known_service_deploy "$APPLICATION")"
   fi
   TICKET_TITLE="回滚单"
   REPORT=""
@@ -5018,6 +5061,50 @@ FAKE
     --alert-url http://127.0.0.1:18085 >"$tmp/retry-d.out" 2>&1 || code=$?
   assert_contains "缺人与重发一起说" "$tmp/retry-d.out" \
     "   - 这批（CHG-20261222-01）：2 个服务 1 个已发、1 个还没发（stock-service）；发过不止一次：order-service 2 次"
+
+  echo "== 自检 53/53：拼错的服务名当场拒绝（别让它一路走到建静默）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/svc1.log" \
+    "$0" --application order-servic --dry-run --skip-rollout \
+    --report-dir "$tmp/reports-svc53" >"$tmp/svc1.out" 2>&1 || code=$?
+  assert_eq "拼错的服务名退出 2" "$code" "2"
+  assert_contains "点名拼错的是哪个、认的是哪些" "$tmp/svc1.out" \
+    "不认识的服务名：order-servic（--application）—— 认的是：alert-service"
+  assert_eq "一条 kubectl 都没跑（拒绝在建静默之前）" \
+    "$(cat "$tmp/svc1.log" 2>/dev/null | wc -l | tr -d ' ')" "0"
+
+  echo "== 自检 54/54：--services 里混一个拼错的也拒，全对才放行"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/svc2.log" \
+    "$0" --status --services order-service,order-servic \
+    --alert-url http://127.0.0.1:18085 >"$tmp/svc2.out" 2>&1 || code=$?
+  assert_eq "组状态里混一个拼错的退出 2" "$code" "2"
+  assert_contains "指向 --services 那个入参" "$tmp/svc2.out" "不认识的服务名：order-servic（--services）"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/svc3.log" \
+    "$0" --status --services order-service,stock-service \
+    --alert-url http://127.0.0.1:18085 >"$tmp/svc3.out" 2>&1 || code=$?
+  assert_eq "两个都对退出 0" "$code" "0"
+  assert_contains "两个都进了汇总" "$tmp/svc3.out" "== 汇总：2 个服务"
+
+  echo "== 自检 55/55：平台服务的 Deployment 名走表，不靠后缀推导"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/svc4.log" \
+    "$0" --application eureka-server --dry-run --skip-rollout \
+    --report-dir "$tmp/reports-svc55" >"$tmp/svc4.out" 2>&1 || code=$?
+  assert_eq "eureka-server 退出 0" "$code" "0"
+  assert_contains "落点是 athena-eureka（不是 athena-eureka-server）" "$tmp/svc4.out" "deploy=athena-eureka，"
+  code=0
+  KUBECTL="$fakes/kubectl" SILENCE_CMD="$fakes/silence.sh" SMOKE_CMD="$fakes/smoke.sh" \
+    CURL="$fakes/curl" FAKE_LOG="$tmp/svc5.log" \
+    "$0" --application admin-server --dry-run --skip-rollout \
+    --report-dir "$tmp/reports-svc55" >"$tmp/svc5.out" 2>&1 || code=$?
+  assert_eq "admin-server 退出 0" "$code" "0"
+  assert_contains "落点是 athena-admin（不是 athena-admin-server）" "$tmp/svc5.out" "deploy=athena-admin，"
 
   rm -rf "$tmp"
   echo "== 自检结果：通过 ${PASS}，失败 ${FAIL}"
